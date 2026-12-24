@@ -1,0 +1,942 @@
+//! 60 FPS companion state machine, elastic physics, gesture selection,
+//! startup/shutdown waves, silent music mode, and character-driven phrases.
+
+use rand::Rng;
+use std::f32::consts::{PI, TAU};
+
+use crate::character::{CharacterManifest, SpriteKey};
+use crate::config::Settings;
+use crate::music::MusicStatus;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompanionState {
+    IntroWave,
+    OutroWave,
+    Idle,
+    Walk,
+    Wave,
+    Happy,
+    Wink,
+    Dance,
+    Sleep,
+    Music,
+    Drag,
+    Fall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticleKind {
+    Heart,
+    Sparkle,
+    MusicNote,
+    MusicBeam,
+    Zzz,
+}
+
+#[derive(Debug, Clone)]
+pub struct Particle {
+    pub kind: ParticleKind,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub size: f32,
+    pub rgba: [u8; 4],
+    pub wobble_phase: f32,
+    pub wobble_amp: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WorkArea {
+    pub left: i32,
+    #[allow(dead_code)]
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+pub struct CompanionModel {
+    pub settings: Settings,
+    pub pad_x: i32,
+    pub pad_top: i32,
+    pub pad_bottom: i32,
+
+    pub state: CompanionState,
+    pub state_timer: f32,
+    pub state_duration: f32,
+    pub facing_right: bool,
+    pub closing: bool,
+    pub should_exit: bool,
+
+    pub visual_opacity: f32,
+    pub slide_offset_y: f32,
+
+    pub is_blinking: bool,
+    pub blink_timer: f32,
+    pub next_blink_in: f32,
+    pub double_blink_pending: bool,
+
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub vel_y: f32,
+    pub walk_target_x: f32,
+    pub walk_speed: f32,
+
+    pub anim_time: f32,
+    pub walk_phase: f32,
+    pub dance_phase: f32,
+    pub music_phase: f32,
+    pub music_hype_timer: f32,
+    pub manual_music_mode: bool,
+
+    pub hop_offset_y: f32,
+    pub tilt_deg: f32,
+    pub squash_x: f32,
+    pub squash_y: f32,
+    pub target_squash_x: f32,
+    pub target_squash_y: f32,
+
+    pub drag_vel_x: f32,
+    pub pendulum_angle: f32,
+    pub pendulum_vel: f32,
+
+    pub last_hover_x: Option<f32>,
+    pub pet_accumulator: f32,
+    pub pet_cooldown: f32,
+
+    pub particles: Vec<Particle>,
+    pub particle_spawn_timer: f32,
+    pub bubble_text: String,
+    pub bubble_timer: f32,
+}
+
+impl CompanionModel {
+    pub fn new(settings: Settings, primary_area: WorkArea, manifest: &CharacterManifest) -> Self {
+        let mut rng = rand::thread_rng();
+        let mut m = Self {
+            settings,
+            pad_x: 68,
+            pad_top: 78,
+            pad_bottom: 16,
+            state: CompanionState::IntroWave,
+            state_timer: 0.0,
+            state_duration: 2.8,
+            facing_right: true,
+            closing: false,
+            should_exit: false,
+            visual_opacity: 0.0,
+            slide_offset_y: 44.0,
+            is_blinking: false,
+            blink_timer: 0.0,
+            next_blink_in: rng.gen_range(2.5..5.0),
+            double_blink_pending: false,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            vel_y: 0.0,
+            walk_target_x: 0.0,
+            walk_speed: 88.0,
+            anim_time: 0.0,
+            walk_phase: 0.0,
+            dance_phase: 0.0,
+            music_phase: 0.0,
+            music_hype_timer: 0.0,
+            manual_music_mode: false,
+            hop_offset_y: 0.0,
+            tilt_deg: 0.0,
+            squash_x: 1.0,
+            squash_y: 1.0,
+            target_squash_x: 1.0,
+            target_squash_y: 1.0,
+            drag_vel_x: 0.0,
+            pendulum_angle: 0.0,
+            pendulum_vel: 0.0,
+            last_hover_x: None,
+            pet_accumulator: 0.0,
+            pet_cooldown: 0.0,
+            particles: Vec::new(),
+            particle_spawn_timer: 0.0,
+            bubble_text: String::new(),
+            bubble_timer: 0.0,
+        };
+        m.place_in_home_corner(primary_area);
+        m.start_intro_wave(manifest);
+        m
+    }
+
+    pub fn window_width(&self) -> i32 {
+        self.settings.size + self.pad_x * 2
+    }
+
+    pub fn window_height(&self) -> i32 {
+        self.settings.size + self.pad_top + self.pad_bottom
+    }
+
+    pub fn floor_y(&self, area: WorkArea) -> f32 {
+        (area.bottom - self.window_height() + self.pad_bottom + 6) as f32
+    }
+
+    pub fn place_in_home_corner(&mut self, area: WorkArea) {
+        self.pos_x = (area.right - self.window_width() - 24) as f32;
+        self.pos_y = self.floor_y(area);
+    }
+
+    pub fn start_intro_wave(&mut self, manifest: &CharacterManifest) {
+        self.state = CompanionState::IntroWave;
+        self.state_timer = 0.0;
+        self.state_duration = 2.8;
+        self.visual_opacity = 0.0;
+        self.slide_offset_y = 44.0;
+        self.trigger_squash(0.90, 1.12);
+        self.spawn_burst(ParticleKind::Sparkle, 5);
+        self.say(&manifest.phrases.intro, 2.7);
+    }
+
+    pub fn request_graceful_exit(&mut self, manifest: &CharacterManifest) {
+        if self.closing {
+            self.should_exit = true;
+            return;
+        }
+        self.closing = true;
+        self.manual_music_mode = false;
+        self.state = CompanionState::OutroWave;
+        self.state_timer = 0.0;
+        self.state_duration = 2.35;
+        self.hop_offset_y = 0.0;
+        self.tilt_deg = 0.0;
+        self.trigger_squash(0.92, 1.10);
+        self.spawn_burst(ParticleKind::Heart, 5);
+        self.spawn_burst(ParticleKind::Sparkle, 3);
+        self.say(&manifest.phrases.outro, 2.2);
+    }
+
+    pub fn enter_state(&mut self, next: CompanionState, duration: f32, area: WorkArea) {
+        self.state = next;
+        self.state_timer = 0.0;
+        self.state_duration = duration;
+        self.hop_offset_y = 0.0;
+        self.tilt_deg = 0.0;
+        if next != CompanionState::Music {
+            self.manual_music_mode = false;
+        }
+        match next {
+            CompanionState::Walk => {
+                let mut rng = rand::thread_rng();
+                self.walk_phase = 0.0;
+                let margin = 16;
+                let min_x = (area.left + margin) as f32;
+                let max_x = (area.right - self.window_width() - margin) as f32;
+                if max_x <= min_x {
+                    self.walk_target_x = min_x;
+                } else {
+                    let min_dist = 220.0f32.min((max_x - min_x) * 0.4);
+                    let mut chosen = rng.gen_range(min_x..=max_x);
+                    for _ in 0..8 {
+                        let cand = rng.gen_range(min_x..=max_x);
+                        if (cand - self.pos_x).abs() >= min_dist {
+                            chosen = cand;
+                            break;
+                        }
+                    }
+                    self.walk_target_x = chosen;
+                }
+                self.facing_right = self.walk_target_x >= self.pos_x;
+                self.walk_speed = rng.gen_range(76.0..108.0);
+            }
+            CompanionState::Dance => {
+                self.dance_phase = 0.0;
+                self.particle_spawn_timer = 0.0;
+            }
+            CompanionState::Music => {
+                self.music_phase = 0.0;
+                self.music_hype_timer = 0.0;
+                self.particle_spawn_timer = 0.0;
+            }
+            CompanionState::Fall => {
+                self.vel_y = 0.0;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn trigger_gesture(
+        &mut self,
+        gesture: CompanionState,
+        show_phrase: bool,
+        area: WorkArea,
+        manifest: &CharacterManifest,
+    ) {
+        if self.closing {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        match gesture {
+            CompanionState::Music => {
+                if self.state == CompanionState::Music && self.manual_music_mode {
+                    self.manual_music_mode = false;
+                    self.enter_state(CompanionState::Idle, rng.gen_range(3.0..5.5), area);
+                    return;
+                }
+                self.enter_state(CompanionState::Music, 9999.0, area);
+                self.manual_music_mode = true;
+                if manifest.music_silent {
+                    self.bubble_timer = 0.0;
+                }
+                self.trigger_squash(0.92, 1.10);
+                self.spawn_burst(ParticleKind::MusicNote, 3);
+            }
+            CompanionState::Walk => {
+                self.enter_state(CompanionState::Walk, 12.0, area);
+            }
+            CompanionState::Wave => {
+                self.enter_state(CompanionState::Wave, 2.8, area);
+                self.trigger_squash(0.92, 1.10);
+                self.spawn_burst(ParticleKind::Sparkle, 4);
+                if show_phrase {
+                    self.say(&manifest.phrases.wave, 2.6);
+                }
+            }
+            CompanionState::Happy => {
+                self.enter_state(CompanionState::Happy, 2.4, area);
+                self.trigger_squash(0.88, 1.16);
+                self.spawn_burst(ParticleKind::Heart, 6);
+                if show_phrase {
+                    self.say(&manifest.phrases.happy, 2.6);
+                }
+            }
+            CompanionState::Wink => {
+                self.enter_state(CompanionState::Wink, 2.8, area);
+                self.trigger_squash(1.06, 0.94);
+                self.spawn_burst(ParticleKind::Sparkle, 5);
+                if show_phrase {
+                    self.say(&manifest.phrases.wink, 2.6);
+                }
+            }
+            CompanionState::Dance => {
+                self.enter_state(CompanionState::Dance, 4.6, area);
+                self.spawn_burst(ParticleKind::MusicNote, 3);
+                if show_phrase {
+                    self.say(&manifest.phrases.dance, 2.6);
+                }
+            }
+            CompanionState::Sleep => {
+                self.enter_state(CompanionState::Sleep, rng.gen_range(10.0..18.0), area);
+                self.trigger_squash(1.08, 0.92);
+            }
+            _ => {
+                self.enter_state(CompanionState::Idle, rng.gen_range(3.5..6.5), area);
+            }
+        }
+    }
+
+    pub fn on_single_click(&mut self, area: WorkArea, manifest: &CharacterManifest) {
+        if self.closing {
+            return;
+        }
+        if self.state == CompanionState::Music {
+            self.music_hype_timer = 8.8;
+            self.trigger_squash(0.88, 1.15);
+            self.spawn_burst(ParticleKind::MusicNote, 3);
+            self.spawn_burst(ParticleKind::Heart, 3);
+        } else if self.state == CompanionState::Sleep {
+            self.trigger_gesture(CompanionState::Wave, false, area, manifest);
+            self.say(&manifest.phrases.wake, 2.6);
+        } else {
+            let choices = [
+                CompanionState::Happy,
+                CompanionState::Wink,
+                CompanionState::Wave,
+            ];
+            let pick = choices[rand::thread_rng().gen_range(0..choices.len())];
+            self.trigger_gesture(pick, true, area, manifest);
+        }
+    }
+
+    pub fn on_double_click(&mut self, area: WorkArea, manifest: &CharacterManifest) {
+        if self.closing {
+            return;
+        }
+        self.trigger_gesture(CompanionState::Dance, true, area, manifest);
+    }
+
+    pub fn on_drag_start(&mut self, area: WorkArea, manifest: &CharacterManifest) {
+        if self.closing {
+            return;
+        }
+        self.enter_state(CompanionState::Drag, 999.0, area);
+        if rand::thread_rng().gen::<f32>() < 0.6 {
+            self.say(&manifest.phrases.drag, 2.0);
+        }
+    }
+
+    pub fn on_drag_release(&mut self, area: WorkArea) {
+        if self.closing {
+            return;
+        }
+        self.pendulum_angle = 0.0;
+        self.pendulum_vel = 0.0;
+        if self.settings.gravity && self.pos_y < self.floor_y(area) - 4.0 {
+            self.enter_state(CompanionState::Fall, 5.0, area);
+        } else {
+            self.trigger_squash(1.14, 0.86);
+            let dur = rand::thread_rng().gen_range(2.5..5.0);
+            self.enter_state(CompanionState::Idle, dur, area);
+        }
+    }
+
+    pub fn on_hover(&mut self, hx: f32, hy: f32, area: WorkArea, manifest: &CharacterManifest) {
+        if self.closing {
+            return;
+        }
+        let head_top = self.pad_top as f32;
+        let head_bottom = head_top + self.settings.size as f32 * 0.58;
+        if hy >= head_top && hy <= head_bottom && self.pet_cooldown <= 0.0 {
+            if let Some(prev) = self.last_hover_x {
+                let delta = (hx - prev).abs();
+                if delta > 2.0 && delta < 60.0 {
+                    self.pet_accumulator += delta;
+                    if self.pet_accumulator >= 150.0 {
+                        self.pet_accumulator = 0.0;
+                        self.pet_cooldown = 2.4;
+                        if self.state == CompanionState::Sleep {
+                            self.trigger_gesture(CompanionState::Happy, false, area, manifest);
+                            self.say(&manifest.phrases.wake, 2.6);
+                        } else if self.state == CompanionState::Music && manifest.music_silent {
+                            self.trigger_squash(1.12, 0.90);
+                            self.spawn_burst(ParticleKind::Heart, 5);
+                        } else {
+                            self.trigger_squash(1.12, 0.90);
+                            self.spawn_burst(ParticleKind::Heart, 5);
+                            self.say(&manifest.phrases.pet, 2.6);
+                        }
+                    }
+                }
+            }
+            self.last_hover_x = Some(hx);
+        } else {
+            self.last_hover_x = None;
+        }
+    }
+
+    pub fn set_size(&mut self, new_size: i32, area: WorkArea) {
+        let old_bottom = self.pos_y + self.window_height() as f32;
+        let old_cx = self.pos_x + self.window_width() as f32 * 0.5;
+        self.settings.size = new_size;
+        self.settings.save();
+        self.pos_x = old_cx - self.window_width() as f32 * 0.5;
+        self.pos_y = old_bottom - self.window_height() as f32;
+        self.clamp_to_area(area);
+        self.trigger_squash(1.12, 0.88);
+    }
+
+    pub fn clamp_to_area(&mut self, area: WorkArea) {
+        let min_x = (area.left - self.pad_x + 8) as f32;
+        let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
+        self.pos_x = self.pos_x.clamp(min_x, max_x.max(min_x));
+        if self.settings.gravity
+            && !matches!(self.state, CompanionState::Drag | CompanionState::Fall)
+        {
+            self.pos_y = self.floor_y(area);
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        dt: f32,
+        area: WorkArea,
+        music: &MusicStatus,
+        manifest: &CharacterManifest,
+    ) -> bool {
+        let dt = dt.min(0.05);
+        let mut moved = false;
+
+        self.anim_time += dt;
+        self.state_timer += dt;
+        self.pet_cooldown = (self.pet_cooldown - dt).max(0.0);
+        self.pet_accumulator = (self.pet_accumulator - dt * 110.0).max(0.0);
+        self.bubble_timer = (self.bubble_timer - dt).max(0.0);
+
+        let k_sq = 1.0 - (-12.0 * dt).exp();
+        self.squash_x += (self.target_squash_x - self.squash_x) * k_sq;
+        self.squash_y += (self.target_squash_y - self.squash_y) * k_sq;
+
+        if self.settings.auto_music
+            && !matches!(
+                self.state,
+                CompanionState::IntroWave
+                    | CompanionState::OutroWave
+                    | CompanionState::Drag
+                    | CompanionState::Fall
+            )
+        {
+            if music.is_playing && self.state != CompanionState::Music {
+                self.enter_state(CompanionState::Music, 9999.0, area);
+                if manifest.music_silent {
+                    self.bubble_timer = 0.0;
+                }
+                self.trigger_squash(0.92, 1.10);
+                self.spawn_burst(ParticleKind::MusicNote, 4);
+            } else if !music.is_playing
+                && self.state == CompanionState::Music
+                && !self.manual_music_mode
+            {
+                self.trigger_squash(1.06, 0.94);
+                let dur = rand::thread_rng().gen_range(2.5..5.0);
+                self.enter_state(CompanionState::Idle, dur, area);
+            }
+        }
+
+        if self.state == CompanionState::Idle {
+            self.blink_timer += dt;
+            if !self.is_blinking && self.blink_timer >= self.next_blink_in {
+                self.is_blinking = true;
+                self.blink_timer = 0.0;
+                self.double_blink_pending = rand::thread_rng().gen::<f32>() < 0.22;
+            } else if self.is_blinking && self.blink_timer >= 0.14 {
+                self.is_blinking = false;
+                self.blink_timer = 0.0;
+                if self.double_blink_pending {
+                    self.double_blink_pending = false;
+                    self.next_blink_in = 0.14;
+                } else {
+                    self.next_blink_in = rand::thread_rng().gen_range(2.8..5.8);
+                }
+            }
+        } else {
+            self.is_blinking = false;
+        }
+
+        match self.state {
+            CompanionState::IntroWave => {
+                let fade_t = (self.state_timer / 0.45).min(1.0);
+                let ease = 1.0 - (1.0 - fade_t).powi(3);
+                self.visual_opacity = ease;
+                self.slide_offset_y = (1.0 - ease) * 44.0;
+                self.tilt_deg = (self.state_timer * 9.5).sin() * 9.5;
+                self.hop_offset_y = -(self.state_timer * 4.75).sin().abs() * 10.0;
+                self.target_squash_x = 1.0 + (self.state_timer * 9.5).sin() * 0.03;
+                self.target_squash_y = 1.0 - (self.state_timer * 9.5).sin() * 0.03;
+                if self.state_timer >= self.state_duration {
+                    self.visual_opacity = 1.0;
+                    self.slide_offset_y = 0.0;
+                    self.target_squash_x = 1.0;
+                    self.target_squash_y = 1.0;
+                    let dur = rand::thread_rng().gen_range(2.5..4.5);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::OutroWave => {
+                self.tilt_deg = (self.state_timer * 9.2).sin() * 10.5;
+                self.hop_offset_y = -(self.state_timer * 4.6).sin().abs() * 8.0;
+                self.target_squash_x = 1.0 + (self.state_timer * 9.2).sin() * 0.03;
+                self.target_squash_y = 1.0 - (self.state_timer * 9.2).sin() * 0.03;
+                let fade_start = self.state_duration - 0.55;
+                if self.state_timer >= fade_start {
+                    let p = ((self.state_timer - fade_start) / 0.55).min(1.0);
+                    self.visual_opacity = (1.0 - p).max(0.0);
+                    self.slide_offset_y = p * p * 42.0;
+                } else {
+                    self.visual_opacity = 1.0;
+                    self.slide_offset_y = 0.0;
+                }
+                if self.state_timer >= self.state_duration {
+                    self.should_exit = true;
+                }
+            }
+            CompanionState::Music => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                if manifest.music_silent {
+                    self.bubble_timer = 0.0;
+                }
+                let energy = if music.is_playing {
+                    (music.peak * 2.2).clamp(0.25, 1.0)
+                } else {
+                    0.55
+                };
+                let tempo = 6.2 + energy * 2.4;
+                self.music_phase += dt * tempo;
+                let beat = self.music_phase.sin().abs();
+                self.tilt_deg = (self.music_phase * 0.5).sin() * (6.5 + energy * 3.5);
+                self.hop_offset_y = -beat * (7.0 + energy * 8.0);
+                self.target_squash_x = 1.0 + (1.0 - beat) * (0.045 + energy * 0.03);
+                self.target_squash_y = 1.0 - (1.0 - beat) * (0.045 + energy * 0.03);
+
+                self.music_hype_timer += dt;
+                if self.music_hype_timer >= 11.5 {
+                    self.music_hype_timer = 0.0;
+                }
+                self.particle_spawn_timer += dt;
+                if self.particle_spawn_timer >= 0.78 {
+                    self.particle_spawn_timer = 0.0;
+                    self.spawn_burst(ParticleKind::MusicNote, 1);
+                }
+            }
+            CompanionState::Drag => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                let target_ang = (-self.drag_vel_x * 0.032).clamp(-24.0, 24.0);
+                let spring_acc =
+                    (target_ang - self.pendulum_angle) * 65.0 - self.pendulum_vel * 8.5;
+                self.pendulum_vel += spring_acc * dt;
+                self.pendulum_angle += self.pendulum_vel * dt;
+                self.tilt_deg = self.pendulum_angle + (self.anim_time * 10.0).sin() * 2.0;
+                self.drag_vel_x *= (-10.0 * dt).exp();
+            }
+            CompanionState::Fall => {
+                let floor = self.floor_y(area);
+                self.vel_y += 1650.0 * dt;
+                self.pos_y += self.vel_y * dt;
+                self.tilt_deg *= (-8.0 * dt).exp();
+                moved = true;
+                if self.pos_y >= floor {
+                    self.pos_y = floor;
+                    self.vel_y = 0.0;
+                    self.trigger_squash(1.22, 0.78);
+                    self.spawn_burst(ParticleKind::Sparkle, 3);
+                    let dur = rand::thread_rng().gen_range(2.5..5.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Walk => {
+                let dx = self.walk_target_x - self.pos_x;
+                let dist = dx.abs();
+                if dist <= 4.0 || self.state_timer >= self.state_duration {
+                    if dist <= 4.0 {
+                        self.pos_x = self.walk_target_x;
+                        moved = true;
+                    }
+                    self.hop_offset_y = 0.0;
+                    self.tilt_deg = 0.0;
+                    self.trigger_squash(1.08, 0.92);
+                    let dur = rand::thread_rng().gen_range(2.5..5.5);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                } else {
+                    let dir = if dx > 0.0 { 1.0 } else { -1.0 };
+                    self.facing_right = dir > 0.0;
+                    let step = dist.min(self.walk_speed * dt);
+                    self.pos_x += dir * step;
+                    self.walk_phase += dt * 7.8;
+                    let bounce = self.walk_phase.sin().abs();
+                    self.hop_offset_y = -bounce * 11.0;
+                    self.tilt_deg = self.walk_phase.sin() * 5.2;
+                    self.target_squash_x = 1.0 + (1.0 - bounce) * 0.04;
+                    self.target_squash_y = 1.0 - (1.0 - bounce) * 0.04;
+                    self.clamp_to_area(area);
+                    moved = true;
+                }
+            }
+            CompanionState::Wave => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.state_timer * 8.5).sin() * 7.5;
+                self.hop_offset_y = -(self.state_timer * 4.5).sin().abs() * 7.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Happy => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                let j = (self.state_timer * 6.2).sin().abs();
+                self.hop_offset_y = -j * 24.0;
+                self.tilt_deg = (self.state_timer * 6.2).sin() * 5.0;
+                if self.state_timer >= self.state_duration {
+                    self.hop_offset_y = 0.0;
+                    self.trigger_squash(1.14, 0.86);
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Wink => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.state_timer * 3.0).sin() * 3.8;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Dance => {
+                self.dance_phase += dt * 7.2;
+                let beat = self.dance_phase.sin().abs();
+                self.hop_offset_y = -beat * 14.0;
+                self.tilt_deg = self.dance_phase.sin() * 9.0;
+                self.target_squash_x = 1.0 + (1.0 - beat) * 0.07;
+                self.target_squash_y = 1.0 - (1.0 - beat) * 0.07;
+                self.particle_spawn_timer += dt;
+                if self.particle_spawn_timer >= 0.72 {
+                    self.particle_spawn_timer = 0.0;
+                    self.spawn_burst(ParticleKind::MusicNote, 1);
+                }
+                if self.state_timer >= self.state_duration {
+                    self.target_squash_x = 1.0;
+                    self.target_squash_y = 1.0;
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Sleep => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.anim_time * 1.1).sin() * 1.5;
+                self.hop_offset_y = 0.0;
+                self.particle_spawn_timer += dt;
+                if self.particle_spawn_timer >= 1.35 {
+                    self.particle_spawn_timer = 0.0;
+                    self.spawn_burst(ParticleKind::Zzz, 1);
+                }
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Idle => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.anim_time * 1.4).sin() * 1.2;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    self.choose_next_autonomous_behavior(area, manifest);
+                }
+            }
+        }
+
+        let anim_t = self.anim_time;
+        self.particles.retain_mut(|p| {
+            p.life -= dt;
+            if p.life > 0.0 {
+                p.x += (p.vx + (anim_t * 4.5 + p.wobble_phase).sin() * p.wobble_amp) * dt;
+                p.y += p.vy * dt;
+                true
+            } else {
+                false
+            }
+        });
+
+        moved
+    }
+
+    pub fn current_sprite(&self) -> (SpriteKey, bool) {
+        match self.state {
+            CompanionState::Drag | CompanionState::Fall => (SpriteKey::Drag, false),
+            CompanionState::IntroWave | CompanionState::OutroWave | CompanionState::Wave => {
+                (SpriteKey::Wave, false)
+            }
+            CompanionState::Music => {
+                let k = if self.music_hype_timer >= 8.8 {
+                    SpriteKey::MusicHype
+                } else {
+                    SpriteKey::Music
+                };
+                (k, false)
+            }
+            CompanionState::Walk => (SpriteKey::Walk, !self.facing_right),
+            CompanionState::Happy => (SpriteKey::Happy, false),
+            CompanionState::Wink => (SpriteKey::Wink, false),
+            CompanionState::Sleep => (SpriteKey::Sleep, false),
+            CompanionState::Dance => {
+                let step = ((self.dance_phase / PI) as i32).rem_euclid(4);
+                let k = if step == 0 || step == 2 {
+                    SpriteKey::Happy
+                } else {
+                    SpriteKey::Wave
+                };
+                (k, step == 2 || step == 3)
+            }
+            CompanionState::Idle => (
+                if self.is_blinking {
+                    SpriteKey::Blink
+                } else {
+                    SpriteKey::Idle
+                },
+                false,
+            ),
+        }
+    }
+
+    fn choose_next_autonomous_behavior(&mut self, area: WorkArea, manifest: &CharacterManifest) {
+        let mut rng = rand::thread_rng();
+        let roll: u32 = rng.gen_range(0..100);
+        let choice = if !self.settings.auto_move {
+            match roll {
+                0..=41 => CompanionState::Idle,
+                42..=55 => CompanionState::Wave,
+                56..=70 => CompanionState::Wink,
+                71..=80 => CompanionState::Happy,
+                81..=88 => CompanionState::Dance,
+                _ => CompanionState::Sleep,
+            }
+        } else {
+            match roll {
+                0..=23 => CompanionState::Idle,
+                24..=57 => CompanionState::Walk,
+                58..=67 => CompanionState::Wave,
+                68..=78 => CompanionState::Wink,
+                79..=86 => CompanionState::Happy,
+                87..=92 => CompanionState::Dance,
+                _ => CompanionState::Sleep,
+            }
+        };
+
+        if choice == CompanionState::Idle {
+            let dur = rng.gen_range(3.0..6.5);
+            self.enter_state(CompanionState::Idle, dur, area);
+        } else {
+            let show_bubble = rng.gen::<f32>() < 0.35;
+            self.trigger_gesture(choice, show_bubble, area, manifest);
+        }
+    }
+
+    fn say(&mut self, pool: &[String], duration: f32) {
+        if !self.settings.show_bubbles || pool.is_empty() {
+            return;
+        }
+        let idx = rand::thread_rng().gen_range(0..pool.len());
+        self.bubble_text = pool[idx].clone();
+        self.bubble_timer = duration;
+    }
+
+    pub fn trigger_squash(&mut self, sx: f32, sy: f32) {
+        self.squash_x = sx;
+        self.squash_y = sy;
+    }
+
+    pub fn spawn_burst(&mut self, kind: ParticleKind, count: usize) {
+        let mut rng = rand::thread_rng();
+        let cx = self.window_width() as f32 * 0.5;
+        let top_y = self.pad_top as f32 + self.settings.size as f32 * 0.22;
+
+        for _ in 0..count {
+            match kind {
+                ParticleKind::Heart => {
+                    let colors = [
+                        [255, 105, 145, 255],
+                        [255, 140, 175, 255],
+                        [235, 75, 110, 255],
+                    ];
+                    let life = rng.gen_range(1.1..1.7);
+                    self.particles.push(Particle {
+                        kind: ParticleKind::Heart,
+                        x: cx
+                            + rng.gen_range(
+                                -self.settings.size as f32 * 0.28
+                                    ..self.settings.size as f32 * 0.28,
+                            ),
+                        y: top_y + rng.gen_range(-10.0..18.0),
+                        vx: rng.gen_range(-34.0..34.0),
+                        vy: rng.gen_range(-72.0..-42.0),
+                        life,
+                        max_life: life,
+                        size: rng.gen_range(12.0..17.0),
+                        rgba: colors[rng.gen_range(0..colors.len())],
+                        wobble_phase: rng.gen_range(0.0..TAU),
+                        wobble_amp: rng.gen_range(6.0..14.0),
+                    });
+                }
+                ParticleKind::Sparkle => {
+                    let colors = [
+                        [255, 215, 95, 255],
+                        [255, 238, 150, 255],
+                        [255, 180, 120, 255],
+                    ];
+                    let life = rng.gen_range(0.9..1.4);
+                    self.particles.push(Particle {
+                        kind: ParticleKind::Sparkle,
+                        x: cx
+                            + rng.gen_range(
+                                -self.settings.size as f32 * 0.30
+                                    ..self.settings.size as f32 * 0.30,
+                            ),
+                        y: top_y + rng.gen_range(-12.0..18.0),
+                        vx: rng.gen_range(-40.0..40.0),
+                        vy: rng.gen_range(-62.0..-28.0),
+                        life,
+                        max_life: life,
+                        size: rng.gen_range(11.0..16.0),
+                        rgba: colors[rng.gen_range(0..colors.len())],
+                        wobble_phase: rng.gen_range(0.0..TAU),
+                        wobble_amp: rng.gen_range(6.0..12.0),
+                    });
+                }
+                ParticleKind::MusicNote | ParticleKind::MusicBeam => {
+                    let colors = [
+                        [255, 145, 185, 255],
+                        [245, 200, 105, 255],
+                        [185, 145, 255, 255],
+                    ];
+                    let side = if rng.gen::<bool>() { 1.0 } else { -1.0 };
+                    let life = rng.gen_range(1.3..2.0);
+                    let pk = if rng.gen::<bool>() {
+                        ParticleKind::MusicNote
+                    } else {
+                        ParticleKind::MusicBeam
+                    };
+                    self.particles.push(Particle {
+                        kind: pk,
+                        x: cx + side * self.settings.size as f32 * 0.34,
+                        y: top_y + rng.gen_range(6.0..26.0),
+                        vx: side * rng.gen_range(14.0..32.0),
+                        vy: rng.gen_range(-58.0..-36.0),
+                        life,
+                        max_life: life,
+                        size: rng.gen_range(13.0..18.0),
+                        rgba: colors[rng.gen_range(0..colors.len())],
+                        wobble_phase: rng.gen_range(0.0..TAU),
+                        wobble_amp: rng.gen_range(10.0..18.0),
+                    });
+                }
+                ParticleKind::Zzz => {
+                    let life = rng.gen_range(1.8..2.4);
+                    self.particles.push(Particle {
+                        kind: ParticleKind::Zzz,
+                        x: cx + rng.gen_range(8.0..self.settings.size as f32 * 0.25),
+                        y: top_y + rng.gen_range(-8.0..12.0),
+                        vx: rng.gen_range(8.0..20.0),
+                        vy: rng.gen_range(-36.0..-24.0),
+                        life,
+                        max_life: life,
+                        size: rng.gen_range(12.0..17.0),
+                        rgba: [195, 215, 255, 255],
+                        wobble_phase: rng.gen_range(0.0..TAU),
+                        wobble_amp: rng.gen_range(6.0..12.0),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enters_silent_music_mode_when_playing() {
+        let manifest = CharacterManifest::default();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+        model.enter_state(CompanionState::Idle, 5.0, area);
+
+        let playing = MusicStatus {
+            is_playing: true,
+            peak: 0.5,
+            source: "spotify.exe".to_string(),
+            title: "Test".to_string(),
+            sessions_found: 1,
+        };
+        model.tick(0.016, area, &playing, &manifest);
+        assert_eq!(model.state, CompanionState::Music);
+        assert_eq!(model.bubble_timer, 0.0);
+    }
+}

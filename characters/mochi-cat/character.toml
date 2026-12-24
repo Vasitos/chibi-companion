@@ -1,0 +1,29 @@
+name = "Mochi Cat"
+author = "Chibi Companion"
+version = "1.0.0"
+description = "Un gatito chibi suave con sudadera oscura y audífonos rosados."
+default_size = 190
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+happy = "sprites/happy.png"
+sleep = "sprites/sleep.png"
+wink = "sprites/wink.png"
+drag = "sprites/drag.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+
+[phrases]
+intro = ["¡Miau! ¡Ya llegué! ✨", "¡Hola~! ¡A acompañarte! ♥", "¡Holi~!",]
+outro = ["¡Nos vemos pronto! ♥", "¡Bye bye~! ✨", "¡Hasta luego, miau!"]
+wave = ["¡Holi~! ✨", "¡Aquí estoy!", "¡Ánimo hoy! ♥"]
+happy = ["¡Purr~! ♥", "¡Yaaay! ✨", "¡Tú puedes!"]
+wink = ["¡Con estilo! ✨", "Todo bajo control~", "Obvio~ ✨"]
+dance = ["¡A bailar! ♪", "♪ Vibing~ ♪", "¡Ritmito! ♪"]
+pet = ["¡Prrr, cosquillas! ♥", "¡Más mimos! ✨", "Hehe~ ♥"]
+drag = ["¡Miau, cuidado!", "¡Estoy volando!", "¡Wiii~!"]
+wake = ["Mmm... ¡ya desperté!", "¡Ups, me dormí! ✨"]

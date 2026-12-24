@@ -1,0 +1,10 @@
+/target
+/settings.json
+/music_test_result.txt
+/*.exe
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

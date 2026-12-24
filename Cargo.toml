@@ -1,0 +1,43 @@
+[package]
+name = "chibi-companion"
+version = "3.0.0"
+edition = "2021"
+license = "MIT"
+description = "Customizable native Rust desktop companion for Windows with custom character packs, live music detection, and built-in sprite prep."
+readme = "README.md"
+keywords = ["windows", "desktop-pet", "chibi", "companion", "rust"]
+categories = ["gui", "multimedia"]
+
+[[bin]]
+name = "ChibiCompanion"
+path = "src/main.rs"
+
+[dependencies]
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = "0.11"
+toml = "0.8"
+windows = { version = "0.58", features = [
+    "Foundation_Collections",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

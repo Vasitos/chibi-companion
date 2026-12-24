@@ -1,0 +1,434 @@
+//! High-speed premultiplied 32-bit RGBA renderer using `tiny-skia` + `fontdue`.
+
+use fontdue::{Font, FontSettings};
+use tiny_skia::{
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
+    Rect, Stroke, Transform,
+};
+
+use crate::character::LoadedCharacter;
+use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind};
+
+pub struct Renderer {
+    pixmap: Pixmap,
+    font: Option<Font>,
+}
+
+impl Renderer {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            pixmap: Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap"),
+            font: load_system_font(),
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.pixmap.width() != w || self.pixmap.height() != h {
+            self.pixmap = Pixmap::new(w, h).expect("valid pixmap");
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        bgra_out: &mut [u8],
+    ) {
+        self.pixmap.fill(Color::TRANSPARENT);
+        let opacity = model.visual_opacity.clamp(0.0, 1.0);
+        if opacity <= 0.002 {
+            bgra_out.fill(0);
+            return;
+        }
+
+        let w = self.pixmap.width() as f32;
+        let sprite_size = model.settings.size as f32;
+
+        // 1. Soft ground shadow ellipse
+        if !matches!(model.state, CompanionState::Drag | CompanionState::Fall) {
+            let shadow_scale = (1.0 + model.hop_offset_y / 60.0).max(0.55);
+            let sw = sprite_size * 0.44 * shadow_scale;
+            let sh = (sprite_size * 0.065 * shadow_scale).max(6.0);
+            let sx = w * 0.5 - sw * 0.5;
+            let sy = model.pad_top as f32 + sprite_size - sh * 0.85 + model.slide_offset_y;
+            if let Some(rect) = Rect::from_xywh(sx, sy, sw, sh) {
+                if let Some(path) = PathBuilder::from_oval(rect) {
+                    let mut paint = Paint::default();
+                    paint.anti_alias = true;
+                    paint.set_color(Color::from_rgba8(
+                        20,
+                        12,
+                        24,
+                        ((52.0 * shadow_scale * opacity) as u8).min(255),
+                    ));
+                    self.pixmap
+                        .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+
+        // 2. Character sprite
+        let (key, flip) = model.current_sprite();
+        let src = character.get_sprite(key, flip);
+        let breath_speed = if model.state == CompanionState::Sleep {
+            1.6
+        } else {
+            2.5
+        };
+        let breath_amp = if model.state == CompanionState::Sleep {
+            0.024
+        } else {
+            0.018
+        };
+        let breath = (model.anim_time * breath_speed).sin() * breath_amp;
+        let sx = model.squash_x * (1.0 - breath * 0.65);
+        let sy = model.squash_y * (1.0 + breath);
+
+        let anchor_x = w * 0.5;
+        let anchor_y =
+            model.pad_top as f32 + sprite_size + model.slide_offset_y + model.hop_offset_y;
+
+        let scale_src_x = sprite_size / src.width() as f32;
+        let scale_src_y = sprite_size / src.height() as f32;
+
+        let ts = Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+            .post_scale(scale_src_x * sx, scale_src_y * sy)
+            .post_rotate(model.tilt_deg)
+            .post_translate(anchor_x, anchor_y);
+
+        let pm_paint = PixmapPaint {
+            opacity,
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: FilterQuality::Bilinear,
+        };
+        self.pixmap.draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+
+        // 3. Vector particles
+        for p in &model.particles {
+            draw_particle(&mut self.pixmap, p, opacity);
+        }
+
+        // 4. Speech bubble
+        if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
+            draw_speech_bubble(&mut self.pixmap, self.font.as_ref(), model, opacity);
+        }
+
+        // 5. Premultiplied RGBA -> BGRA
+        let src_bytes = self.pixmap.data();
+        for (sp, dp) in src_bytes
+            .chunks_exact(4)
+            .zip(bgra_out.chunks_exact_mut(4))
+        {
+            dp[0] = sp[2];
+            dp[1] = sp[1];
+            dp[2] = sp[0];
+            dp[3] = sp[3];
+        }
+    }
+}
+
+fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
+    let ratio = (p.life / p.max_life).clamp(0.0, 1.0);
+    let fade = if ratio < 0.75 {
+        ratio / 0.75
+    } else {
+        (1.0 - ratio) / 0.25
+    };
+    let alpha = (fade * global_opacity * 255.0).clamp(0.0, 255.0) as u8;
+    if alpha < 4 {
+        return;
+    }
+
+    let mut fill_paint = Paint::default();
+    fill_paint.anti_alias = true;
+    fill_paint.set_color(Color::from_rgba8(p.rgba[0], p.rgba[1], p.rgba[2], alpha));
+
+    let mut outline_paint = Paint::default();
+    outline_paint.anti_alias = true;
+    outline_paint.set_color(Color::from_rgba8(
+        38,
+        26,
+        36,
+        ((alpha as f32) * 0.72) as u8,
+    ));
+
+    let s = p.size;
+    let ts = Transform::from_translate(p.x, p.y);
+
+    match p.kind {
+        ParticleKind::Heart => {
+            let mut pb = PathBuilder::new();
+            let r = s * 0.5;
+            pb.move_to(0.0, r * 0.75);
+            pb.cubic_to(-r * 1.15, r * 0.05, -r * 1.05, -r * 0.95, 0.0, -r * 0.25);
+            pb.cubic_to(r * 1.05, -r * 0.95, r * 1.15, r * 0.05, 0.0, r * 0.75);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let stroke = Stroke {
+                    width: 2.2,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&path, &outline_paint, &stroke, ts, None);
+                pixmap.fill_path(&path, &fill_paint, FillRule::Winding, ts, None);
+            }
+        }
+        ParticleKind::Sparkle => {
+            let mut pb = PathBuilder::new();
+            let r = s * 0.55;
+            let k = r * 0.26;
+            pb.move_to(0.0, -r);
+            pb.quad_to(k, -k, r, 0.0);
+            pb.quad_to(k, k, 0.0, r);
+            pb.quad_to(-k, k, -r, 0.0);
+            pb.quad_to(-k, -k, 0.0, -r);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let stroke = Stroke {
+                    width: 2.0,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&path, &outline_paint, &stroke, ts, None);
+                pixmap.fill_path(&path, &fill_paint, FillRule::Winding, ts, None);
+            }
+        }
+        ParticleKind::MusicNote => {
+            let r = s * 0.26;
+            let mut pb = PathBuilder::new();
+            pb.move_to(r * 0.7, r * 0.8);
+            pb.line_to(r * 0.7, -s * 0.65);
+            pb.quad_to(s * 0.52, -s * 0.42, s * 0.34, -s * 0.14);
+            if let Some(stem) = pb.finish() {
+                let st_out = Stroke {
+                    width: 4.4,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                let st_in = Stroke {
+                    width: 2.4,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&stem, &outline_paint, &st_out, ts, None);
+                pixmap.stroke_path(&stem, &fill_paint, &st_in, ts, None);
+            }
+            if let Some(rect) = Rect::from_xywh(-r * 1.1, r * 0.3, r * 2.1, r * 1.55) {
+                if let Some(head) = PathBuilder::from_oval(rect) {
+                    let st = Stroke {
+                        width: 2.0,
+                        ..Default::default()
+                    };
+                    pixmap.stroke_path(&head, &outline_paint, &st, ts, None);
+                    pixmap.fill_path(&head, &fill_paint, FillRule::Winding, ts, None);
+                }
+            }
+        }
+        ParticleKind::MusicBeam => {
+            let r = s * 0.22;
+            let mut pb = PathBuilder::new();
+            pb.move_to(-s * 0.22, r * 0.9);
+            pb.line_to(-s * 0.22, -s * 0.48);
+            pb.line_to(s * 0.36, -s * 0.62);
+            pb.line_to(s * 0.36, r * 0.65);
+            if let Some(beam) = pb.finish() {
+                let st_out = Stroke {
+                    width: 4.4,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                let st_in = Stroke {
+                    width: 2.4,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&beam, &outline_paint, &st_out, ts, None);
+                pixmap.stroke_path(&beam, &fill_paint, &st_in, ts, None);
+            }
+            for (ox, oy) in [(-s * 0.36, r * 0.45), (s * 0.22, r * 0.2)] {
+                if let Some(rect) = Rect::from_xywh(ox - r * 0.6, oy, r * 1.9, r * 1.4) {
+                    if let Some(head) = PathBuilder::from_oval(rect) {
+                        let st = Stroke {
+                            width: 1.8,
+                            ..Default::default()
+                        };
+                        pixmap.stroke_path(&head, &outline_paint, &st, ts, None);
+                        pixmap.fill_path(&head, &fill_paint, FillRule::Winding, ts, None);
+                    }
+                }
+            }
+        }
+        ParticleKind::Zzz => {
+            let r = s * 0.42;
+            let mut pb = PathBuilder::new();
+            pb.move_to(-r, -r);
+            pb.line_to(r, -r);
+            pb.line_to(-r, r);
+            pb.line_to(r, r);
+            if let Some(zpath) = pb.finish() {
+                let st_out = Stroke {
+                    width: 4.8,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                let st_in = Stroke {
+                    width: 2.5,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&zpath, &outline_paint, &st_out, ts, None);
+                pixmap.stroke_path(&zpath, &fill_paint, &st_in, ts, None);
+            }
+        }
+    }
+}
+
+fn draw_speech_bubble(
+    pixmap: &mut Pixmap,
+    font: Option<&Font>,
+    model: &CompanionModel,
+    global_opacity: f32,
+) {
+    let font = match font {
+        Some(f) => f,
+        None => return,
+    };
+
+    let fade = (model.bubble_timer / 0.35).min(1.0) * global_opacity;
+    let alpha = (246.0 * fade).clamp(0.0, 255.0) as u8;
+    if alpha < 6 {
+        return;
+    }
+
+    let font_px = 14.5f32;
+    let text = &model.bubble_text;
+
+    let mut glyphs = Vec::with_capacity(text.chars().count());
+    let mut pen_x = 0.0f32;
+    for ch in text.chars() {
+        let (metrics, bitmap) = font.rasterize(ch, font_px);
+        glyphs.push((pen_x, metrics, bitmap));
+        pen_x += metrics.advance_width;
+    }
+    let text_w = pen_x;
+    let text_h = font_px * 1.15;
+
+    let pad_h = 13.0f32;
+    let pad_v = 7.0f32;
+    let w = pixmap.width() as f32;
+    let bw = (text_w + pad_h * 2.0).min(w - 10.0);
+    let bh = text_h + pad_v * 2.0;
+    let bx = (w - bw) * 0.5;
+    let by = (model.pad_top as f32 - bh - 12.0
+        + model.hop_offset_y * 0.4
+        + model.slide_offset_y * 0.5)
+        .max(6.0);
+
+    if let Some(path) = rounded_rect_with_tail(bx, by, bw, bh, 11.0, w * 0.5) {
+        let mut fill = Paint::default();
+        fill.anti_alias = true;
+        fill.set_color(Color::from_rgba8(255, 250, 252, alpha));
+        pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+
+        let mut border = Paint::default();
+        border.anti_alias = true;
+        border.set_color(Color::from_rgba8(74, 54, 68, alpha));
+        let stroke = Stroke {
+            width: 1.8,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &border, &stroke, Transform::identity(), None);
+    }
+
+    let start_x = bx + (bw - text_w) * 0.5;
+    let baseline_y = by + pad_v + font_px * 0.88;
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let data = pixmap.data_mut();
+
+    let tr = 58.0f32;
+    let tg = 38.0f32;
+    let tb = 50.0f32;
+    let text_alpha_scale = (alpha as f32) / 255.0;
+
+    for (gx, metrics, bitmap) in &glyphs {
+        let ox = (start_x + *gx + metrics.xmin as f32).round() as i32;
+        let oy = (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32;
+        for row in 0..metrics.height as i32 {
+            let py = oy + row;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            for col in 0..metrics.width as i32 {
+                let px = ox + col;
+                if px < 0 || px >= pw {
+                    continue;
+                }
+                let cov = bitmap[(row as usize) * metrics.width + (col as usize)];
+                if cov == 0 {
+                    continue;
+                }
+                let sa = (cov as f32 / 255.0) * text_alpha_scale;
+                let idx = ((py as usize) * (pw as usize) + (px as usize)) * 4;
+                let inv = 1.0 - sa;
+                data[idx] = (tr * sa + data[idx] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 1] = (tg * sa + data[idx + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 2] = (tb * sa + data[idx + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 3] = ((sa * 255.0) + data[idx + 3] as f32 * inv).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+fn rounded_rect_with_tail(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    tail_cx: f32,
+) -> Option<tiny_skia::Path> {
+    let r = r.min(w * 0.45).min(h * 0.45);
+    let tx = tail_cx.clamp(x + r + 8.0, x + w - r - 8.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(tx + 6.0, y + h);
+    pb.line_to(tx, y + h + 7.0);
+    pb.line_to(tx - 6.0, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+fn load_system_font() -> Option<Font> {
+    let candidates = [
+        r"C:\Windows\Fonts\seguisb.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                return Some(font);
+            }
+        }
+    }
+    None
+}

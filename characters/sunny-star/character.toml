@@ -1,0 +1,29 @@
+name = "Sunny Star"
+author = "Chibi Companion"
+version = "1.0.0"
+description = "Una estrellita chibi alegre con energía y audífonos naranjas."
+default_size = 190
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+happy = "sprites/happy.png"
+sleep = "sprites/sleep.png"
+wink = "sprites/wink.png"
+drag = "sprites/drag.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+
+[phrases]
+intro = ["¡Brillando por aquí! ✨", "¡Hola! ¡Qué gran día! ♥"]
+outro = ["¡Nos vemos pronto! ✨", "¡Descansa mucho! ♥"]
+wave = ["¡Hey~! ✨", "¡Sigue brillando!", "¡Holaa!"]
+happy = ["¡Wuju! ✨", "¡Genial! ♥", "¡Lo estás haciendo súper!"]
+wink = ["¡Chispas! ✨", "¡Con toda la actitud~"]
+dance = ["¡Ritmo estelar! ♪", "♪ A moverse~ ♪"]
+pet = ["¡Jeje, qué bonito! ♥", "¡Gracias por los mimos! ✨"]
+drag = ["¡A volar por la pantalla!", "¡Wiii~!"]
+wake = ["¡Otra vez con energía! ✨", "¡Despierta y lista!"]
