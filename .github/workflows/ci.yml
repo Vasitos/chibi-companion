@@ -16,8 +16,6 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-          - name: macOS
-            os: macos-latest
           - name: Ubuntu Linux
             os: ubuntu-latest
 

@@ -180,7 +180,7 @@ jobs:
   build-macos:
     name: Build macOS (Universal2)
     needs: prepare
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
