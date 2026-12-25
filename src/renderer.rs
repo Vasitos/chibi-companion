@@ -90,10 +90,27 @@ impl Renderer {
         let scale_src_x = sprite_size / src.width() as f32;
         let scale_src_y = sprite_size / src.height() as f32;
 
-        let ts = Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+        // When lifted/dragged, pivot from the top grab point so the body & legs swing
+        // genuinely behind cursor acceleration like a real hanging chibi plushie!
+        let ts = if model.state == CompanionState::Drag {
+            let pivot_y_frac = 0.14f32;
+            let pivot_screen_y = model.pad_top as f32
+                + sprite_size * pivot_y_frac
+                + model.slide_offset_y
+                + model.hop_offset_y;
+            Transform::from_translate(
+                -(src.width() as f32) * 0.5,
+                -(src.height() as f32) * pivot_y_frac,
+            )
             .post_scale(scale_src_x * sx, scale_src_y * sy)
             .post_rotate(model.tilt_deg)
-            .post_translate(anchor_x, anchor_y);
+            .post_translate(anchor_x, pivot_screen_y)
+        } else {
+            Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                .post_scale(scale_src_x * sx, scale_src_y * sy)
+                .post_rotate(model.tilt_deg)
+                .post_translate(anchor_x, anchor_y)
+        };
 
         let pm_paint = PixmapPaint {
             opacity,

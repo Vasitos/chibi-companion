@@ -282,8 +282,6 @@ impl ApplicationHandler for UnixApp {
             WindowEvent::Moved(pos) => {
                 self.last_outer_pos = (pos.x, pos.y);
                 if self.drag_active {
-                    let dx = pos.x as f32 - self.model.pos_x;
-                    self.model.drag_vel_x = self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
                     self.model.pos_x = pos.x as f32;
                     self.model.pos_y = pos.y as f32;
                 }

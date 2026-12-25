@@ -116,6 +116,7 @@ pub struct CompanionModel {
 
     pub pos_x: f32,
     pub pos_y: f32,
+    pub vel_x: f32,
     pub vel_y: f32,
     pub walk_target_x: f32,
     pub walk_speed: f32,
@@ -148,8 +149,10 @@ pub struct CompanionModel {
     pub target_squash_y: f32,
 
     pub drag_vel_x: f32,
+    pub prev_drag_pos_x: f32,
     pub pendulum_angle: f32,
     pub pendulum_vel: f32,
+    pub dizzy_after_land: bool,
 
     pub last_hover_x: Option<f32>,
     pub pet_accumulator: f32,
@@ -186,6 +189,7 @@ impl CompanionModel {
             double_blink_pending: false,
             pos_x: 0.0,
             pos_y: 0.0,
+            vel_x: 0.0,
             vel_y: 0.0,
             walk_target_x: 0.0,
             walk_speed: 88.0,
@@ -213,8 +217,10 @@ impl CompanionModel {
             target_squash_x: 1.0,
             target_squash_y: 1.0,
             drag_vel_x: 0.0,
+            prev_drag_pos_x: 0.0,
             pendulum_angle: 0.0,
             pendulum_vel: 0.0,
+            dizzy_after_land: false,
             last_hover_x: None,
             pet_accumulator: 0.0,
             pet_cooldown: 0.0,
@@ -844,6 +850,12 @@ impl CompanionModel {
             return;
         }
         self.drag_shake_energy = 0.0;
+        self.drag_vel_x = 0.0;
+        self.prev_drag_pos_x = self.pos_x;
+        self.pendulum_angle = 0.0;
+        self.pendulum_vel = 0.0;
+        self.vel_x = 0.0;
+        self.dizzy_after_land = false;
         self.enter_state(CompanionState::Drag, 999.0, area);
         if rand::thread_rng().gen::<f32>() < 0.6 {
             self.say(&manifest.phrases.drag, 2.0);
@@ -854,12 +866,24 @@ impl CompanionModel {
         if self.closing {
             return;
         }
+        let carry_vx = (self.drag_vel_x * 0.42).clamp(-860.0, 860.0);
+        let carry_tilt = self.pendulum_angle;
+        let was_shaken = self.drag_shake_energy > 780.0;
+        self.drag_shake_energy = 0.0;
         self.pendulum_angle = 0.0;
         self.pendulum_vel = 0.0;
-        if self.settings.gravity && self.pos_y < self.floor_y(area) - 4.0 {
+        if self.settings.gravity
+            && (self.pos_y < self.floor_y(area) - 4.0 || carry_vx.abs() > 320.0)
+        {
+            self.dizzy_after_land = was_shaken;
             self.enter_state(CompanionState::Fall, 5.0, area);
-        } else if self.drag_shake_energy > 950.0 {
-            self.drag_shake_energy = 0.0;
+            self.vel_x = carry_vx;
+            self.tilt_deg = carry_tilt * 0.65;
+            if self.pos_y >= self.floor_y(area) - 4.0 {
+                // Small toss arc if flung sideways along the floor
+                self.vel_y = -220.0;
+            }
+        } else if was_shaken {
             self.enter_state(CompanionState::Angry, 2.6, area);
             self.say_custom("¡Ey, me mareaste!", 2.6);
         } else {
@@ -1240,28 +1264,84 @@ impl CompanionModel {
             CompanionState::Drag => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
-                self.drag_shake_energy =
-                    (self.drag_shake_energy * (-1.8 * dt).exp()) + self.drag_vel_x.abs() * dt * 0.9;
-                let target_ang = (-self.drag_vel_x * 0.032).clamp(-24.0, 24.0);
-                let spring_acc =
-                    (target_ang - self.pendulum_angle) * 65.0 - self.pendulum_vel * 8.5;
-                self.pendulum_vel += spring_acc * dt;
+                // Polling-rate-independent cursor velocity & inertial acceleration
+                let safe_dt = dt.max(0.001);
+                let inst_vx = ((self.pos_x - self.prev_drag_pos_x) / safe_dt).clamp(-3200.0, 3200.0);
+                self.prev_drag_pos_x = self.pos_x;
+                let prev_vx = self.drag_vel_x;
+                let smooth_k = 1.0 - (-24.0 * dt).exp();
+                self.drag_vel_x += (inst_vx - self.drag_vel_x) * smooth_k;
+                let accel_x = ((self.drag_vel_x - prev_vx) / safe_dt).clamp(-26000.0, 26000.0);
+
+                // Real top-pivot damped harmonic pendulum driven by horizontal inertia!
+                // Moving/accelerating right (+X) lags the hanging body left (+clockwise deg).
+                let ang_rad = self.pendulum_angle.to_radians();
+                let restoring = -78.0 * ang_rad.sin().to_degrees();
+                let damping = -4.0 * self.pendulum_vel;
+                let inertia_torque = (accel_x * 0.022 + self.drag_vel_x * 0.145).clamp(-1900.0, 1900.0);
+                self.pendulum_vel += (restoring + damping + inertia_torque) * dt;
+                self.pendulum_vel = self.pendulum_vel.clamp(-560.0, 560.0);
                 self.pendulum_angle += self.pendulum_vel * dt;
-                self.tilt_deg = self.pendulum_angle + (self.anim_time * 10.0).sin() * 2.0;
-                self.drag_vel_x *= (-10.0 * dt).exp();
+                if self.pendulum_angle > 44.0 {
+                    self.pendulum_angle = 44.0;
+                    if self.pendulum_vel > 0.0 {
+                        self.pendulum_vel *= -0.35;
+                    }
+                } else if self.pendulum_angle < -44.0 {
+                    self.pendulum_angle = -44.0;
+                    if self.pendulum_vel < 0.0 {
+                        self.pendulum_vel *= -0.35;
+                    }
+                }
+                self.tilt_deg = self.pendulum_angle;
+
+                // Subtle inertial stretch when swinging fast
+                let swing_g = ((self.pendulum_vel.abs() / 420.0) + (self.drag_vel_x.abs() / 2200.0))
+                    .min(1.0);
+                self.target_squash_x = 1.0 - swing_g * 0.055;
+                self.target_squash_y = 1.0 + swing_g * 0.075;
+
+                // Accumulate shake energy for dizzy/angry reaction
+                self.drag_shake_energy = (self.drag_shake_energy * (-1.6 * dt).exp())
+                    + (self.pendulum_vel.abs() * 0.85 + self.drag_vel_x.abs() * 0.45) * dt;
             }
             CompanionState::Fall => {
                 let floor = self.floor_y(area);
+                let min_x = (area.left - self.pad_x + 8) as f32;
+                let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
+
                 self.vel_y += 1650.0 * dt;
                 self.pos_y += self.vel_y * dt;
-                self.tilt_deg *= (-8.0 * dt).exp();
+                self.pos_x += self.vel_x * dt;
+                self.vel_x *= (-1.8 * dt).exp();
+
+                // Soft elastic bounce off left/right screen edges if flung
+                if self.pos_x < min_x {
+                    self.pos_x = min_x;
+                    self.vel_x = self.vel_x.abs() * 0.55;
+                    self.trigger_squash(0.86, 1.14);
+                } else if self.pos_x > max_x.max(min_x) {
+                    self.pos_x = max_x.max(min_x);
+                    self.vel_x = -self.vel_x.abs() * 0.55;
+                    self.trigger_squash(0.86, 1.14);
+                }
+
+                let target_fall_tilt = (self.vel_x * 0.028).clamp(-22.0, 22.0);
+                let kt = 1.0 - (-7.0 * dt).exp();
+                self.tilt_deg += (target_fall_tilt - self.tilt_deg) * kt;
                 moved = true;
+
                 if self.pos_y >= floor {
                     self.pos_y = floor;
                     self.vel_y = 0.0;
+                    self.vel_x = 0.0;
                     self.trigger_squash(1.22, 0.78);
                     self.spawn_burst(ParticleKind::Sparkle, 3);
-                    if self.study_mode != StudyTimerMode::Off {
+                    if self.dizzy_after_land {
+                        self.dizzy_after_land = false;
+                        self.enter_state(CompanionState::Angry, 2.6, area);
+                        self.say_custom("¡Ey, me mareaste!", 2.6);
+                    } else if self.study_mode != StudyTimerMode::Off {
                         self.enter_state(CompanionState::Studying, 9999.0, area);
                     } else {
                         let dur = rand::thread_rng().gen_range(2.5..5.0);
