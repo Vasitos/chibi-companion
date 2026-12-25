@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -253,6 +253,7 @@ pub struct ChibiLinkClient {
     peer: Arc<Mutex<PeerStatus>>,
     inbox: Arc<Mutex<VecDeque<IncomingLinkEvent>>>,
     stop_flag: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
     rx_handle: Option<JoinHandle<()>>,
     last_sent_activity: String,
     last_presence_sent: Option<Instant>,
@@ -270,6 +271,7 @@ impl ChibiLinkClient {
             peer: Arc::new(Mutex::new(PeerStatus::default())),
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new((Mutex::new(false), Condvar::new())),
             rx_handle: None,
             last_sent_activity: String::new(),
             last_presence_sent: None,
@@ -322,8 +324,10 @@ impl ChibiLinkClient {
         self.topic = Some(topic.clone());
         self.key = Some(key);
         self.stop_flag = Arc::new(AtomicBool::new(false));
+        self.wake = Arc::new((Mutex::new(false), Condvar::new()));
 
         let stop_bg = Arc::clone(&self.stop_flag);
+        let wake_bg = Arc::clone(&self.wake);
         let peer_bg = Arc::clone(&self.peer);
         let inbox_bg = Arc::clone(&self.inbox);
         let my_sid = self.session_id.clone();
@@ -409,11 +413,8 @@ impl ChibiLinkClient {
                     if ok {
                         backoff_secs = 3;
                     } else {
-                        let mut waited = Duration::ZERO;
-                        let target = Duration::from_secs(backoff_secs);
-                        while waited < target && !stop_bg.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_millis(250));
-                            waited += Duration::from_millis(250);
+                        if wait_backoff(&wake_bg, Duration::from_secs(backoff_secs)) {
+                            break;
                         }
                         backoff_secs = (backoff_secs * 2).min(30);
                     }
@@ -498,9 +499,27 @@ impl ChibiLinkClient {
 
     fn stop_worker(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.wake;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+        }
+        cvar.notify_all();
         // Detach blocking stream thread cleanly so UI never stalls waiting for read timeout
         let _ = self.rx_handle.take();
     }
+}
+
+/// Sleeps on `Condvar` for up to `duration`, returning `true` immediately if stopped.
+fn wait_backoff(wake: &(Mutex<bool>, Condvar), duration: Duration) -> bool {
+    let (lock, cvar) = wake;
+    let Ok(guard) = lock.lock() else {
+        return true;
+    };
+    let Ok((stopped_guard, _)) = cvar.wait_timeout_while(guard, duration, |stopped| !*stopped)
+    else {
+        return true;
+    };
+    *stopped_guard
 }
 
 impl Drop for ChibiLinkClient {
@@ -552,5 +571,31 @@ mod tests {
     #[test]
     fn rejects_weak_pairing_codes() {
         assert!(derive_topic_and_key("12345").is_err());
+    }
+
+    #[test]
+    fn backoff_wait_wakes_immediately_on_stop() {
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
+        let wake_bg = Arc::clone(&wake);
+        let handle = thread::spawn(move || wait_backoff(&wake_bg, Duration::from_secs(30)));
+
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        {
+            let (lock, cvar) = &*wake;
+            if let Ok(mut stopped) = lock.lock() {
+                *stopped = true;
+            }
+            cvar.notify_all();
+        }
+        let stopped = handle.join().expect("backoff thread joined");
+        let elapsed = start.elapsed();
+
+        assert!(stopped, "wait_backoff should return true when stopped");
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "wait_backoff wake took {:?}, expected < 200ms",
+            elapsed
+        );
     }
 }
