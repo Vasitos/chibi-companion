@@ -68,7 +68,6 @@ impl Renderer {
 
         // 2. Character sprite
         let (key, flip) = model.current_sprite();
-        let src = character.get_sprite(key, flip);
         let breath_speed = if model.state == CompanionState::Sleep {
             1.6
         } else {
@@ -87,20 +86,24 @@ impl Renderer {
         let anchor_y =
             model.pad_top as f32 + sprite_size + model.slide_offset_y + model.hop_offset_y;
 
-        let scale_src_x = sprite_size / src.width() as f32;
-        let scale_src_y = sprite_size / src.height() as f32;
-
-        let ts = Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
-            .post_scale(scale_src_x * sx, scale_src_y * sy)
-            .post_rotate(model.tilt_deg)
-            .post_translate(anchor_x, anchor_y);
-
+        let flip_sign = if flip { -1.0 } else { 1.0 };
         let pm_paint = PixmapPaint {
             opacity,
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        self.pixmap.draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        character.with_sprite(key, model.settings.size, |src| {
+            let scale_src_x = sprite_size / src.width() as f32;
+            let scale_src_y = sprite_size / src.height() as f32;
+
+            let ts = Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                .post_rotate(model.tilt_deg)
+                .post_translate(anchor_x, anchor_y);
+
+            self.pixmap
+                .draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        });
 
         // 3. Vector particles
         for p in &model.particles {

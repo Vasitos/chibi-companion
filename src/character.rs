@@ -3,7 +3,9 @@
 //! (or simply drop an `idle.png` inside `characters/<id>/` or `characters/<id>/sprites/`).
 //! Missing gesture sprites automatically fall back cleanly to `idle.png`.
 
+use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -245,22 +247,35 @@ pub struct CharacterEntry {
     pub dir: PathBuf,
 }
 
+const DEFAULT_LRU_CAPACITY: usize = 8;
+
+struct SpriteCache {
+    target_px: u32,
+    tick: u64,
+    idle: Pixmap,
+    entries: HashMap<SpriteKey, (Pixmap, u64)>,
+    max_entries: usize,
+}
+
 pub struct LoadedCharacter {
     pub id: String,
     pub manifest: CharacterManifest,
     #[allow(dead_code)]
     pub dir: PathBuf,
-    normal: HashMap<SpriteKey, Pixmap>,
-    flipped: HashMap<SpriteKey, Pixmap>,
-    #[allow(dead_code)]
-    idle_rgba_cache: Option<image::RgbaImage>,
+    sprite_paths: HashMap<SpriteKey, PathBuf>,
+    cache: RefCell<SpriteCache>,
+    #[cfg(target_os = "windows")]
+    tray_rgba_64: Option<image::RgbaImage>,
 }
 
 impl LoadedCharacter {
-    pub fn get_sprite(&self, key: SpriteKey, flip: bool) -> &Pixmap {
-        let map = if flip { &self.flipped } else { &self.normal };
-        if let Some(pm) = map.get(&key) {
-            return pm;
+    pub fn target_decode_px(display_size: i32) -> u32 {
+        ((display_size.max(64) as u32) * 3 / 2).clamp(256, 512)
+    }
+
+    fn resolve_key(&self, key: SpriteKey) -> SpriteKey {
+        if self.sprite_paths.contains_key(&key) {
+            return key;
         }
         // Smart semantic fallback chain so partial packs never break
         let fallback = match key {
@@ -279,25 +294,87 @@ impl LoadedCharacter {
             _ => None,
         };
         if let Some(fb) = fallback {
-            if let Some(pm) = map.get(&fb) {
-                return pm;
+            if self.sprite_paths.contains_key(&fb) {
+                return fb;
             }
         }
-        map.get(&SpriteKey::Idle)
-            .expect("Character must have an idle sprite")
+        SpriteKey::Idle
+    }
+
+    pub fn with_sprite<R>(
+        &self,
+        key: SpriteKey,
+        display_size: i32,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
+        let desired = Self::target_decode_px(display_size);
+        let mut cache = self.cache.borrow_mut();
+
+        if cache.target_px != desired {
+            cache.entries.clear();
+            cache.target_px = desired;
+            if let Some(idle_path) = self.sprite_paths.get(&SpriteKey::Idle) {
+                if let Some(pm) = decode_sprite_pixmap(idle_path, desired) {
+                    cache.idle = pm;
+                }
+            }
+        }
+
+        let effective = self.resolve_key(key);
+        if effective == SpriteKey::Idle {
+            return f(&cache.idle);
+        }
+
+        cache.tick = cache.tick.wrapping_add(1);
+        let now = cache.tick;
+
+        if let Some(entry) = cache.entries.get_mut(&effective) {
+            entry.1 = now;
+            return f(&entry.0);
+        }
+
+        if let Some(path) = self.sprite_paths.get(&effective) {
+            if let Some(pm) = decode_sprite_pixmap(path, desired) {
+                if cache.entries.len() >= cache.max_entries {
+                    if let Some(victim) = cache
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, (_, last_used))| *last_used)
+                        .map(|(k, _)| *k)
+                    {
+                        cache.entries.remove(&victim);
+                    }
+                }
+                cache.entries.insert(effective, (pm, now));
+                if let Some((pm_ref, _)) = cache.entries.get(&effective) {
+                    return f(pm_ref);
+                }
+            }
+        }
+
+        f(&cache.idle)
+    }
+
+    #[allow(dead_code)]
+    pub fn approx_sprite_ram_bytes(&self) -> usize {
+        let cache = self.cache.borrow();
+        cache.idle.data().len()
+            + cache
+                .entries
+                .values()
+                .map(|(pm, _)| pm.data().len())
+                .sum::<usize>()
+    }
+
+    #[allow(dead_code)]
+    pub fn cached_sprite_count(&self) -> usize {
+        1 + self.cache.borrow().entries.len()
     }
 
     #[cfg(target_os = "windows")]
     pub fn create_tray_icon(&self) -> Option<HICON> {
-        let img = self.idle_rgba_cache.as_ref()?;
-        let (w, h) = img.dimensions();
-        let crop_x = (w as f32 * 0.13) as u32;
-        let crop_y = (h as f32 * 0.05) as u32;
-        let crop_s = (w as f32 * 0.76).min(h as f32 * 0.76) as u32;
-        let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_s, crop_s).to_image();
-        let resized =
-            image::imageops::resize(&cropped, 64, 64, image::imageops::FilterType::Lanczos3);
-        unsafe { rgba_to_hicon(&resized, 64, 64) }
+        let resized = self.tray_rgba_64.as_ref()?;
+        unsafe { rgba_to_hicon(resized, 64, 64) }
     }
 }
 
@@ -429,39 +506,37 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         (SpriteKey::Gaming, &manifest.sprites.gaming, "gaming"),
     ];
 
-    let mut normal = HashMap::new();
-    let mut flipped = HashMap::new();
-    let mut idle_rgba_cache = None;
-
+    let mut sprite_paths = HashMap::new();
     for (key, rel_path, stem) in specs {
         if let Some(full) = find_sprite_file(&entry.dir, rel_path, stem) {
-            if let Ok(bytes) = fs::read(&full) {
-                if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                    let rgba = dyn_img.to_rgba8();
-                    if *key == SpriteKey::Idle {
-                        idle_rgba_cache = Some(rgba.clone());
-                    }
-                    if let Some(pm) = rgba_to_pixmap(&rgba) {
-                        let fl = flip_horizontal(&pm);
-                        normal.insert(*key, pm);
-                        flipped.insert(*key, fl);
-                    }
-                }
-            }
+            sprite_paths.insert(*key, full);
         }
     }
 
-    if !normal.contains_key(&SpriteKey::Idle) {
-        return None;
-    }
+    let idle_path = sprite_paths.get(&SpriteKey::Idle)?;
+    let idle_bytes = fs::read(idle_path).ok()?;
+    let idle_dyn = image::load_from_memory(&idle_bytes).ok()?;
+
+    #[cfg(target_os = "windows")]
+    let tray_rgba_64 = Some(build_tray_rgba_64(&idle_dyn.to_rgba8()));
+
+    let initial_target_px = LoadedCharacter::target_decode_px(manifest.default_size);
+    let idle_pm = dyn_image_to_pixmap(idle_dyn, initial_target_px)?;
 
     Some(LoadedCharacter {
         id: entry.id.clone(),
         manifest,
         dir: entry.dir.clone(),
-        normal,
-        flipped,
-        idle_rgba_cache,
+        sprite_paths,
+        cache: RefCell::new(SpriteCache {
+            target_px: initial_target_px,
+            tick: 0,
+            idle: idle_pm,
+            entries: HashMap::new(),
+            max_entries: DEFAULT_LRU_CAPACITY,
+        }),
+        #[cfg(target_os = "windows")]
+        tray_rgba_64,
     })
 }
 
@@ -482,11 +557,6 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
             );
         }
     }
-    let fl = flip_horizontal(&pm);
-    let mut normal = HashMap::new();
-    let mut flipped = HashMap::new();
-    normal.insert(SpriteKey::Idle, pm);
-    flipped.insert(SpriteKey::Idle, fl);
 
     let mut manifest = CharacterManifest::default();
     manifest.name = "Fallback Chibi".to_string();
@@ -495,9 +565,16 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         id: "fallback".to_string(),
         manifest,
         dir: PathBuf::new(),
-        normal,
-        flipped,
-        idle_rgba_cache: None,
+        sprite_paths: HashMap::new(),
+        cache: RefCell::new(SpriteCache {
+            target_px: 256,
+            tick: 0,
+            idle: pm,
+            entries: HashMap::new(),
+            max_entries: DEFAULT_LRU_CAPACITY,
+        }),
+        #[cfg(target_os = "windows")]
+        tray_rgba_64: None,
     }
 }
 
@@ -525,6 +602,32 @@ fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option
     None
 }
 
+fn decode_sprite_pixmap(path: &Path, target_px: u32) -> Option<Pixmap> {
+    let bytes = fs::read(path).ok()?;
+    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    dyn_image_to_pixmap(dyn_img, target_px)
+}
+
+fn dyn_image_to_pixmap(dyn_img: image::DynamicImage, target_px: u32) -> Option<Pixmap> {
+    let resized = if dyn_img.width() > target_px || dyn_img.height() > target_px {
+        dyn_img.resize(target_px, target_px, FilterType::Triangle)
+    } else {
+        dyn_img
+    };
+    let rgba = resized.to_rgba8();
+    rgba_to_pixmap(&rgba)
+}
+
+#[cfg(target_os = "windows")]
+fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let crop_x = (w as f32 * 0.13) as u32;
+    let crop_y = (h as f32 * 0.05) as u32;
+    let crop_s = ((w as f32 * 0.76).min(h as f32 * 0.76) as u32).max(1);
+    let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_s, crop_s).to_image();
+    image::imageops::resize(&cropped, 64, 64, FilterType::Lanczos3)
+}
+
 fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
     let (w, h) = img.dimensions();
     let mut pixmap = Pixmap::new(w, h)?;
@@ -538,23 +641,6 @@ fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
         dst_px[3] = a;
     }
     Some(pixmap)
-}
-
-fn flip_horizontal(src: &Pixmap) -> Pixmap {
-    let w = src.width() as usize;
-    let h = src.height() as usize;
-    let mut dst = Pixmap::new(src.width(), src.height()).expect("valid pixmap size");
-    let s = src.data();
-    let d = dst.data_mut();
-    for y in 0..h {
-        let row = y * w * 4;
-        for x in 0..w {
-            let si = row + x * 4;
-            let di = row + (w - 1 - x) * 4;
-            d[di..di + 4].copy_from_slice(&s[si..si + 4]);
-        }
-    }
-    dst
 }
 
 #[cfg(target_os = "windows")]
@@ -625,5 +711,120 @@ intro = ["Hello!"]
         assert!(parsed.music_silent);
         assert_eq!(parsed.phrases.intro, vec!["Hello!".to_string()]);
         assert_eq!(parsed.sprites.idle, "sprites/idle.png");
+    }
+
+    #[test]
+    fn lazy_cache_loads_only_idle_initially_and_evicts_lru() {
+        let entry = CharacterEntry {
+            id: "rias".to_string(),
+            name: "Rias".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/rias"),
+        };
+        let ch = load_character(&entry).expect("rias character pack should load");
+
+        assert_eq!(ch.cached_sprite_count(), 1, "only Idle should be decoded initially");
+        assert!(
+            ch.approx_sprite_ram_bytes() < 2 * 1024 * 1024,
+            "initial sprite RAM should be < 2 MiB, got {}",
+            ch.approx_sprite_ram_bytes()
+        );
+
+        let keys = [
+            SpriteKey::Blink,
+            SpriteKey::SittingIdle,
+            SpriteKey::Wave,
+            SpriteKey::Walk,
+            SpriteKey::Run,
+            SpriteKey::Happy,
+            SpriteKey::Jump,
+            SpriteKey::Wink,
+            SpriteKey::Shy,
+            SpriteKey::Pout,
+            SpriteKey::Angry,
+            SpriteKey::Surprised,
+        ];
+        for key in keys {
+            ch.with_sprite(key, 195, |pm| {
+                assert!(pm.width() > 0 && pm.height() > 0);
+            });
+        }
+
+        assert!(
+            ch.cached_sprite_count() <= 9,
+            "cache should hold at most 1 pinned Idle + 8 LRU entries, got {}",
+            ch.cached_sprite_count()
+        );
+        assert!(
+            ch.approx_sprite_ram_bytes() < 5 * 1024 * 1024,
+            "sprite RAM after 12 accesses should be < 5 MiB, got {}",
+            ch.approx_sprite_ram_bytes()
+        );
+    }
+
+    #[test]
+    fn resize_updates_target_decode_px_and_redecodes() {
+        let entry = CharacterEntry {
+            id: "rias".to_string(),
+            name: "Rias".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/rias"),
+        };
+        let ch = load_character(&entry).expect("rias character pack should load");
+
+        let small_w = ch.with_sprite(SpriteKey::Idle, 160, |pm| pm.width());
+        assert!(small_w <= 256, "expected width <= 256 at display_size=160, got {small_w}");
+
+        let med_w = ch.with_sprite(SpriteKey::Idle, 340, |pm| pm.width());
+        assert_eq!(
+            med_w,
+            LoadedCharacter::target_decode_px(340),
+            "expected re-decode to target_decode_px(340) at display_size=340"
+        );
+
+        let large_w = ch.with_sprite(SpriteKey::Idle, 360, |pm| pm.width());
+        assert_eq!(large_w, 512, "expected width == 512 at display_size=360");
+    }
+
+    #[test]
+    fn missing_optional_sprites_follow_fallback_chain() {
+        let unique = format!(
+            "chibi_fallback_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let sprites_dir = dir.join("sprites");
+        fs::create_dir_all(&sprites_dir).expect("create temp sprites dir");
+
+        let idle_img = image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]));
+        idle_img
+            .save(sprites_dir.join("idle.png"))
+            .expect("save idle.png");
+
+        let walk_img = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 255, 0, 255]));
+        walk_img
+            .save(sprites_dir.join("walk.png"))
+            .expect("save walk.png");
+
+        let entry = CharacterEntry {
+            id: "partial_test".to_string(),
+            name: "Partial Test".to_string(),
+            dir: dir.clone(),
+        };
+        let ch = load_character(&entry).expect("partial pack should load");
+
+        let run_px = ch.with_sprite(SpriteKey::Run, 195, |pm| pm.data()[0..4].to_vec());
+        assert_eq!(run_px, vec![0, 255, 0, 255], "Run should fall back to Walk");
+
+        let gaming_px = ch.with_sprite(SpriteKey::Gaming, 195, |pm| pm.data()[0..4].to_vec());
+        assert_eq!(
+            gaming_px,
+            vec![255, 0, 0, 255],
+            "Gaming should fall back to Idle when Music is missing"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
