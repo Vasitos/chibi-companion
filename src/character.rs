@@ -8,10 +8,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
+#[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -185,6 +187,7 @@ pub struct LoadedCharacter {
     pub dir: PathBuf,
     normal: HashMap<SpriteKey, Pixmap>,
     flipped: HashMap<SpriteKey, Pixmap>,
+    #[allow(dead_code)]
     idle_rgba_cache: Option<image::RgbaImage>,
 }
 
@@ -203,6 +206,7 @@ impl LoadedCharacter {
             .expect("Character must have an idle sprite")
     }
 
+    #[cfg(target_os = "windows")]
     pub fn create_tray_icon(&self) -> Option<HICON> {
         let img = self.idle_rgba_cache.as_ref()?;
         let (w, h) = img.dimensions();
@@ -216,13 +220,29 @@ impl LoadedCharacter {
     }
 }
 
-/// Locate the `characters/` directory next to the executable (or in CWD during `cargo run`).
+/// Locate the `characters/` directory next to the executable, inside a macOS `.app` bundle,
+/// in Linux system package paths (`/usr/share/chibi-companion/characters`), or in CWD.
 pub fn resolve_characters_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join("characters");
             if candidate.is_dir() {
                 return candidate;
+            }
+            // macOS .app bundle: Contents/MacOS/ChibiCompanion -> Contents/Resources/characters
+            if let Some(parent1) = dir.parent() {
+                let mac_cand = parent1.join("Resources").join("characters");
+                if mac_cand.is_dir() {
+                    return mac_cand;
+                }
+                // Linux prefix install: /usr/bin/ChibiCompanion -> /usr/share/chibi-companion/characters
+                let unix_share = parent1
+                    .join("share")
+                    .join("chibi-companion")
+                    .join("characters");
+                if unix_share.is_dir() {
+                    return unix_share;
+                }
             }
             // Handle running from target/release or target/debug during development
             if let Some(parent2) = dir.parent().and_then(|p| p.parent()) {
@@ -231,6 +251,13 @@ pub fn resolve_characters_dir() -> PathBuf {
                     return dev_cand;
                 }
             }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let sys_share = PathBuf::from("/usr/share/chibi-companion/characters");
+        if sys_share.is_dir() {
+            return sys_share;
         }
     }
     let cwd_cand = PathBuf::from("characters");
@@ -435,6 +462,7 @@ fn flip_horizontal(src: &Pixmap) -> Pixmap {
     dst
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn rgba_to_hicon(img: &image::RgbaImage, w: i32, h: i32) -> Option<HICON> {
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {

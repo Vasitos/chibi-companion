@@ -48,12 +48,40 @@ impl Settings {
                 }
             }
         }
-        let appdata = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
-        let dir = appdata.join("ChibiCompanion");
-        let _ = fs::create_dir_all(&dir);
-        dir.join("settings.json")
+        #[cfg(target_os = "windows")]
+        {
+            let appdata = std::env::var("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let dir = appdata.join("ChibiCompanion");
+            let _ = fs::create_dir_all(&dir);
+            return dir.join("settings.json");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::var("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let dir = home
+                .join("Library")
+                .join("Application Support")
+                .join("ChibiCompanion");
+            let _ = fs::create_dir_all(&dir);
+            return dir.join("settings.json");
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let base = std::env::var("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    std::env::var("HOME")
+                        .map(|h| PathBuf::from(h).join(".config"))
+                        .unwrap_or_else(|_| PathBuf::from("."))
+                });
+            let dir = base.join("chibi-companion");
+            let _ = fs::create_dir_all(&dir);
+            dir.join("settings.json")
+        }
     }
 
     pub fn load() -> Self {

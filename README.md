@@ -1,8 +1,8 @@
-# Chibi Companion ✨ (Rust Desktop Companion)
+# Chibi Companion ✨ (Cross-Platform Rust Desktop Companion)
 
-Una compañera de escritorio ligera, nativa para **Windows 10/11**, escrita **100% en Rust** con soporte para **personajes personalizados**, transparencia real de 32 bits, animaciones a 60 FPS y detección automática de música.
+Una compañera de escritorio ligera y nativa para **Windows, macOS y Linux (Ubuntu, Fedora y Arch Linux)**, escrita **100% en Rust** con soporte para **personajes personalizados**, transparencia real de 32 bits, animaciones a 60 FPS y detección inteligente de música/actividad.
 
-[![Windows CI](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](#)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -30,21 +30,31 @@ Una compañera de escritorio ligera, nativa para **Windows 10/11**, escrita **10
 
 ---
 
-## Inicio rápido
+## Inicio rápido e instalación
 
-### Opción A: Usar el ejecutable compilado
-1. Descarga `ChibiCompanion-Windows-x64.zip` desde **Releases** (o compila con `cargo build --release`).
-2. Descomprime la carpeta (debe contener `ChibiCompanion.exe` y la carpeta `characters/`).
-3. Haz doble clic en `ChibiCompanion.exe`.
+Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasitos/chibi-companion/releases):
 
-### Opción B: Compilar desde código fuente
-Requiere [Rust](https://rustup.rs/) en Windows:
+| Plataforma | Archivo de Release | Instalación |
+| --- | --- | --- |
+| **Windows (x86_64)** | `ChibiCompanion-vX.Y.Z-windows-x86_64.zip` | Descomprimir y abrir `ChibiCompanion.exe` |
+| **macOS (Apple Silicon & Intel)** | `ChibiCompanion-vX.Y.Z-macos-universal.zip` | Descomprimir y abrir `ChibiCompanion.app` |
+| **Ubuntu / Debian** | `chibi-companion_X.Y.Z_ubuntu_amd64.deb` | `sudo apt install ./chibi-companion_*_ubuntu_amd64.deb` |
+| **Fedora** | `chibi-companion-X.Y.Z-1.fedora.x86_64.rpm` | `sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm` |
+| **Arch Linux** | `chibi-companion-X.Y.Z-1-arch-x86_64.pkg.tar.zst` | `sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst` |
 
-```powershell
+> También se publican archivos portables `.tar.gz` para las 3 distros Linux y `SHA256SUMS.txt` para verificación de integridad.
+
+### Compilar desde código fuente
+Requiere [Rust](https://rustup.rs/) (en Linux también `pkg-config`, X11/XCB, Wayland y `libxkbcommon`):
+
+```bash
 cargo build --release
-Copy-Item .\target\release\ChibiCompanion.exe .\ChibiCompanion.exe -Force
-.\ChibiCompanion.exe
 ```
+
+### Releases automáticos con Rollback (GitHub Actions)
+El workflow `.github/workflows/release.yml` genera un tag SemVer + Release multiplataforma (Windows, macOS Universal2, Ubuntu `.deb`, Fedora `.rpm` y Arch `.pkg.tar.zst`).
+- Ejecútalo desde **Actions → Release (Windows, macOS & Linux) → Run workflow** indicando la versión (por ejemplo `v3.4.0`), o haciendo `git push origin v3.4.0`.
+- **Soporte de rollback automático**: si cualquiera de los 5 builds, pruebas, verificación de artefactos o publicación falla (o se cancela), el job `rollback` elimina automáticamente el **Draft Release** y el **tag Git** creados para evitar tags o versiones huérfanas. Las releases ya publicadas previamente están protegidas y nunca se modifican ni borran.
 
 ---
 
@@ -83,7 +93,8 @@ Si tus ilustraciones tienen fondo blanco sólido (`#FFFFFF`), puedes limpiarlas 
 
 ```text
 chibi-companion/
-├── .github/workflows/ci-release.yml   # CI + empaquetado automático de releases
+├── .github/workflows/ci.yml           # CI multiplataforma (Windows, macOS, Ubuntu)
+├── .github/workflows/release.yml      # Tag Release multi-OS (Win/Mac/Ubuntu/Fedora/Arch) con rollback
 ├── characters/
 │   ├── mochi-cat/                     # Personaje inicial incluido #1
 │   ├── sunny-star/                    # Personaje inicial incluido #2
@@ -91,12 +102,15 @@ chibi-companion/
 ├── src/
 │   ├── main.rs                        # Punto de entrada + comandos CLI (--prepare-sprites, --test-music)
 │   ├── character.rs                   # Carga dinámica de packs, manifiestos TOML e ícono de bandeja
-│   ├── config.rs                      # Preferencias persistentes (settings.json)
-│   ├── music.rs                       # Detección de música en Windows (WinRT GSMTC + Core Audio)
+│   ├── config.rs                      # Preferencias persistentes multiplataforma (settings.json)
+│   ├── dialogs.rs                     # Diálogos nativos Win32 para Pomodoro/Temporizador personalizado
+│   ├── music.rs                       # Detección de música/actividad (WinRT GSMTC, playerctl, osascript)
 │   ├── renderer.rs                    # Renderizado premultiplicado RGBA (tiny-skia + fontdue)
 │   ├── sprite_prep.rs                 # Eliminación de fondo blanco y normalización de sprites
-│   ├── state.rs                       # Máquina de estados, física elástica y partículas
-│   └── window.rs                      # Ventana Win32 transparente, bandeja y menú nativo
+│   ├── startup.rs                     # Autostart nativo (Registry, LaunchAgent, XDG .desktop)
+│   ├── state.rs                       # Máquina de estados, física elástica, Pomodoro/Timer y partículas
+│   ├── window.rs                      # Ventana Win32 transparente, bandeja y menú nativo (Windows)
+│   └── window_unix.rs                 # Ventana transparente winit + softbuffer (macOS & Linux)
 ├── Cargo.toml
 ├── CONTRIBUTING.md
 └── LICENSE

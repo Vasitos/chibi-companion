@@ -1,8 +1,9 @@
-//! Smart non-blocking Windows activity & media context detector in pure Rust.
+//! Smart non-blocking cross-platform activity & media context detector in pure Rust.
 //! Distinguishes:
 //!  1. `ActivityKind::Watching` — Series, anime, movies, YouTube videos, Twitch, or WhatsApp statuses/videos -> Popcorn mode!
 //!  2. `ActivityKind::Music`    — Dedicated music players (ytm-rs, Spotify, Apple Music, etc.) or browser music sites -> Silent headphones mode!
-//!  3. `ActivityKind::Studying` — Coding IDEs, Office/PDF/Notes, or browser study/work tabs -> Study/Curiosity mode!
+//!  3. `ActivityKind::Chatting` — WhatsApp, Discord, Telegram, Slack, Teams -> Clumsy cute peeking!
+//!  4. `ActivityKind::Studying` — Coding IDEs, Office/PDF/Notes, or browser study/work tabs -> Study/Curiosity mode!
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -11,22 +12,30 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
 use windows::core::PWSTR;
+#[cfg(target_os = "windows")]
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(target_os = "windows")]
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+#[cfg(target_os = "windows")]
 use windows::Win32::Media::Audio::{
     eRender, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
 };
@@ -285,6 +294,7 @@ impl WindowsActivityDetector {
         let handle = thread::Builder::new()
             .name("activity-detector".to_string())
             .spawn(move || {
+                #[cfg(target_os = "windows")]
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
@@ -293,8 +303,8 @@ impl WindowsActivityDetector {
                 let mut last_media_ts: Option<Instant> = None;
 
                 while !stop_bg.load(Ordering::Relaxed) {
-                    let (playing_sessions, sessions_found) = probe_gsmtc();
-                    let peak = probe_all_render_peaks();
+                    let (playing_sessions, sessions_found) = probe_media_sessions();
+                    let peak = probe_audio_peak();
                     let (fg_app, fg_title) = probe_foreground_window();
 
                     let (raw_kind, source, title) =
@@ -357,6 +367,7 @@ impl WindowsActivityDetector {
                     }
                 }
 
+                #[cfg(target_os = "windows")]
                 unsafe {
                     CoUninitialize();
                 }
@@ -500,7 +511,8 @@ pub fn classify_activity(
     (ActivityKind::None, String::new(), String::new())
 }
 
-fn probe_gsmtc() -> (Vec<MediaSessionSnapshot>, u32) {
+#[cfg(target_os = "windows")]
+fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
     let mgr_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
         Ok(op) => op,
         Err(_) => return (Vec::new(), 0),
@@ -527,6 +539,7 @@ fn probe_gsmtc() -> (Vec<MediaSessionSnapshot>, u32) {
     (out, count)
 }
 
+#[cfg(target_os = "windows")]
 fn read_playing_session(
     session: &windows::Media::Control::GlobalSystemMediaTransportControlsSession,
 ) -> Option<MediaSessionSnapshot> {
@@ -557,6 +570,7 @@ fn read_playing_session(
     })
 }
 
+#[cfg(target_os = "windows")]
 fn probe_foreground_window() -> (String, String) {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -600,7 +614,8 @@ fn probe_foreground_window() -> (String, String) {
     }
 }
 
-fn probe_all_render_peaks() -> f32 {
+#[cfg(target_os = "windows")]
+fn probe_audio_peak() -> f32 {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
@@ -630,6 +645,133 @@ fn probe_all_render_peaks() -> f32 {
         }
         max_peak
     }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
+    let out = match std::process::Command::new("playerctl")
+        .args([
+            "-a",
+            "metadata",
+            "--format",
+            "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}",
+        ])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return (Vec::new(), 0),
+    };
+
+    let mut sessions = Vec::new();
+    let mut total = 0u32;
+    for line in out.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 2 {
+            total += 1;
+            if parts[0].eq_ignore_ascii_case("Playing") {
+                sessions.push(MediaSessionSnapshot {
+                    source: parts[1].to_string(),
+                    title: parts.get(2).copied().unwrap_or_default().to_string(),
+                    artist: parts.get(3).copied().unwrap_or_default().to_string(),
+                });
+            }
+        }
+    }
+    (sessions, total)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_foreground_window() -> (String, String) {
+    let title = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let app = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowclassname"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    (app, title)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_audio_peak() -> f32 {
+    0.0
+}
+
+#[cfg(target_os = "macos")]
+fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
+    let mut sessions = Vec::new();
+    for (app, script) in [
+        (
+            "Spotify",
+            r#"if application "Spotify" is running then tell application "Spotify" to if player state is playing then return (name of current track) & "\t" & (artist of current track)"#,
+        ),
+        (
+            "Music",
+            r#"if application "Music" is running then tell application "Music" to if player state is playing then return (name of current track) & "\t" & (artist of current track)"#,
+        ),
+    ] {
+        if let Ok(o) = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+        {
+            if o.status.success() {
+                let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !text.is_empty() {
+                    let mut split = text.splitn(2, '\t');
+                    sessions.push(MediaSessionSnapshot {
+                        source: app.to_string(),
+                        title: split.next().unwrap_or_default().to_string(),
+                        artist: split.next().unwrap_or_default().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    let count = sessions.len() as u32;
+    (sessions, count)
+}
+
+#[cfg(target_os = "macos")]
+fn probe_foreground_window() -> (String, String) {
+    let script = r#"tell application "System Events"
+        set frontApp to name of first application process whose frontmost is true
+        return frontApp
+    end tell"#;
+    let app = std::process::Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    (app.clone(), app)
+}
+
+#[cfg(target_os = "macos")]
+fn probe_audio_peak() -> f32 {
+    0.0
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
+    (Vec::new(), 0)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn probe_foreground_window() -> (String, String) {
+    (String::new(), String::new())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn probe_audio_peak() -> f32 {
+    0.0
 }
 
 #[cfg(test)]

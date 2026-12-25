@@ -1,0 +1,442 @@
+//! Native macOS & Linux transparent, frameless, always-on-top desktop companion window
+//! powered by `winit` + `softbuffer` + `tiny-skia`.
+//!
+//! Controls (when the companion window has focus):
+//! - Left Click: interact (or pause/resume active Study timer)
+//! - Double Click: cheerful jump/dance
+//! - Left Drag: move companion anywhere on screen
+//! - Right Click: cycle Pomodoro -> Temporizador -> Cronómetro -> Off
+//! - Keyboard shortcuts:
+//!   - `P`: Start Pomodoro (saved focus/break minutes)
+//!   - `T`: Start Countdown Timer (saved timer minutes)
+//!   - `C`: Start Stopwatch (Cronómetro)
+//!   - `Space`: Pause / Resume Study timer
+//!   - `R`: Reset Study timer
+//!   - `S`: Stop Study Mode
+//!   - `N`: Next custom character pack
+//!   - `A`: Toggle start on login (macOS LaunchAgent / Linux XDG autostart)
+//!   - `W`: Wave gesture
+//!   - `H`: Return to home corner
+//!   - `Q` / `Esc`: Graceful exit with goodbye wave
+
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use softbuffer::{Context, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+use crate::character::{
+    discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
+    CharacterEntry, LoadedCharacter,
+};
+use crate::config::Settings;
+use crate::music::WindowsActivityDetector;
+use crate::renderer::Renderer;
+use crate::startup::{is_autostart_enabled, set_autostart_enabled};
+use crate::state::{CompanionModel, CompanionState, StudyTimerMode, WorkArea};
+
+const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+struct UnixApp {
+    window: Option<Rc<Window>>,
+    _context: Option<Context<Rc<Window>>>,
+    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+
+    available_characters: Vec<CharacterEntry>,
+    character: LoadedCharacter,
+    model: CompanionModel,
+    renderer: Renderer,
+    activity: WindowsActivityDetector,
+
+    last_tick: Instant,
+    last_click_time: Option<Instant>,
+    cursor_local: (f32, f32),
+    left_down: bool,
+    drag_active: bool,
+    drag_start_local: (f32, f32),
+    last_outer_pos: (i32, i32),
+}
+
+impl UnixApp {
+    fn new() -> Self {
+        let mut settings = Settings::load();
+        let characters_dir = resolve_characters_dir();
+        let available_characters = discover_characters(&characters_dir);
+
+        let character = available_characters
+            .iter()
+            .find(|c| c.id == settings.active_character)
+            .or_else(|| available_characters.first())
+            .and_then(load_character)
+            .unwrap_or_else(fallback_builtin_character);
+
+        settings.active_character = character.id.clone();
+
+        let fallback_area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        let model = CompanionModel::new(settings, fallback_area, &character.manifest);
+        let w = model.window_width().max(1) as u32;
+        let h = model.window_height().max(1) as u32;
+        let renderer = Renderer::new(w, h);
+        let activity = WindowsActivityDetector::start(
+            Duration::from_millis(1200),
+            Duration::from_millis(3000),
+        );
+
+        Self {
+            window: None,
+            _context: None,
+            surface: None,
+            available_characters,
+            character,
+            model,
+            renderer,
+            activity,
+            last_tick: Instant::now(),
+            last_click_time: None,
+            cursor_local: (0.0, 0.0),
+            left_down: false,
+            drag_active: false,
+            drag_start_local: (0.0, 0.0),
+            last_outer_pos: (0, 0),
+        }
+    }
+
+    fn current_work_area(&self) -> WorkArea {
+        if let Some(win) = &self.window {
+            if let Some(mon) = win.current_monitor().or_else(|| win.primary_monitor()) {
+                let pos = mon.position();
+                let size = mon.size();
+                // Reserve a small bottom inset for dock / taskbar
+                let bottom_inset = 44i32;
+                return WorkArea {
+                    left: pos.x,
+                    top: pos.y,
+                    right: pos.x + size.width as i32,
+                    bottom: (pos.y + size.height as i32 - bottom_inset).max(pos.y + 200),
+                };
+            }
+        }
+        WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        }
+    }
+
+    fn present_frame(&mut self) {
+        let w = self.model.window_width().max(1) as u32;
+        let h = self.model.window_height().max(1) as u32;
+        self.renderer.resize(w, h);
+
+        if let Some(win) = &self.window {
+            let target_pos = (
+                self.model.pos_x.round() as i32,
+                self.model.pos_y.round() as i32,
+            );
+            if !self.drag_active && target_pos != self.last_outer_pos {
+                win.set_outer_position(PhysicalPosition::new(target_pos.0, target_pos.1));
+                self.last_outer_pos = target_pos;
+            }
+        }
+
+        if let Some(surface) = self.surface.as_mut() {
+            if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
+                let _ = surface.resize(nw, nh);
+                if let Ok(mut buffer) = surface.buffer_mut() {
+                    self.renderer
+                        .render_to_argb_u32(&self.model, &self.character, &mut buffer);
+                    let _ = buffer.present();
+                }
+            }
+        }
+    }
+
+    fn cycle_character(&mut self) {
+        if self.available_characters.len() <= 1 {
+            return;
+        }
+        let cur_idx = self
+            .available_characters
+            .iter()
+            .position(|c| c.id == self.character.id)
+            .unwrap_or(0);
+        let next_idx = (cur_idx + 1) % self.available_characters.len();
+        if let Some(loaded) = load_character(&self.available_characters[next_idx]) {
+            self.character = loaded;
+            self.model.settings.active_character = self.character.id.clone();
+            self.model.settings.save();
+            let area = self.current_work_area();
+            self.model.trigger_gesture(
+                CompanionState::Wave,
+                true,
+                area,
+                &self.character.manifest,
+            );
+        }
+    }
+
+    fn cycle_study_mode(&mut self) {
+        let area = self.current_work_area();
+        match self.model.study_mode {
+            StudyTimerMode::Off => self.model.start_pomodoro(area),
+            StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak => {
+                let secs = (self.model.settings.timer_mins.clamp(1, 180) as f32) * 60.0;
+                self.model.start_countdown(secs, area);
+            }
+            StudyTimerMode::Countdown => self.model.start_stopwatch(area),
+            StudyTimerMode::Stopwatch => self.model.stop_study_mode(area),
+        }
+    }
+}
+
+impl ApplicationHandler for UnixApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let w = self.model.window_width().max(1) as u32;
+        let h = self.model.window_height().max(1) as u32;
+
+        let mut attrs = WindowAttributes::default()
+            .with_title("Chibi Companion")
+            .with_inner_size(PhysicalSize::new(w, h))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false);
+
+        if self.model.settings.always_on_top {
+            attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
+        }
+
+        let win = match event_loop.create_window(attrs) {
+            Ok(w) => Rc::new(w),
+            Err(e) => {
+                eprintln!("Failed to create companion window: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        let context = Context::new(win.clone()).ok();
+        let surface = context
+            .as_ref()
+            .and_then(|ctx| Surface::new(ctx, win.clone()).ok());
+
+        self.window = Some(win.clone());
+        self._context = context;
+        self.surface = surface;
+
+        let area = self.current_work_area();
+        self.model.place_in_home_corner(area);
+        let init_pos = (
+            self.model.pos_x.round() as i32,
+            self.model.pos_y.round() as i32,
+        );
+        win.set_outer_position(PhysicalPosition::new(init_pos.0, init_pos.1));
+        self.last_outer_pos = init_pos;
+        self.last_tick = Instant::now();
+        self.present_frame();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.model.request_graceful_exit(&self.character.manifest);
+            }
+            WindowEvent::Moved(pos) => {
+                self.last_outer_pos = (pos.x, pos.y);
+                if self.drag_active {
+                    let dx = pos.x as f32 - self.model.pos_x;
+                    self.model.drag_vel_x = self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
+                    self.model.pos_x = pos.x as f32;
+                    self.model.pos_y = pos.y as f32;
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_local = (position.x as f32, position.y as f32);
+                if self.model.closing {
+                    return;
+                }
+                if self.left_down && !self.drag_active {
+                    let dist = (self.cursor_local.0 - self.drag_start_local.0).abs()
+                        + (self.cursor_local.1 - self.drag_start_local.1).abs();
+                    if dist > 7.0 {
+                        self.drag_active = true;
+                        let area = self.current_work_area();
+                        self.model.on_drag_start(area, &self.character.manifest);
+                        if let Some(win) = &self.window {
+                            let _ = win.drag_window();
+                        }
+                    }
+                } else if !self.left_down {
+                    let area = self.current_work_area();
+                    self.model.on_hover(
+                        self.cursor_local.0,
+                        self.cursor_local.1,
+                        area,
+                        &self.character.manifest,
+                    );
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                (MouseButton::Left, ElementState::Pressed) => {
+                    if !self.model.closing {
+                        self.left_down = true;
+                        self.drag_active = false;
+                        self.drag_start_local = self.cursor_local;
+                    }
+                }
+                (MouseButton::Left, ElementState::Released) => {
+                    if !self.left_down {
+                        return;
+                    }
+                    self.left_down = false;
+                    let area = self.current_work_area();
+                    if self.drag_active {
+                        self.drag_active = false;
+                        if let Some(win) = &self.window {
+                            if let Ok(pos) = win.outer_position() {
+                                self.model.pos_x = pos.x as f32;
+                                self.model.pos_y = pos.y as f32;
+                                self.last_outer_pos = (pos.x, pos.y);
+                            }
+                        }
+                        self.model.on_drag_release(area);
+                    } else {
+                        let now = Instant::now();
+                        let is_double = self
+                            .last_click_time
+                            .map(|prev| now.duration_since(prev) < Duration::from_millis(360))
+                            .unwrap_or(false);
+                        if is_double {
+                            self.last_click_time = None;
+                            self.model.on_double_click(area, &self.character.manifest);
+                        } else {
+                            self.last_click_time = Some(now);
+                            self.model.on_single_click(area, &self.character.manifest);
+                        }
+                    }
+                }
+                (MouseButton::Right, ElementState::Released) => {
+                    if !self.model.closing {
+                        self.cycle_study_mode();
+                    }
+                }
+                _ => {}
+            },
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state != ElementState::Pressed || self.model.closing {
+                    return;
+                }
+                let area = self.current_work_area();
+                match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.model.request_graceful_exit(&self.character.manifest);
+                    }
+                    Key::Named(NamedKey::Space) => {
+                        self.model.toggle_study_pause();
+                    }
+                    Key::Character(s) => match s.as_str().to_ascii_lowercase().as_str() {
+                        "q" => self.model.request_graceful_exit(&self.character.manifest),
+                        "p" => self.model.start_pomodoro(area),
+                        "t" => {
+                            let secs = (self.model.settings.timer_mins.clamp(1, 180) as f32) * 60.0;
+                            self.model.start_countdown(secs, area);
+                        }
+                        "c" => self.model.start_stopwatch(area),
+                        "r" => self.model.reset_study_timer(),
+                        "s" => self.model.stop_study_mode(area),
+                        "n" => self.cycle_character(),
+                        "w" => self.model.trigger_gesture(
+                            CompanionState::Wave,
+                            true,
+                            area,
+                            &self.character.manifest,
+                        ),
+                        "h" => self.model.place_in_home_corner(area),
+                        "a" => {
+                            let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
+                            if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
+                                let msg = if next {
+                                    "¡Inicio automático activado!"
+                                } else {
+                                    "Inicio automático desactivado"
+                                };
+                                self.model.say_custom(msg, 2.5);
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.present_frame();
+            }
+            _ => {}
+        }
+
+        if self.model.should_exit {
+            self.activity.stop();
+            event_loop.exit();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(self.last_tick);
+        if elapsed >= FRAME_INTERVAL {
+            let dt = elapsed.as_secs_f32();
+            self.last_tick = now;
+
+            let area = self.current_work_area();
+            let act = self.activity.get_status();
+            self.model
+                .tick(dt, area, &act, &self.character.manifest);
+
+            if self.model.timer_just_finished {
+                self.model.timer_just_finished = false;
+                // Terminal bell as gentle fallback on Unix
+                eprint!("\x07");
+            }
+
+            if self.model.should_exit {
+                self.activity.stop();
+                event_loop.exit();
+                return;
+            }
+
+            if let Some(win) = &self.window {
+                win.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + FRAME_INTERVAL));
+        } else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + FRAME_INTERVAL));
+        }
+    }
+}
+
+pub fn run_app() {
+    let event_loop = EventLoop::new().expect("failed to create event loop");
+    let mut app = UnixApp::new();
+    let _ = event_loop.run_app(&mut app);
+}

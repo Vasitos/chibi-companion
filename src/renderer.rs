@@ -33,17 +33,11 @@ impl Renderer {
         }
     }
 
-    pub fn render(
-        &mut self,
-        model: &CompanionModel,
-        character: &LoadedCharacter,
-        bgra_out: &mut [u8],
-    ) {
+    fn render_scene(&mut self, model: &CompanionModel, character: &LoadedCharacter) -> bool {
         self.pixmap.fill(Color::TRANSPARENT);
         let opacity = model.visual_opacity.clamp(0.0, 1.0);
         if opacity <= 0.002 {
-            bgra_out.fill(0);
-            return;
+            return false;
         }
 
         let w = self.pixmap.width() as f32;
@@ -132,7 +126,22 @@ impl Renderer {
             draw_speech_bubble(&mut self.pixmap, self.font.as_ref(), model, hud_top_y, opacity);
         }
 
-        // 6. Premultiplied RGBA -> BGRA
+        true
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn render(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        bgra_out: &mut [u8],
+    ) {
+        if !self.render_scene(model, character) {
+            bgra_out.fill(0);
+            return;
+        }
+
+        // Premultiplied RGBA -> BGRA for Win32 UpdateLayeredWindow
         let src_bytes = self.pixmap.data();
         for (sp, dp) in src_bytes
             .chunks_exact(4)
@@ -142,6 +151,28 @@ impl Renderer {
             dp[1] = sp[1];
             dp[2] = sp[0];
             dp[3] = sp[3];
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn render_to_argb_u32(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        argb_out: &mut [u32],
+    ) {
+        if !self.render_scene(model, character) {
+            argb_out.fill(0);
+            return;
+        }
+
+        // Premultiplied RGBA -> ARGB u32 (`0xAARRGGBB`) for softbuffer
+        let src_bytes = self.pixmap.data();
+        for (sp, dp) in src_bytes.chunks_exact(4).zip(argb_out.iter_mut()) {
+            *dp = ((sp[3] as u32) << 24)
+                | ((sp[0] as u32) << 16)
+                | ((sp[1] as u32) << 8)
+                | (sp[2] as u32);
         }
     }
 }
@@ -762,12 +793,37 @@ fn rounded_rect_with_tail(
 }
 
 fn load_system_font() -> Option<Font> {
-    let candidates = [
+    #[cfg(target_os = "windows")]
+    let candidates: &[&str] = &[
         r"C:\Windows\Fonts\seguisb.ttf",
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\arialbd.ttf",
         r"C:\Windows\Fonts\arial.ttf",
     ];
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+    ];
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let candidates: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+    ];
+
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {

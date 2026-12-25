@@ -1,0 +1,752 @@
+name: Release (Windows, macOS & Linux — Ubuntu, Fedora, Arch)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer tag to create & publish (e.g. v3.4.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark release as pre-release"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # =========================================================================
+  # 1. PREPARE: Validate SemVer, reserve tag & Draft Release (atomic guard)
+  # =========================================================================
+  prepare:
+    name: Prepare Tag & Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.init.outputs.version }}
+      pkg_version: ${{ steps.init.outputs.pkg_version }}
+      rpm_version: ${{ steps.init.outputs.rpm_version }}
+      arch_version: ${{ steps.init.outputs.arch_version }}
+      commit_sha: ${{ steps.init.outputs.commit_sha }}
+      release_id: ${{ steps.init.outputs.release_id }}
+      can_rollback: ${{ steps.init.outputs.can_rollback }}
+
+    steps:
+      - name: Validate version & create tag + draft release
+        id: init
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          set -euo pipefail
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+            if [[ "${VERSION}" == *-* ]]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          fi
+
+          if ! [[ "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer tag '${VERSION}'. Expected format like v3.4.0 or v3.4.0-rc.1"
+            echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+            exit 1
+          fi
+
+          PKG_VERSION="${VERSION#v}"
+          RPM_VERSION="${PKG_VERSION//-/\~}"
+          ARCH_VERSION="${PKG_VERSION//-/_}"
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "pkg_version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "rpm_version=${RPM_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "arch_version=${ARCH_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "commit_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+
+          # Protect existing published releases: never overwrite or roll them back
+          EXISTING_REL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>/dev/null || true)
+          if [ -n "${EXISTING_REL}" ]; then
+            IS_DRAFT=$(echo "${EXISTING_REL}" | jq -r '.draft')
+            if [ "${IS_DRAFT}" = "false" ]; then
+              echo "::error::Published release '${VERSION}' already exists! Refusing to overwrite or roll back."
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 1
+            fi
+          fi
+
+          # For manual workflow_dispatch, ensure tag does not already exist, then create it
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
+              echo "::error::Git tag '${VERSION}' already exists! Pick a new version tag."
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 1
+            fi
+
+            echo "Creating Git tag ${VERSION} -> ${GITHUB_SHA}"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f "ref=refs/tags/${VERSION}" \
+              -f "sha=${GITHUB_SHA}" >/dev/null
+          fi
+
+          # From this point forward, rollback is authorized to remove this tag & draft release on any failure
+          echo "can_rollback=true" >> "${GITHUB_OUTPUT}"
+
+          echo "Creating Draft GitHub Release for ${VERSION}..."
+          RELEASE_JSON=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+            -f "tag_name=${VERSION}" \
+            -f "target_commitish=${GITHUB_SHA}" \
+            -f "name=Chibi Companion ${VERSION}" \
+            -F "draft=true" \
+            -F "prerelease=${PRERELEASE}" \
+            -F "generate_release_notes=true")
+
+          RELEASE_ID=$(echo "${RELEASE_JSON}" | jq -r '.id')
+          if [ -z "${RELEASE_ID}" ] || [ "${RELEASE_ID}" = "null" ]; then
+            echo "::error::Failed to obtain release ID for draft release ${VERSION}"
+            exit 1
+          fi
+
+          echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "Draft release created (id=${RELEASE_ID}). Proceeding to 5-OS build matrix."
+
+  # =========================================================================
+  # 2. WINDOWS (x86_64 portable .zip)
+  # =========================================================================
+  build-windows:
+    name: Build Windows (x86_64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Windows portable zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $stage = "dist/ChibiCompanion"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
+          Copy-Item -Recurse "characters" "$stage/characters"
+          Copy-Item "README.md", "LICENSE" "$stage/"
+          $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
+          Compress-Archive -Path $stage -DestinationPath $zip -Force
+          Remove-Item -Recurse -Force $stage
+          Get-Item $zip
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-windows
+          path: dist/ChibiCompanion-*-windows-x86_64.zip
+          if-no-files-found: error
+
+  # =========================================================================
+  # 3. macOS (Universal2 Apple Silicon + Intel .app inside .zip)
+  # =========================================================================
+  build-macos:
+    name: Build macOS (Universal2)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Install Rust stable (arm64 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build Universal2 binary (Apple Silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist/bin
+          lipo -create \
+            target/aarch64-apple-darwin/release/ChibiCompanion \
+            target/x86_64-apple-darwin/release/ChibiCompanion \
+            -output dist/bin/ChibiCompanion
+          lipo -info dist/bin/ChibiCompanion
+
+      - name: Package macOS .app bundle (.zip)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: |
+          APP_DIR="dist/ChibiCompanion.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          install -m 755 dist/bin/ChibiCompanion "${APP_DIR}/Contents/MacOS/ChibiCompanion"
+          cp -R characters "${APP_DIR}/Contents/Resources/characters"
+          cp README.md LICENSE "${APP_DIR}/Contents/Resources/"
+
+          cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Chibi Companion</string>
+            <key>CFBundleDisplayName</key><string>Chibi Companion</string>
+            <key>CFBundleIdentifier</key><string>io.vasitos.chibi-companion</string>
+            <key>CFBundleVersion</key><string>${PKG_VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${PKG_VERSION}</string>
+            <key>CFBundleExecutable</key><string>ChibiCompanion</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
+          rm -rf "${APP_DIR}" dist/bin
+          ls -lh "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-macos
+          path: dist/ChibiCompanion-*-macos-universal.zip
+          if-no-files-found: error
+
+  # =========================================================================
+  # 4. LINUX — UBUNTU (native .deb + portable .tar.gz)
+  # =========================================================================
+  build-ubuntu:
+    name: Build Linux Ubuntu (.deb + .tar.gz)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Install Ubuntu build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libx11-dev \
+            libxext-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libxkbcommon-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Ubuntu .deb & portable .tar.gz
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # 1. Portable tar.gz
+          STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
+          mkdir -p "${STAGE}"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          cp -r characters "${STAGE}/characters"
+          cp README.md LICENSE "${STAGE}/"
+          tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
+          rm -rf "${STAGE}"
+
+          # 2. Native .deb package
+          DEB_ROOT="dist/deb-root"
+          mkdir -p \
+            "${DEB_ROOT}/DEBIAN" \
+            "${DEB_ROOT}/usr/bin" \
+            "${DEB_ROOT}/usr/share/chibi-companion" \
+            "${DEB_ROOT}/usr/share/applications" \
+            "${DEB_ROOT}/usr/share/doc/chibi-companion"
+
+          install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
+          cp -r characters "${DEB_ROOT}/usr/share/chibi-companion/characters"
+          cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
+
+          cat > "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Companion
+          Comment=Customizable native Rust desktop companion
+          Exec=/usr/bin/chibi-companion
+          Terminal=false
+          Categories=Utility;Amusement;
+          EOF
+
+          cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
+          Package: chibi-companion
+          Version: ${PKG_VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6, libx11-6, libxext6, libxcb1, libwayland-client0, libxkbcommon0
+          Recommends: playerctl, xdotool
+          Maintainer: Vasitos <https://github.com/Vasitos/chibi-companion>
+          Description: Customizable native Rust desktop companion
+           Native desktop companion with custom character packs, Pomodoro/timer HUD,
+           and automatic music/activity detection.
+          EOF
+
+          dpkg-deb --build --root-owner-group "${DEB_ROOT}" "dist/chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
+          rm -rf "${DEB_ROOT}"
+          ls -lh dist/
+
+      - name: Upload Ubuntu artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-ubuntu
+          path: |
+            dist/chibi-companion_*_ubuntu_amd64.deb
+            dist/ChibiCompanion-*-linux-ubuntu-x86_64.tar.gz
+          if-no-files-found: error
+
+  # =========================================================================
+  # 5. LINUX — FEDORA (native .rpm + portable .tar.gz inside fedora:latest)
+  # =========================================================================
+  build-fedora:
+    name: Build Linux Fedora (.rpm + .tar.gz)
+    needs: prepare
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install Fedora Git, Rust & RPM build dependencies
+        run: |
+          dnf install -y \
+            git \
+            rust \
+            cargo \
+            gcc \
+            pkgconf-pkg-config \
+            libX11-devel \
+            libXext-devel \
+            libxcb-devel \
+            wayland-devel \
+            libxkbcommon-devel \
+            rpm-build \
+            tar \
+            gzip \
+            findutils
+
+      - name: Checkout exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Fedora .rpm & portable .tar.gz
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RPM_VERSION: ${{ needs.prepare.outputs.rpm_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # 1. Portable tar.gz
+          STAGE="dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64"
+          mkdir -p "${STAGE}"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          cp -r characters "${STAGE}/characters"
+          cp README.md LICENSE "${STAGE}/"
+          tar -czf "dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-fedora-x86_64"
+          rm -rf "${STAGE}"
+
+          # 2. Native .rpm package
+          RPM_TOP="/tmp/rpmbuild"
+          mkdir -p "${RPM_TOP}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          SRC_DIR="${RPM_TOP}/SOURCES/stage"
+          mkdir -p "${SRC_DIR}"
+          install -m 755 target/release/ChibiCompanion "${SRC_DIR}/ChibiCompanion"
+          cp -r characters "${SRC_DIR}/characters"
+          cp LICENSE "${SRC_DIR}/LICENSE"
+
+          cat > "${SRC_DIR}/chibi-companion.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Companion
+          Comment=Customizable native Rust desktop companion
+          Exec=/usr/bin/chibi-companion
+          Terminal=false
+          Categories=Utility;Amusement;
+          EOF
+
+          cat > "${RPM_TOP}/SPECS/chibi-companion.spec" <<EOF
+          %define debug_package %{nil}
+          %global __strip /bin/true
+
+          Name:           chibi-companion
+          Version:        ${RPM_VERSION}
+          Release:        1
+          Summary:        Customizable native Rust desktop companion
+          License:        MIT
+          URL:            https://github.com/${GITHUB_REPOSITORY}
+          BuildArch:      x86_64
+          Requires:       libX11, libXext, libxcb, libwayland-client, libxkbcommon
+
+          %description
+          Customizable native Rust desktop companion with custom character packs,
+          Pomodoro/timer HUD, and automatic music/activity detection.
+
+          %install
+          install -Dm755 "${SRC_DIR}/ChibiCompanion" "%{buildroot}/usr/bin/chibi-companion"
+          install -dm755 "%{buildroot}/usr/share/chibi-companion/characters"
+          cp -r "${SRC_DIR}/characters/." "%{buildroot}/usr/share/chibi-companion/characters/"
+          install -Dm644 "${SRC_DIR}/chibi-companion.desktop" "%{buildroot}/usr/share/applications/chibi-companion.desktop"
+          install -Dm644 "${SRC_DIR}/LICENSE" "%{buildroot}/usr/share/licenses/chibi-companion/LICENSE"
+
+          %files
+          /usr/bin/chibi-companion
+          /usr/share/chibi-companion/characters
+          /usr/share/applications/chibi-companion.desktop
+          %license /usr/share/licenses/chibi-companion/LICENSE
+          EOF
+
+          rpmbuild --define "_topdir ${RPM_TOP}" -bb "${RPM_TOP}/SPECS/chibi-companion.spec"
+          cp "${RPM_TOP}/RPMS/x86_64/chibi-companion-"*.rpm "dist/chibi-companion-${RPM_VERSION}-1.fedora.x86_64.rpm"
+          ls -lh dist/
+
+      - name: Upload Fedora artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-fedora
+          path: |
+            dist/chibi-companion-*.fedora.x86_64.rpm
+            dist/ChibiCompanion-*-linux-fedora-x86_64.tar.gz
+          if-no-files-found: error
+
+  # =========================================================================
+  # 6. LINUX — ARCH LINUX (native .pkg.tar.zst + portable .tar.gz in archlinux:latest)
+  # =========================================================================
+  build-arch:
+    name: Build Linux Arch (.pkg.tar.zst + .tar.gz)
+    needs: prepare
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch Git, Rust & packaging dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            git \
+            rust \
+            base-devel \
+            pkgconf \
+            libx11 \
+            libxext \
+            libxcb \
+            wayland \
+            libxkbcommon \
+            tar \
+            zstd \
+            gzip
+
+      - name: Checkout exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Arch .pkg.tar.zst & portable .tar.gz
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH_VERSION: ${{ needs.prepare.outputs.arch_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # 1. Portable tar.gz
+          STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
+          mkdir -p "${STAGE}"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          cp -r characters "${STAGE}/characters"
+          cp README.md LICENSE "${STAGE}/"
+          tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
+          rm -rf "${STAGE}"
+
+          # 2. Native Arch .pkg.tar.zst (makepkg requires a non-root build user)
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          ARCH_BUILD="/tmp/arch-pkg"
+          rm -rf "${ARCH_BUILD}"
+          mkdir -p "${ARCH_BUILD}/stage"
+          install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/ChibiCompanion"
+          cp -r characters "${ARCH_BUILD}/stage/characters"
+          cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
+
+          cat > "${ARCH_BUILD}/stage/chibi-companion.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Companion
+          Comment=Customizable native Rust desktop companion
+          Exec=/usr/bin/chibi-companion
+          Terminal=false
+          Categories=Utility;Amusement;
+          EOF
+
+          cat > "${ARCH_BUILD}/PKGBUILD" <<EOF
+          pkgname=chibi-companion
+          pkgver=${ARCH_VERSION}
+          pkgrel=1
+          pkgdesc="Customizable native Rust desktop companion with custom character packs and Pomodoro/Timer mode"
+          arch=('x86_64')
+          url="https://github.com/${GITHUB_REPOSITORY}"
+          license=('MIT')
+          depends=('libx11' 'libxext' 'libxcb' 'wayland' 'libxkbcommon')
+          optdepends=('playerctl: automatic music detection' 'xdotool: active window context detection')
+          options=('!debug' '!strip')
+
+          package() {
+            install -Dm755 "${ARCH_BUILD}/stage/ChibiCompanion" "\${pkgdir}/usr/bin/chibi-companion"
+            install -dm755 "\${pkgdir}/usr/share/chibi-companion/characters"
+            cp -r "${ARCH_BUILD}/stage/characters/." "\${pkgdir}/usr/share/chibi-companion/characters/"
+            install -Dm644 "${ARCH_BUILD}/stage/chibi-companion.desktop" "\${pkgdir}/usr/share/applications/chibi-companion.desktop"
+            install -Dm644 "${ARCH_BUILD}/stage/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+          }
+          EOF
+
+          chown -R builder:builder "${ARCH_BUILD}"
+          su - builder -c "cd '${ARCH_BUILD}' && PKGEXT='.pkg.tar.zst' makepkg -f --noconfirm --nodeps"
+          cp "${ARCH_BUILD}/chibi-companion-"*.pkg.tar.zst "dist/chibi-companion-${ARCH_VERSION}-1-arch-x86_64.pkg.tar.zst"
+          ls -lh dist/
+
+      - name: Upload Arch Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-arch
+          path: |
+            dist/chibi-companion-*-arch-x86_64.pkg.tar.zst
+            dist/ChibiCompanion-*-linux-arch-x86_64.tar.gz
+          if-no-files-found: error
+
+  # =========================================================================
+  # 7. PUBLISH: Verify all 5 OS builds, checksum, upload, and atomically publish
+  # =========================================================================
+  publish:
+    name: Verify, Checksum & Publish Release
+    needs:
+      - prepare
+      - build-windows
+      - build-macos
+      - build-ubuntu
+      - build-fedora
+      - build-arch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all 5 OS build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify completeness & generate SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+          RPM_VERSION: ${{ needs.prepare.outputs.rpm_version }}
+          ARCH_VERSION: ${{ needs.prepare.outputs.arch_version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+
+          EXPECTED=(
+            "ChibiCompanion-${VERSION}-windows-x86_64.zip"
+            "ChibiCompanion-${VERSION}-macos-universal.zip"
+            "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
+            "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"
+            "chibi-companion-${RPM_VERSION}-1.fedora.x86_64.rpm"
+            "ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz"
+            "chibi-companion-${ARCH_VERSION}-1-arch-x86_64.pkg.tar.zst"
+            "ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz"
+          )
+
+          for f in "${EXPECTED[@]}"; do
+            if [ ! -s "${f}" ]; then
+              echo "::error::Missing or empty expected release asset: ${f}"
+              exit 1
+            fi
+          done
+
+          sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets & atomically publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          set -euo pipefail
+
+          for filepath in release-assets/*; do
+            fname=$(basename "${filepath}")
+            echo "Uploading ${fname} to draft release ${RELEASE_ID}..."
+            curl -fsSL \
+              -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@${filepath}" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${fname}" >/dev/null
+          done
+
+          echo "Publishing release ${VERSION} (draft=false)..."
+          PUB_URL=$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F "draft=false" \
+            --jq '.html_url')
+
+          echo "## Release ${VERSION} Published Successfully" >> "${GITHUB_STEP_SUMMARY}"
+          echo "" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Release URL:** ${PUB_URL}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Platforms:** Windows x86_64, macOS Universal2, Ubuntu (.deb + .tar.gz), Fedora (.rpm + .tar.gz), Arch Linux (.pkg.tar.zst + .tar.gz)" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Checksums:** \`SHA256SUMS.txt\`" >> "${GITHUB_STEP_SUMMARY}"
+
+  # =========================================================================
+  # 8. ROLLBACK: Automatically removes orphan Draft/Partial Release & Git Tag
+  #    whenever ANY build, verification, or publish step fails or is cancelled
+  # =========================================================================
+  rollback:
+    name: Rollback Failed Release & Orphan Tag
+    needs:
+      - prepare
+      - build-windows
+      - build-macos
+      - build-ubuntu
+      - build-fedora
+      - build-arch
+      - publish
+    if: >-
+      always() &&
+      needs.prepare.outputs.can_rollback == 'true' &&
+      (
+        needs.prepare.result != 'success' ||
+        needs.build-windows.result != 'success' ||
+        needs.build-macos.result != 'success' ||
+        needs.build-ubuntu.result != 'success' ||
+        needs.build-fedora.result != 'success' ||
+        needs.build-arch.result != 'success' ||
+        needs.publish.result != 'success'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete partial/draft release & remove Git tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          RES_PREPARE: ${{ needs.prepare.result }}
+          RES_WIN: ${{ needs.build-windows.result }}
+          RES_MAC: ${{ needs.build-macos.result }}
+          RES_UBUNTU: ${{ needs.build-ubuntu.result }}
+          RES_FEDORA: ${{ needs.build-fedora.result }}
+          RES_ARCH: ${{ needs.build-arch.result }}
+          RES_PUBLISH: ${{ needs.publish.result }}
+        run: |
+          set -euo pipefail
+
+          echo "::warning::Release pipeline for ${VERSION} failed or was cancelled. Executing atomic rollback..."
+
+          RELEASE_DELETED="not-found"
+          if [ -n "${RELEASE_ID}" ]; then
+            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" >/dev/null 2>&1; then
+              RELEASE_DELETED="deleted (id=${RELEASE_ID})"
+            fi
+          fi
+
+          # Fallback: check if any release still matches tag name
+          EXTRA_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" --jq '.id' 2>/dev/null || true)
+          if [ -n "${EXTRA_ID}" ] && [ "${EXTRA_ID}" != "null" ]; then
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${EXTRA_ID}" >/dev/null 2>&1 || true
+            RELEASE_DELETED="deleted (id=${EXTRA_ID})"
+          fi
+
+          TAG_DELETED="not-found"
+          if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null 2>&1; then
+            TAG_DELETED="deleted (refs/tags/${VERSION})"
+          fi
+
+          # Verify zero orphans remain
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Rollback verification FAILED: tag ${VERSION} still exists!"
+            exit 1
+          fi
+          if [ -n "${RELEASE_ID}" ] && gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" >/dev/null 2>&1; then
+            echo "::error::Rollback verification FAILED: release ${RELEASE_ID} still exists!"
+            exit 1
+          fi
+
+          cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ## Automatic Rollback Completed for \`${VERSION}\`
+
+          A stage in the release pipeline did not succeed, so **no orphan tag or partial release was left behind**.
+
+          | Stage | Result |
+          | --- | --- |
+          | Prepare | \`${RES_PREPARE}\` |
+          | Windows (x86_64) | \`${RES_WIN}\` |
+          | macOS (Universal2) | \`${RES_MAC}\` |
+          | Ubuntu (.deb) | \`${RES_UBUNTU}\` |
+          | Fedora (.rpm) | \`${RES_FEDORA}\` |
+          | Arch Linux (.pkg.tar.zst) | \`${RES_ARCH}\` |
+          | Publish | \`${RES_PUBLISH}\` |
+
+          ### Cleanup Verification
+          - **GitHub Release:** ${RELEASE_DELETED} (verified removed)
+          - **Git Tag:** ${TAG_DELETED} (verified removed)
+          EOF

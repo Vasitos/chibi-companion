@@ -1,23 +1,30 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod character;
 mod config;
+#[cfg(target_os = "windows")]
 mod dialogs;
 mod music;
 mod renderer;
 mod sprite_prep;
 mod startup;
 mod state;
+
+#[cfg(target_os = "windows")]
+mod window;
+#[cfg(not(target_os = "windows"))]
+#[path = "window_unix.rs"]
 mod window;
 
 use std::path::PathBuf;
 use std::time::Duration;
-use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
 
 fn main() {
+    #[cfg(target_os = "windows")]
     unsafe {
+        use windows::Win32::UI::HiDpi::{
+            SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
@@ -55,7 +62,14 @@ fn main() {
             .unwrap_or_else(|| PathBuf::from("music_test_result.txt"));
         let report = format!(
             "kind={:?}\nis_playing={}\npeak={:.4}\nsource={}\ntitle={}\nfg_app={}\nfg_title={}\nsessions_found={}\n",
-            st.kind, st.is_playing, st.peak, st.source, st.title, st.foreground_app, st.foreground_title, st.sessions_found
+            st.kind,
+            st.is_playing,
+            st.peak,
+            st.source,
+            st.title,
+            st.foreground_app,
+            st.foreground_title,
+            st.sessions_found
         );
         let _ = std::fs::write(out_path, report);
         return;

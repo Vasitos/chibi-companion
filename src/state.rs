@@ -291,6 +291,7 @@ impl CompanionModel {
         self.say_custom("¡A enfocarnos!", 2.4);
     }
 
+    #[allow(dead_code)]
     pub fn start_pomodoro_custom(&mut self, focus_mins: u32, break_mins: u32, area: WorkArea) {
         self.settings.pomodoro_focus_mins = focus_mins.clamp(1, 180);
         self.settings.pomodoro_break_mins = break_mins.clamp(1, 60);
