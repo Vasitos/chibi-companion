@@ -13,11 +13,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowTextW, LoadCursorW, RegisterClassW, SendMessageW, ShowWindow,
-    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, HMENU, IDC_ARROW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_SETFONT, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    GetSystemMetrics, GetWindowTextW, LoadCursorW, MessageBoxW, RegisterClassW, SendMessageW,
+    ShowWindow, TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, HMENU,
+    IDC_ARROW, MB_ICONINFORMATION, MB_OK, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const ID_OK: usize = 1;
@@ -93,6 +93,84 @@ pub fn prompt_countdown_seconds(owner: HWND, current_mins: u32) -> Option<f32> {
     parse_duration_seconds(&s1)
 }
 
+pub fn prompt_calendar_url(owner: HWND, current: &str) -> Option<String> {
+    let (s1, _) = run_two_field_dialog(
+        owner,
+        "Agregar calendario (.ics)",
+        "URL HTTPS .ics (Google, Outlook, iCloud, Nextcloud):",
+        current,
+        None,
+    )?;
+    let trimmed = s1.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub fn prompt_important_date(owner: HWND) -> Option<(String, String)> {
+    let (date, title) = run_two_field_dialog(
+        owner,
+        "Agregar fecha importante",
+        "Fecha (AAAA-MM-DD o MM-DD para anual):",
+        "12-25",
+        Some(("Título del recordatorio:", "")),
+    )?;
+    let d = date.trim().to_string();
+    let t = title.trim().to_string();
+    if d.is_empty() || t.is_empty() {
+        None
+    } else {
+        Some((d, t))
+    }
+}
+
+pub fn prompt_chibi_link_setup(
+    owner: HWND,
+    current_nick: &str,
+    default_code: &str,
+) -> Option<(String, String)> {
+    let (nick, code) = run_two_field_dialog(
+        owner,
+        "Chibi Link (Conexión E2EE segura)",
+        "Tu apodo visible para tu amigo:",
+        current_nick,
+        Some(("Código secreto compartido (copia con Ctrl+C):", default_code)),
+    )?;
+    let n = nick.trim().to_string();
+    let c = code.trim().to_string();
+    if c.is_empty() {
+        None
+    } else {
+        Some((if n.is_empty() { "Mi Chibi".to_string() } else { n }, c))
+    }
+}
+
+pub fn prompt_chibi_message(owner: HWND, peer_label: &str) -> Option<String> {
+    let prompt = format!("Mensaje cifrado para {peer_label} (máx. 160 caracteres):");
+    let (msg, _) = run_two_field_dialog(owner, "Enviar mensaje por Chibi", &prompt, "", None)?;
+    let clean = msg.trim().to_string();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+pub fn show_info_dialog(owner: HWND, title: &str, body: &str) {
+    unsafe {
+        let title_w = to_wide(title);
+        let body_w = to_wide(body);
+        let _ = MessageBoxW(
+            owner,
+            PCWSTR(body_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
 fn run_two_field_dialog(
     owner: HWND,
     title: &str,
@@ -113,8 +191,8 @@ fn run_two_field_dialog(
         };
         let _ = RegisterClassW(&wc);
 
-        let width = 340;
-        let height = if field2.is_some() { 212 } else { 156 };
+        let width = 420;
+        let height = if field2.is_some() { 216 } else { 158 };
         let sx = GetSystemMetrics(SM_CXSCREEN);
         let sy = GetSystemMetrics(SM_CYSCREEN);
         let x = (sx - width) / 2;
@@ -148,7 +226,7 @@ fn run_two_field_dialog(
             WS_CHILD | WS_VISIBLE,
             18,
             16,
-            296,
+            376,
             20,
             hwnd,
             None,
@@ -166,7 +244,7 @@ fn run_two_field_dialog(
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
             18,
             40,
-            292,
+            372,
             26,
             hwnd,
             HMENU(ID_EDIT1 as *mut _),
@@ -187,7 +265,7 @@ fn run_two_field_dialog(
                 WS_CHILD | WS_VISIBLE,
                 18,
                 76,
-                296,
+                376,
                 20,
                 hwnd,
                 None,
@@ -205,7 +283,7 @@ fn run_two_field_dialog(
                 WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
                 18,
                 100,
-                292,
+                372,
                 26,
                 hwnd,
                 HMENU(ID_EDIT2 as *mut _),
@@ -225,7 +303,7 @@ fn run_two_field_dialog(
             w!("BUTTON"),
             w!("Aceptar"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-            122,
+            202,
             btn_y,
             90,
             28,
@@ -242,7 +320,7 @@ fn run_two_field_dialog(
             w!("BUTTON"),
             w!("Cancelar"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_PUSHBUTTON as u32),
-            220,
+            300,
             btn_y,
             90,
             28,
@@ -352,7 +430,7 @@ unsafe extern "system" fn dlg_proc(
 }
 
 unsafe fn read_edit_text(hwnd: HWND) -> String {
-    let mut buf = [0u16; 128];
+    let mut buf = [0u16; 1024];
     let len = GetWindowTextW(hwnd, &mut buf);
     if len > 0 {
         String::from_utf16_lossy(&buf[..len as usize])

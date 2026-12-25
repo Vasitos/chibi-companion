@@ -24,6 +24,7 @@ pub enum CompanionState {
     Watching,
     Peeking,
     Studying,
+    Gaming,
     Drag,
     Fall,
 }
@@ -119,6 +120,7 @@ pub struct CompanionModel {
     pub manual_watching_mode: bool,
     pub manual_peeking_mode: bool,
     pub manual_study_pose: bool,
+    pub manual_gaming_mode: bool,
 
     pub study_mode: StudyTimerMode,
     pub study_running: bool,
@@ -183,6 +185,7 @@ impl CompanionModel {
             manual_watching_mode: false,
             manual_peeking_mode: false,
             manual_study_pose: false,
+            manual_gaming_mode: false,
             study_mode: StudyTimerMode::Off,
             study_running: false,
             study_secs: 0.0,
@@ -264,6 +267,49 @@ impl CompanionModel {
         self.manual_watching_mode = false;
         self.manual_peeking_mode = false;
         self.manual_study_pose = false;
+        self.manual_gaming_mode = false;
+    }
+
+    /// True while Pomodoro Focus is actively running and Do Not Disturb is enabled.
+    pub fn should_dnd(&self) -> bool {
+        self.settings.pomodoro_dnd
+            && self.study_mode == StudyTimerMode::PomodoroFocus
+            && self.study_running
+            && !self.closing
+    }
+
+    /// High-level privacy-safe Spanish activity label shared over E2EE Chibi Link
+    /// (never leaks window titles, file names, or URLs).
+    pub fn current_activity_label(&self) -> &'static str {
+        match self.study_mode {
+            StudyTimerMode::PomodoroFocus => return "En Pomodoro (No molestar)",
+            StudyTimerMode::PomodoroBreak => return "En descanso de Pomodoro",
+            StudyTimerMode::Countdown => return "Con temporizador activo",
+            StudyTimerMode::Stopwatch => return "Estudiando con cronómetro",
+            StudyTimerMode::Off => {}
+        }
+        match self.state {
+            CompanionState::Gaming => "Jugando",
+            CompanionState::Music => "Escuchando música",
+            CompanionState::Watching => "Viendo algo",
+            CompanionState::Peeking => "Chateando",
+            CompanionState::Studying => "Estudiando / Trabajando",
+            CompanionState::Sleep => "Tomando una siestita",
+            CompanionState::Dance => "Bailando",
+            _ => "Disponible",
+        }
+    }
+
+    /// Displays an important notification bubble (Calendar reminder or Chibi Link message)
+    /// even if random chatter bubbles are muted.
+    pub fn show_important_bubble(&mut self, text: &str, duration: f32, burst: ParticleKind) {
+        if self.closing {
+            return;
+        }
+        self.bubble_text = text.to_string();
+        self.bubble_timer = duration;
+        self.trigger_squash(0.90, 1.12);
+        self.spawn_burst(burst, 5);
     }
 
     // ------------------------------------------------------------------
@@ -475,6 +521,9 @@ impl CompanionModel {
         if next != CompanionState::Studying {
             self.manual_study_pose = false;
         }
+        if next != CompanionState::Gaming {
+            self.manual_gaming_mode = false;
+        }
         match next {
             CompanionState::Walk => {
                 let mut rng = rand::thread_rng();
@@ -577,6 +626,18 @@ impl CompanionModel {
                 self.enter_state(CompanionState::Studying, 9999.0, area);
                 self.manual_study_pose = true;
                 self.trigger_squash(1.06, 0.94);
+            }
+            CompanionState::Gaming => {
+                if self.state == CompanionState::Gaming && self.manual_gaming_mode {
+                    self.manual_gaming_mode = false;
+                    self.enter_state(CompanionState::Idle, rng.gen_range(3.0..5.5), area);
+                    return;
+                }
+                self.enter_state(CompanionState::Gaming, 9999.0, area);
+                self.manual_gaming_mode = true;
+                self.bubble_timer = 0.0;
+                self.trigger_squash(0.92, 1.10);
+                self.spawn_burst(ParticleKind::Sparkle, 4);
             }
             CompanionState::Walk => {
                 self.enter_state(CompanionState::Walk, 12.0, area);
@@ -834,7 +895,8 @@ impl CompanionModel {
         let manual_locked = self.manual_music_mode
             || self.manual_watching_mode
             || self.manual_peeking_mode
-            || self.manual_study_pose;
+            || self.manual_study_pose
+            || self.manual_gaming_mode;
 
         if !manual_locked
             && !matches!(
@@ -845,24 +907,32 @@ impl CompanionModel {
                     | CompanionState::Fall
             )
         {
-            let target_auto = match activity.kind {
-                ActivityKind::Watching if self.settings.auto_activity => {
-                    Some(CompanionState::Watching)
-                }
-                ActivityKind::Music if self.settings.auto_music => Some(CompanionState::Music),
-                ActivityKind::Chatting if self.settings.auto_activity => {
-                    Some(CompanionState::Peeking)
-                }
-                ActivityKind::Studying if self.settings.auto_activity => {
-                    Some(CompanionState::Studying)
-                }
-                _ => {
-                    if self.study_mode != StudyTimerMode::Off
-                        && self.state != CompanionState::Happy
-                    {
+            let target_auto = if self.should_dnd() {
+                // During Pomodoro Focus + DND, stay calmly in Study mode without distractions
+                Some(CompanionState::Studying)
+            } else {
+                match activity.kind {
+                    ActivityKind::Gaming if self.settings.auto_activity => {
+                        Some(CompanionState::Gaming)
+                    }
+                    ActivityKind::Watching if self.settings.auto_activity => {
+                        Some(CompanionState::Watching)
+                    }
+                    ActivityKind::Music if self.settings.auto_music => Some(CompanionState::Music),
+                    ActivityKind::Chatting if self.settings.auto_activity => {
+                        Some(CompanionState::Peeking)
+                    }
+                    ActivityKind::Studying if self.settings.auto_activity => {
                         Some(CompanionState::Studying)
-                    } else {
-                        None
+                    }
+                    _ => {
+                        if self.study_mode != StudyTimerMode::Off
+                            && self.state != CompanionState::Happy
+                        {
+                            Some(CompanionState::Studying)
+                        } else {
+                            None
+                        }
                     }
                 }
             };
@@ -873,6 +943,11 @@ impl CompanionModel {
                 if self.state != desired && !protect_happy {
                     self.enter_state(desired, 9999.0, area);
                     match desired {
+                        CompanionState::Gaming => {
+                            self.bubble_timer = 0.0;
+                            self.trigger_squash(0.92, 1.10);
+                            self.spawn_burst(ParticleKind::Sparkle, 4);
+                        }
                         CompanionState::Music => {
                             if manifest.music_silent {
                                 self.bubble_timer = 0.0;
@@ -896,7 +971,8 @@ impl CompanionModel {
                 }
             } else if matches!(
                 self.state,
-                CompanionState::Music
+                CompanionState::Gaming
+                    | CompanionState::Music
                     | CompanionState::Watching
                     | CompanionState::Peeking
                     | CompanionState::Studying
@@ -1029,6 +1105,21 @@ impl CompanionModel {
                 };
                 self.target_squash_x = 1.0;
                 self.target_squash_y = 1.0;
+            }
+            CompanionState::Gaming => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                // Focused, lively controller-mashing micro-bob
+                let mash = (self.anim_time * 8.5).sin().abs();
+                self.hop_offset_y = -mash * 3.8;
+                self.tilt_deg = (self.anim_time * 3.6).sin() * 4.5;
+                self.target_squash_x = 1.0 + mash * 0.025;
+                self.target_squash_y = 1.0 - mash * 0.022;
+                self.particle_spawn_timer += dt;
+                if self.particle_spawn_timer >= 2.2 {
+                    self.particle_spawn_timer = 0.0;
+                    self.spawn_burst(ParticleKind::Sparkle, 1);
+                }
             }
             CompanionState::Drag => {
                 self.visual_opacity = 1.0;
@@ -1211,6 +1302,7 @@ impl CompanionModel {
                 };
                 (k, false)
             }
+            CompanionState::Gaming => (SpriteKey::Gaming, false),
             CompanionState::Walk => (SpriteKey::Walk, !self.facing_right),
             CompanionState::Happy => (SpriteKey::Happy, false),
             CompanionState::Wink => (SpriteKey::Wink, false),
@@ -1458,5 +1550,36 @@ mod tests {
         model.on_double_click(area, &manifest);
         assert_eq!(model.study_mode, StudyTimerMode::Stopwatch);
         assert!(model.study_running);
+    }
+
+    #[test]
+    fn pomodoro_focus_activates_dnd_and_gaming_activates_gaming_sprite() {
+        let manifest = CharacterManifest::default();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+        assert!(!model.should_dnd());
+
+        model.start_pomodoro(area);
+        assert!(model.should_dnd());
+
+        model.toggle_study_pause();
+        assert!(!model.should_dnd());
+
+        model.stop_study_mode(area);
+        assert!(!model.should_dnd());
+
+        let gaming = ActivityStatus {
+            kind: ActivityKind::Gaming,
+            source: "VALORANT.exe".into(),
+            ..Default::default()
+        };
+        model.tick(0.016, area, &gaming, &manifest);
+        assert_eq!(model.state, CompanionState::Gaming);
+        assert_eq!(model.current_sprite().0, SpriteKey::Gaming);
     }
 }

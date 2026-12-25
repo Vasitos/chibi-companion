@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::calendar::CustomImportantDate;
+use crate::chibi_link::LinkConfig;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -16,6 +19,11 @@ pub struct Settings {
     pub pomodoro_focus_mins: u32,
     pub pomodoro_break_mins: u32,
     pub timer_mins: u32,
+    pub pomodoro_dnd: bool,
+    pub calendar_enabled: bool,
+    pub calendar_ics_urls: Vec<String>,
+    pub calendar_custom_dates: Vec<CustomImportantDate>,
+    pub chibi_link: LinkConfig,
 }
 
 impl Default for Settings {
@@ -32,6 +40,11 @@ impl Default for Settings {
             pomodoro_focus_mins: 25,
             pomodoro_break_mins: 5,
             timer_mins: 10,
+            pomodoro_dnd: true,
+            calendar_enabled: true,
+            calendar_ics_urls: Vec::new(),
+            calendar_custom_dates: Vec::new(),
+            chibi_link: LinkConfig::default(),
         }
     }
 }

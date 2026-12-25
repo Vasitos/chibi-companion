@@ -24,6 +24,7 @@ popcorn = "sprites/popcorn.png"
 study = "sprites/study.png"
 curious = "sprites/curious.png"
 peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
 
 [phrases]
 intro = ["¡Holaa! ¡Ya llegué!", "¡Lista para acompañarte!"]

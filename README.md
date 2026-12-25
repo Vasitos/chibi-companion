@@ -14,16 +14,23 @@ Una compañera de escritorio ligera y nativa para **Windows, macOS y Linux (Ubun
 - **Personajes 100% personalizables**: agrega cualquier personaje en `characters/<nombre>/` con su propio `character.toml`, frases y sprites PNG, y cámbialo en caliente desde el menú sin reiniciar.
 - **Saludo y despedida animados**: saluda agitando la mano al abrir y se despide antes de cerrarse.
 - **Detección inteligente de actividad**:
+  - **Modo Gamer 🎮**: detecta juegos conocidos y juegos en pantalla completa Direct3D (de forma 100% pasiva y segura con anti-cheats, sin inyección ni lectura de memoria) para ponerse audífonos y control.
   - **Música 🎧**: detecta apps dedicadas (YouTube Music / `ytm-rs`, Spotify, Apple Music, Tidal, Deezer, etc.) y sitios de música en navegador para ponerse audífonos en silencio al ritmo del audio.
   - **Series, videos y WhatsApp 🍿**: si estás viendo series/anime/videos en Chrome o mirando estados en WhatsApp, **no** activa música: se sienta a comer palomitas contigo.
-  - **Chats (WhatsApp, Discord, Telegram, etc.) 👀**: si estás chateando, se asoma de forma torpe y tierna espiando la conversación (`peek.png`); si la haces clic mientras espía, se sobresalta adorablemente.
+  - **Chats (WhatsApp, Discord, Telegram, etc.) 👀**: si estás chateando, se asoma de forma torpe y tierna espiando la conversación (`peek.png`); si le haces clic mientras espía, se sobresalta adorablemente.
   - **Trabajo y estudio 📖**: si detecta editores de código, documentos, PDFs o pestañas de estudio, alterna entre sus poses de estudio y curiosidad.
-- **Modo estudio y reloj (Pomodoro personalizable + Temporizador + Cronómetro) 🍅⏳⏱**:
+- **Modo estudio, reloj y No Molestar automático (Pomodoro + Temporizador + Cronómetro) 🍅🔕⏳⏱**:
   - Actívalo desde el menú clic derecho → **`📚 Estudio y reloj`**:
-    - **Pomodoro**: presets rápidos (`15/3`, `25/5`, `50/10 min`) + diálogo nativo **`⚙ Personalizar tiempos...`** para elegir tus propios minutos de enfoque y descanso (guardados en `settings.json`).
+    - **Pomodoro + No Molestar**: al iniciar enfoque se activa automáticamente el **Modo No Molestar** del sistema (sin permisos de admin, restaurando tu configuración exacta al descansar, detener o cerrar la app). Incluye presets (`15/3`, `25/5`, `50/10`) y diálogo **`⚙ Personalizar tiempos...`**.
     - **Temporizador**: cuenta regresiva con presets (`5`, `10`, `15`, `30 min`) o tiempo personalizado (`minutos` o `MM:SS`, con aviso sonoro y celebración al terminar).
     - **Cronómetro**: cuenta progresiva con dial de manecilla animada a 60 FPS.
-  - **1 clic sobre ella**: pausa o reanuda. **Doble clic**: alterna entre Pomodoro, Temporizador y Cronómetro.
+- **Calendario universal y fechas importantes (`.ics`) 📅**:
+  - Compatible con **Google Calendar, Outlook, Apple iCloud, Nextcloud, Proton, Canvas** o cualquier calendario estándar iCalendar (`.ics`) vía HTTPS de **solo lectura** (nunca pide contraseñas ni tokens OAuth, valida `https://` y bloquea hosts locales/privados anti-SSRF) + fechas manuales guardadas localmente.
+  - Consulta remota cada 15 min (0% CPU en reposo) y recordatorios animados antes de tus eventos y fechas especiales.
+- **Chibi Link — Conexión entre PCs con cifrado de extremo a extremo (E2EE) 🌐🔐**:
+  - Conecta dos o más computadores de forma **100% gratuita, sin cuentas y sin abrir puertos**, viendo qué está haciendo el otro a través del chibi y enviando mensajes directos que aparecen en su burbuja.
+  - **Seguridad primero**: cifrado real en cliente con **ChaCha20-Poly1305 (AEAD)** y clave de 256 bits derivada de un código secreto aleatorio de 160 bits (`OsRng`), tópico hash unidireccional en `https://ntfy.sh` (o tu propio servidor `ntfy`), protección anti-replay (nonces + ventana de tiempo) y privacidad por diseño (solo comparte estados generales como *"Jugando"* o *"En Pomodoro"*, jamás títulos privados de ventanas). Desconectado por defecto (0 hilos, 0 tráfico).
+- **3 personajes iniciales incluidos**: `mochi-cat`, `sunny-star` y el nuevo personaje **Reizon** (lobo chibi con 9 sprites hechos a medida).
 - **Inicio automático con Windows 🚀**: activa **`🚀 Iniciar con Windows`** desde el menú clic derecho (sin permisos de administrador, vía `HKCU\...\Run`).
 - **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabecita y efecto péndulo con gravedad al arrastrarla.
 - **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512x512` transparentes y alineados con un solo comando.
@@ -97,14 +104,19 @@ chibi-companion/
 ├── .github/workflows/release.yml      # Tag Release multi-OS (Win/Mac/Ubuntu/Fedora/Arch) con rollback
 ├── characters/
 │   ├── mochi-cat/                     # Personaje inicial incluido #1
-│   ├── sunny-star/                    # Personaje inicial incluido #2
+│   ├── reizon/                        # Personaje incluido #2 (lobo chibi)
+│   ├── sunny-star/                    # Personaje inicial incluido #3
 │   └── _template/                     # Plantilla lista para crear nuevos personajes
 ├── src/
 │   ├── main.rs                        # Punto de entrada + comandos CLI (--prepare-sprites, --test-music)
+│   ├── calendar.rs                    # Monitor universal .ics (Google/Outlook/iCloud) + fechas locales
 │   ├── character.rs                   # Carga dinámica de packs, manifiestos TOML e ícono de bandeja
+│   ├── chibi_link.rs                  # Conexión entre PCs E2EE (ChaCha20-Poly1305) + mensajes
 │   ├── config.rs                      # Preferencias persistentes multiplataforma (settings.json)
-│   ├── dialogs.rs                     # Diálogos nativos Win32 para Pomodoro/Temporizador personalizado
-│   ├── music.rs                       # Detección de música/actividad (WinRT GSMTC, playerctl, osascript)
+│   ├── dialogs.rs                     # Diálogos nativos Win32 (Pomodoro, Calendario, Chibi Link)
+│   ├── dnd.rs                         # Modo No Molestar automático y reversible sin admin
+│   ├── http_client.rs                 # Cliente HTTPS (WinHTTP nativo en Windows, rustls en macOS/Linux)
+│   ├── music.rs                       # Detección de música/juegos/actividad (anti-cheat safe)
 │   ├── renderer.rs                    # Renderizado premultiplicado RGBA (tiny-skia + fontdue)
 │   ├── sprite_prep.rs                 # Eliminación de fondo blanco y normalización de sprites
 │   ├── startup.rs                     # Autostart nativo (Registry, LaunchAgent, XDG .desktop)

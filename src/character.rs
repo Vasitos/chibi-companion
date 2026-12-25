@@ -32,6 +32,7 @@ pub enum SpriteKey {
     Study,
     Curious,
     Peek,
+    Gaming,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +52,7 @@ pub struct CharacterSpritesConfig {
     pub study: String,
     pub curious: String,
     pub peek: String,
+    pub gaming: String,
 }
 
 impl Default for CharacterSpritesConfig {
@@ -70,6 +72,7 @@ impl Default for CharacterSpritesConfig {
             study: "sprites/study.png".to_string(),
             curious: "sprites/curious.png".to_string(),
             peek: "sprites/peek.png".to_string(),
+            gaming: "sprites/gaming.png".to_string(),
         }
     }
 }
@@ -332,6 +335,7 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         (SpriteKey::Study, &manifest.sprites.study, "study"),
         (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
         (SpriteKey::Peek, &manifest.sprites.peek, "peek"),
+        (SpriteKey::Gaming, &manifest.sprites.gaming, "gaming"),
     ];
 
     let mut normal = HashMap::new();

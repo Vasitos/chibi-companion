@@ -1,9 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod calendar;
 mod character;
+mod chibi_link;
 mod config;
 #[cfg(target_os = "windows")]
 mod dialogs;
+mod dnd;
+mod http_client;
 mod music;
 mod renderer;
 mod sprite_prep;

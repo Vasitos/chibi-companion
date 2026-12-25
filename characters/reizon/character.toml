@@ -1,0 +1,35 @@
+name = "Reizon"
+author = "ReizonTw / Community Pack"
+version = "1.0.0"
+description = "Lobo chibi gris plateado con mechón morado, rayas azules, espíritu gamer y súper amigable."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+wave = "sprites/idle.png"
+walk = "sprites/happy.png"
+happy = "sprites/happy.png"
+sleep = "sprites/sleep.png"
+wink = "sprites/peek.png"
+drag = "sprites/happy.png"
+music = "sprites/music.png"
+music_hype = "sprites/music.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/peek.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[phrases]
+intro = ["¡Holaa! ¡Reizon reportándose!", "¡Auuu~! ¡Ya llegué!", "¡Listo para acompañarte hoy!"]
+outro = ["¡Nos vemos pronto! ¡Auuu~!", "¡Descansa mucho, bye!", "¡Hasta la próxima partida!"]
+wave = ["¡Hey! ¡Aquí estoy!", "¡Todo bien por acá!", "¡Ánimo, tú puedes!"]
+happy = ["¡Auuu, yaaay!", "¡Genial~!", "¡Qué buen día!"]
+wink = ["¡Con todo el estilo!", "Todo bajo control~", "¡Pura buena vibra!"]
+dance = ["¡A mover la colita!", "¡Ritmo lobuno~!", "¡Vibing!"]
+pet = ["¡Jeje, detrás de las orejas!", "¡Aww, gracias!", "¡Qué buenos mimos~!"]
+drag = ["¡Ey, cuidado con mi cola!", "¡Estoy volando!", "¡Woooah~!"]
+wake = ["Mmm... ¡ya desperté!", "¡Ups, me dormí abrazando mi cola!"]
+peek_caught = ["¡Ups, me cachaste!", "¡Solo miraba tantito!", "¡Yo no vi nada~!"]

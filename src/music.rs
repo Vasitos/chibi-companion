@@ -36,6 +36,8 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 #[cfg(target_os = "windows")]
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
 };
@@ -48,6 +50,7 @@ pub enum ActivityKind {
     Watching,
     Chatting,
     Studying,
+    Gaming,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -164,6 +167,83 @@ const WATCHING_TITLE_KEYWORDS: &[&str] = &[
     "episodio",
     "temporada",
     "tiktok",
+];
+
+const GAME_PROCESSES: &[&str] = &[
+    "valorant-win64-shipping.exe",
+    "valorant.exe",
+    "league of legends.exe",
+    "leagueclientux.exe",
+    "minecraft.windows.exe",
+    "robloxplayerbeta.exe",
+    "fortniteclient-win64-shipping.exe",
+    "genshinimpact.exe",
+    "starrail.exe",
+    "zenlesszonezero.exe",
+    "cs2.exe",
+    "csgo.exe",
+    "dota2.exe",
+    "eldenring.exe",
+    "cyberpunk2077.exe",
+    "gta5.exe",
+    "fivem.exe",
+    "overwatch.exe",
+    "r5apex.exe",
+    "rocketleague.exe",
+    "terraria.exe",
+    "stardew valley.exe",
+    "hollow_knight.exe",
+    "celeste.exe",
+    "osu!.exe",
+    "brawlhalla.exe",
+    "among us.exe",
+    "balatro.exe",
+    "hades.exe",
+    "hades2.exe",
+    "helldivers2.exe",
+    "palworld-win64-shipping.exe",
+    "lethal company.exe",
+    "repo.exe",
+    "retroarch.exe",
+    "dolphin.exe",
+    "pcsx2-qt.exe",
+    "rpcs3.exe",
+    "ryujinx.exe",
+    "yuzu.exe",
+    "cemu.exe",
+    "ppssppwindows64.exe",
+    "minecraft",
+    "terraria",
+    "stardewvalley",
+    "retroarch",
+    "osu!",
+];
+
+const GAME_TITLE_KEYWORDS: &[&str] = &[
+    "minecraft",
+    "valorant",
+    "league of legends",
+    "fortnite",
+    "genshin impact",
+    "honkai: star rail",
+    "zenless zone zero",
+    "counter-strike 2",
+    "dota 2",
+    "elden ring",
+    "cyberpunk 2077",
+    "grand theft auto",
+    "rocket league",
+    "stardew valley",
+    "hollow knight",
+    "terraria",
+    "roblox",
+    "balatro",
+    "palworld",
+    "apex legends",
+    "overwatch 2",
+    "brawlhalla",
+    "among us",
+    "osu!",
 ];
 
 const CHAT_PROCESSES: &[&str] = &[
@@ -306,9 +386,15 @@ impl WindowsActivityDetector {
                     let (playing_sessions, sessions_found) = probe_media_sessions();
                     let peak = probe_audio_peak();
                     let (fg_app, fg_title) = probe_foreground_window();
+                    let d3d_fullscreen = probe_d3d_fullscreen();
 
-                    let (raw_kind, source, title) =
-                        classify_activity(&playing_sessions, peak, &fg_app, &fg_title);
+                    let (raw_kind, source, title) = classify_activity_full(
+                        &playing_sessions,
+                        peak,
+                        &fg_app,
+                        &fg_title,
+                        d3d_fullscreen,
+                    );
 
                     let now = Instant::now();
                     let effective_kind = match raw_kind {
@@ -402,14 +488,38 @@ impl Drop for WindowsActivityDetector {
     }
 }
 
+#[allow(dead_code)]
 pub fn classify_activity(
     playing_sessions: &[MediaSessionSnapshot],
     peak: f32,
     fg_app: &str,
     fg_title: &str,
 ) -> (ActivityKind, String, String) {
+    classify_activity_full(playing_sessions, peak, fg_app, fg_title, false)
+}
+
+pub fn classify_activity_full(
+    playing_sessions: &[MediaSessionSnapshot],
+    peak: f32,
+    fg_app: &str,
+    fg_title: &str,
+    d3d_fullscreen: bool,
+) -> (ActivityKind, String, String) {
     let fg_app_l = fg_app.to_lowercase();
     let fg_title_l = fg_title.to_lowercase();
+
+    // 0. Gaming detection (100% passive, anti-cheat safe):
+    //    Known game executables, D3D fullscreen games, or non-browser game titles.
+    let is_browser_fg = BROWSER_IDENTIFIERS.iter().any(|k| fg_app_l.contains(k));
+    let is_game_proc = GAME_PROCESSES.iter().any(|p| fg_app_l == *p)
+        || fg_app_l.ends_with("-win64-shipping.exe");
+    let is_game_title = !is_browser_fg && GAME_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k));
+    let is_d3d_game = d3d_fullscreen && !is_browser_fg && !DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| fg_app_l.contains(k));
+
+    if is_game_proc || is_game_title || is_d3d_game {
+        return (ActivityKind::Gaming, fg_app.to_string(), fg_title.to_string());
+    }
+
     let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
 
     // 1. WhatsApp in foreground with active audio/media -> Watching statuses (Popcorn!)
@@ -774,6 +884,20 @@ fn probe_audio_peak() -> f32 {
     0.0
 }
 
+#[cfg(target_os = "windows")]
+fn probe_d3d_fullscreen() -> bool {
+    unsafe {
+        SHQueryUserNotificationState()
+            .map(|st| st == QUNS_RUNNING_D3D_FULL_SCREEN)
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn probe_d3d_fullscreen() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,5 +960,21 @@ mod tests {
 
         let (k2, _, _) = classify_activity(&[], 0.0, "chrome.exe", "Apuntes - Google Docs");
         assert_eq!(k2, ActivityKind::Studying);
+    }
+
+    #[test]
+    fn games_and_d3d_fullscreen_trigger_gaming_mode() {
+        let (k1, _, _) = classify_activity(&[], 0.2, "VALORANT-Win64-Shipping.exe", "VALORANT");
+        assert_eq!(k1, ActivityKind::Gaming);
+
+        let (k2, _, _) = classify_activity(&[], 0.1, "javaw.exe", "Minecraft 1.21.4");
+        assert_eq!(k2, ActivityKind::Gaming);
+
+        let (k3, _, _) = classify_activity_full(&[], 0.1, "MyIndieGame.exe", "Indie Game", true);
+        assert_eq!(k3, ActivityKind::Gaming);
+
+        // Watching a Minecraft video on Chrome must NOT trigger Gaming
+        let (k4, _, _) = classify_activity(&[], 0.1, "chrome.exe", "Minecraft Let's Play - YouTube");
+        assert_ne!(k4, ActivityKind::Gaming);
     }
 }

@@ -32,16 +32,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::calendar::{
+    validate_safe_https_url, CalendarConfig, CalendarMonitor, CustomImportantDate,
+};
 use crate::character::{
     discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
+use crate::chibi_link::{generate_pairing_code, ChibiLinkClient};
 use crate::config::Settings;
-use crate::dialogs::{prompt_countdown_seconds, prompt_pomodoro_times};
+use crate::dialogs::{
+    prompt_calendar_url, prompt_chibi_link_setup, prompt_chibi_message, prompt_countdown_seconds,
+    prompt_important_date, prompt_pomodoro_times, show_info_dialog,
+};
+use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
-use crate::state::{CompanionModel, CompanionState, StudyTimerMode, WorkArea};
+use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
@@ -54,6 +62,7 @@ const CMD_MUSIC_MANUAL: u32 = 102;
 const CMD_POPCORN_MANUAL: u32 = 103;
 const CMD_PEEK_MANUAL: u32 = 104;
 const CMD_STUDY_POSE_MANUAL: u32 = 105;
+const CMD_GAMING_MANUAL: u32 = 111;
 const CMD_HAPPY: u32 = 106;
 const CMD_WINK: u32 = 107;
 const CMD_DANCE: u32 = 108;
@@ -74,6 +83,19 @@ const CMD_STUDY_STOPWATCH: u32 = 171;
 const CMD_STUDY_PAUSE_RESUME: u32 = 172;
 const CMD_STUDY_RESET: u32 = 173;
 const CMD_STUDY_STOP: u32 = 174;
+const CMD_TOGGLE_POMO_DND: u32 = 175;
+
+const CMD_CAL_VIEW: u32 = 181;
+const CMD_CAL_ADD_ICS: u32 = 182;
+const CMD_CAL_ADD_DATE: u32 = 183;
+const CMD_CAL_CLEAR_ICS: u32 = 184;
+const CMD_CAL_TOGGLE: u32 = 185;
+
+const CMD_LINK_SEND_MSG: u32 = 191;
+const CMD_LINK_NEW_CODE: u32 = 192;
+const CMD_LINK_CONNECT: u32 = 193;
+const CMD_LINK_CHECK_PEER: u32 = 194;
+const CMD_LINK_DISCONNECT: u32 = 195;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -157,6 +179,9 @@ struct AppRuntime {
     renderer: Renderer,
     dib: DibBuffer,
     activity: WindowsActivityDetector,
+    dnd: DndController,
+    calendar: CalendarMonitor,
+    link: ChibiLinkClient,
     tray_icon: Option<HICON>,
     last_tick: Instant,
 
@@ -237,6 +262,13 @@ pub fn run_app() {
             Duration::from_millis(1000),
             Duration::from_millis(3000),
         );
+        let dnd = DndController::new();
+        let calendar = CalendarMonitor::start(CalendarConfig {
+            ics_sources: model.settings.calendar_ics_urls.clone(),
+            custom_dates: model.settings.calendar_custom_dates.clone(),
+            enabled: model.settings.calendar_enabled,
+        });
+        let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
 
         let runtime = AppRuntime {
             hwnd,
@@ -247,6 +279,9 @@ pub fn run_app() {
             renderer,
             dib,
             activity,
+            dnd,
+            calendar,
+            link,
             tray_icon,
             last_tick: Instant::now(),
             dragging: false,
@@ -273,6 +308,8 @@ pub fn run_app() {
 
         APP.with(|cell| {
             if let Some(mut rt) = cell.borrow_mut().take() {
+                rt.dnd.disable();
+                rt.calendar.stop();
                 rt.activity.stop();
                 remove_tray_icon(rt.hwnd);
                 if let Some(ic) = rt.tray_icon.take() {
@@ -363,6 +400,37 @@ unsafe fn on_tick() {
             let area = current_work_area(&rt.model);
             let act = rt.activity.get_status();
             rt.model.tick(dt, area, &act, &rt.character.manifest);
+
+            // Sync Pomodoro automatic Do Not Disturb (No Molestar)
+            if rt.model.should_dnd() {
+                rt.dnd.enable();
+            } else {
+                rt.dnd.disable();
+            }
+
+            // Deliver due Calendar reminders (unless DND is active during Focus)
+            if !rt.model.should_dnd() {
+                if let Some(rem) = rt.calendar.pop_reminder() {
+                    rt.model.show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
+                    let _ = MessageBeep(MB_ICONASTERISK);
+                }
+            }
+
+            // E2EE Chibi Link: publish high-level activity & process incoming peer events
+            let act_label = rt.model.current_activity_label();
+            rt.link.maybe_publish_presence(act_label);
+            if let Some(ev) = rt.link.pop_event() {
+                if ev.is_chat_message {
+                    let text = format!("{}: {}", ev.from, ev.text);
+                    rt.model.show_important_bubble(&text, 7.0, ParticleKind::Heart);
+                    if !rt.model.should_dnd() {
+                        let _ = MessageBeep(MB_ICONASTERISK);
+                    }
+                } else if !rt.model.should_dnd() {
+                    let text = format!("{} ahora: {}", ev.from, ev.activity_label);
+                    rt.model.show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
+                }
+            }
 
             if rt.model.timer_just_finished {
                 rt.model.timer_just_finished = false;
@@ -521,13 +589,16 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 rt.model.study_running,
                 rt.character.id.clone(),
                 rt.available_characters.clone(),
+                rt.link.is_connected(),
+                rt.link.peer_status(),
             )
         })
     });
-    let (settings, study_mode, study_running, active_id, chars) = match snap {
-        Some(v) => v,
-        None => return,
-    };
+    let (settings, study_mode, study_running, active_id, chars, link_connected, peer_status) =
+        match snap {
+            Some(v) => v,
+            None => return,
+        };
 
     let menu = match CreatePopupMenu() {
         Ok(m) => m,
@@ -537,6 +608,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let study_menu = CreatePopupMenu().expect("study submenu");
     let pomo_menu = CreatePopupMenu().expect("pomo submenu");
     let timer_menu = CreatePopupMenu().expect("timer submenu");
+    let cal_menu = CreatePopupMenu().expect("calendar submenu");
+    let link_menu = CreatePopupMenu().expect("link submenu");
     let gestures = CreatePopupMenu().expect("gestures submenu");
     let sizes = CreatePopupMenu().expect("sizes submenu");
 
@@ -668,6 +741,96 @@ unsafe fn show_context_menu(hwnd: HWND) {
             w!("⏹ Cerrar modo estudio"),
         );
     }
+    let _ = AppendMenuW(study_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        study_menu,
+        toggle_flag(settings.pomodoro_dnd),
+        CMD_TOGGLE_POMO_DND as usize,
+        w!("🔕 Modo No Molestar automático en Pomodoro"),
+    );
+
+    // Calendar submenu (universal .ics + custom dates)
+    let _ = AppendMenuW(
+        cal_menu,
+        MF_STRING,
+        CMD_CAL_VIEW as usize,
+        w!("🗓 Ver próximos eventos"),
+    );
+    let _ = AppendMenuW(
+        cal_menu,
+        MF_STRING,
+        CMD_CAL_ADD_ICS as usize,
+        w!("🔗 Agregar calendario .ics (Google / Outlook / otros)..."),
+    );
+    let _ = AppendMenuW(
+        cal_menu,
+        MF_STRING,
+        CMD_CAL_ADD_DATE as usize,
+        w!("➕ Agregar fecha importante..."),
+    );
+    let _ = AppendMenuW(cal_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        cal_menu,
+        toggle_flag(settings.calendar_enabled),
+        CMD_CAL_TOGGLE as usize,
+        w!("🔔 Recordatorios activos"),
+    );
+    if !settings.calendar_ics_urls.is_empty() {
+        let _ = AppendMenuW(
+            cal_menu,
+            MF_STRING,
+            CMD_CAL_CLEAR_ICS as usize,
+            w!("🗑 Quitar URLs .ics guardadas"),
+        );
+    }
+
+    // Chibi Link E2EE submenu
+    let status_line = if link_connected {
+        if peer_status.is_online() {
+            format!("🟢 {}: {}", peer_status.name, peer_status.activity_label)
+        } else {
+            "🟡 Conectado (esperando al otro chibi...)".to_string()
+        }
+    } else {
+        "⚪ Desconectado (0 tráfico de red)".to_string()
+    };
+    let status_w = to_wide(&status_line);
+    let _ = AppendMenuW(
+        link_menu,
+        MF_STRING,
+        CMD_LINK_CHECK_PEER as usize,
+        PCWSTR(status_w.as_ptr()),
+    );
+    let _ = AppendMenuW(link_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    if link_connected {
+        let _ = AppendMenuW(
+            link_menu,
+            MF_STRING,
+            CMD_LINK_SEND_MSG as usize,
+            w!("💬 Enviar mensaje al otro chibi..."),
+        );
+    }
+    let _ = AppendMenuW(
+        link_menu,
+        MF_STRING,
+        CMD_LINK_NEW_CODE as usize,
+        w!("🔑 Generar nuevo código secreto E2EE..."),
+    );
+    let _ = AppendMenuW(
+        link_menu,
+        MF_STRING,
+        CMD_LINK_CONNECT as usize,
+        w!("🤝 Conectar con código / cambiar apodo..."),
+    );
+    if link_connected {
+        let _ = AppendMenuW(link_menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            link_menu,
+            MF_STRING,
+            CMD_LINK_DISCONNECT as usize,
+            w!("🔌 Desconectar Chibi Link"),
+        );
+    }
 
     // Gestures submenu
     let _ = AppendMenuW(gestures, MF_STRING, CMD_WAVE as usize, w!("👋 Saludar"));
@@ -694,6 +857,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
         MF_STRING,
         CMD_STUDY_POSE_MANUAL as usize,
         w!("📖 Pose de estudio / curiosidad"),
+    );
+    let _ = AppendMenuW(
+        gestures,
+        MF_STRING,
+        CMD_GAMING_MANUAL as usize,
+        w!("🎮 Modo Gamer (jugando)"),
     );
     let _ = AppendMenuW(
         gestures,
@@ -737,6 +906,18 @@ unsafe fn show_context_menu(hwnd: HWND) {
         MF_POPUP,
         study_menu.0 as usize,
         w!("📚 Estudio y reloj (Pomodoro / Temporizador)"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_POPUP,
+        cal_menu.0 as usize,
+        w!("📅 Calendario y fechas importantes"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_POPUP,
+        link_menu.0 as usize,
+        w!("🌐 Chibi Link (Conectar otro PC — E2EE)"),
     );
     let _ = AppendMenuW(
         menu,
@@ -863,6 +1044,165 @@ unsafe fn handle_menu_command(cmd: u32) {
         }
         return;
     }
+    if cmd == CMD_CAL_VIEW {
+        let info = APP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|rt| (rt.hwnd, rt.calendar.upcoming_summary(10)))
+        });
+        if let Some((hwnd, summary)) = info {
+            show_info_dialog(hwnd, "Calendario y fechas importantes", &summary);
+        }
+        return;
+    }
+    if cmd == CMD_CAL_ADD_ICS {
+        let info = APP.with(|cell| {
+            cell.borrow().as_ref().map(|rt| {
+                (
+                    rt.hwnd,
+                    rt.model
+                        .settings
+                        .calendar_ics_urls
+                        .first()
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            })
+        });
+        if let Some((hwnd, cur)) = info {
+            if let Some(url) = prompt_calendar_url(hwnd, &cur) {
+                match validate_safe_https_url(&url) {
+                    Ok(safe) => {
+                        APP.with(|cell| {
+                            if let Some(rt) = cell.borrow_mut().as_mut() {
+                                if !rt.model.settings.calendar_ics_urls.contains(&safe) {
+                                    rt.model.settings.calendar_ics_urls.push(safe);
+                                }
+                                rt.model.settings.calendar_enabled = true;
+                                rt.model.settings.save();
+                                rt.calendar.update_config(CalendarConfig {
+                                    ics_sources: rt.model.settings.calendar_ics_urls.clone(),
+                                    custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+                                    enabled: rt.model.settings.calendar_enabled,
+                                });
+                                rt.model.say_custom("¡Calendario conectado!", 3.0);
+                            }
+                        });
+                    }
+                    Err(msg) => show_info_dialog(hwnd, "URL bloqueada por seguridad", msg),
+                }
+            }
+        }
+        return;
+    }
+    if cmd == CMD_CAL_ADD_DATE {
+        let hwnd_opt = APP.with(|cell| cell.borrow().as_ref().map(|rt| rt.hwnd));
+        if let Some(hwnd) = hwnd_opt {
+            if let Some((date, title)) = prompt_important_date(hwnd) {
+                let item = CustomImportantDate {
+                    date,
+                    title,
+                    yearly: true,
+                };
+                if crate::calendar::parse_custom_date(&item).is_some() {
+                    APP.with(|cell| {
+                        if let Some(rt) = cell.borrow_mut().as_mut() {
+                            rt.model.settings.calendar_custom_dates.push(item);
+                            rt.model.settings.calendar_enabled = true;
+                            rt.model.settings.save();
+                            rt.calendar.update_config(CalendarConfig {
+                                ics_sources: rt.model.settings.calendar_ics_urls.clone(),
+                                custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+                                enabled: rt.model.settings.calendar_enabled,
+                            });
+                            rt.model.say_custom("¡Fecha guardada!", 2.8);
+                        }
+                    });
+                } else {
+                    show_info_dialog(
+                        hwnd,
+                        "Formato de fecha inválido",
+                        "Usa AAAA-MM-DD (ej. 2026-08-15) o MM-DD para fechas anuales (ej. 12-25).",
+                    );
+                }
+            }
+        }
+        return;
+    }
+    if cmd == CMD_LINK_NEW_CODE || cmd == CMD_LINK_CONNECT {
+        let info = APP.with(|cell| {
+            cell.borrow().as_ref().map(|rt| {
+                let def_code = if cmd == CMD_LINK_NEW_CODE
+                    || rt.model.settings.chibi_link.pairing_code.is_empty()
+                {
+                    generate_pairing_code()
+                } else {
+                    rt.model.settings.chibi_link.pairing_code.clone()
+                };
+                (
+                    rt.hwnd,
+                    rt.model.settings.chibi_link.nickname.clone(),
+                    def_code,
+                )
+            })
+        });
+        if let Some((hwnd, nick, def_code)) = info {
+            if let Some((new_nick, new_code)) = prompt_chibi_link_setup(hwnd, &nick, &def_code) {
+                match crate::chibi_link::derive_topic_and_key(&new_code) {
+                    Ok(_) => {
+                        APP.with(|cell| {
+                            if let Some(rt) = cell.borrow_mut().as_mut() {
+                                rt.model.settings.chibi_link.enabled = true;
+                                rt.model.settings.chibi_link.nickname = new_nick;
+                                rt.model.settings.chibi_link.pairing_code = new_code;
+                                rt.model.settings.save();
+                                rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+                                let label = rt.model.current_activity_label();
+                                rt.link.maybe_publish_presence(label);
+                                rt.model.show_important_bubble(
+                                    "¡Chibi Link E2EE conectado!",
+                                    3.2,
+                                    ParticleKind::Heart,
+                                );
+                            }
+                        });
+                    }
+                    Err(msg) => show_info_dialog(hwnd, "Código inválido", msg),
+                }
+            }
+        }
+        return;
+    }
+    if cmd == CMD_LINK_SEND_MSG {
+        let info = APP.with(|cell| {
+            cell.borrow().as_ref().map(|rt| {
+                let p = rt.link.peer_status();
+                let label = if p.is_online() {
+                    p.name
+                } else {
+                    "tu amigo".to_string()
+                };
+                (rt.hwnd, label)
+            })
+        });
+        if let Some((hwnd, label)) = info {
+            if let Some(msg) = prompt_chibi_message(hwnd, &label) {
+                APP.with(|cell| {
+                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                        let act = rt.model.current_activity_label();
+                        if rt.link.send_chat_message(&msg, act) {
+                            rt.model.show_important_bubble(
+                                "Mensaje enviado~",
+                                2.4,
+                                ParticleKind::Heart,
+                            );
+                        }
+                    }
+                });
+            }
+        }
+        return;
+    }
 
     APP.with(|cell| {
         if let Some(rt) = cell.borrow_mut().as_mut() {
@@ -910,6 +1250,49 @@ unsafe fn handle_menu_command(cmd: u32) {
                 CMD_STUDY_PAUSE_RESUME => rt.model.toggle_study_pause(),
                 CMD_STUDY_RESET => rt.model.reset_study_timer(),
                 CMD_STUDY_STOP => rt.model.stop_study_mode(area),
+                CMD_TOGGLE_POMO_DND => {
+                    rt.model.settings.pomodoro_dnd = !rt.model.settings.pomodoro_dnd;
+                    rt.model.settings.save();
+                    if !rt.model.settings.pomodoro_dnd {
+                        rt.dnd.disable();
+                    }
+                }
+                CMD_CAL_TOGGLE => {
+                    rt.model.settings.calendar_enabled = !rt.model.settings.calendar_enabled;
+                    rt.model.settings.save();
+                    rt.calendar.update_config(CalendarConfig {
+                        ics_sources: rt.model.settings.calendar_ics_urls.clone(),
+                        custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+                        enabled: rt.model.settings.calendar_enabled,
+                    });
+                }
+                CMD_CAL_CLEAR_ICS => {
+                    rt.model.settings.calendar_ics_urls.clear();
+                    rt.model.settings.save();
+                    rt.calendar.update_config(CalendarConfig {
+                        ics_sources: Vec::new(),
+                        custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+                        enabled: rt.model.settings.calendar_enabled,
+                    });
+                    rt.model.say_custom("Calendarios .ics limpiados", 2.4);
+                }
+                CMD_LINK_CHECK_PEER => {
+                    if rt.link.is_connected() {
+                        let p = rt.link.peer_status();
+                        let text = if p.is_online() {
+                            format!("{}: {}", p.name, p.activity_label)
+                        } else {
+                            "Esperando conexión del otro chibi...".to_string()
+                        };
+                        rt.model.show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
+                    }
+                }
+                CMD_LINK_DISCONNECT => {
+                    rt.model.settings.chibi_link.enabled = false;
+                    rt.model.settings.save();
+                    rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+                    rt.model.say_custom("Chibi Link desconectado", 2.5);
+                }
 
                 CMD_WAVE => {
                     rt.model
@@ -935,6 +1318,12 @@ unsafe fn handle_menu_command(cmd: u32) {
                 ),
                 CMD_STUDY_POSE_MANUAL => rt.model.trigger_gesture(
                     CompanionState::Studying,
+                    false,
+                    area,
+                    &rt.character.manifest,
+                ),
+                CMD_GAMING_MANUAL => rt.model.trigger_gesture(
+                    CompanionState::Gaming,
                     false,
                     area,
                     &rt.character.manifest,

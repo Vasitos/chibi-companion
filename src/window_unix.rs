@@ -31,15 +31,18 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
+use crate::calendar::{CalendarConfig, CalendarMonitor};
 use crate::character::{
     discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
+use crate::chibi_link::ChibiLinkClient;
 use crate::config::Settings;
+use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
-use crate::state::{CompanionModel, CompanionState, StudyTimerMode, WorkArea};
+use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -54,6 +57,9 @@ struct UnixApp {
     model: CompanionModel,
     renderer: Renderer,
     activity: WindowsActivityDetector,
+    dnd: DndController,
+    calendar: CalendarMonitor,
+    link: ChibiLinkClient,
 
     last_tick: Instant,
     last_click_time: Option<Instant>,
@@ -93,6 +99,13 @@ impl UnixApp {
             Duration::from_millis(1200),
             Duration::from_millis(3000),
         );
+        let dnd = DndController::new();
+        let calendar = CalendarMonitor::start(CalendarConfig {
+            ics_sources: model.settings.calendar_ics_urls.clone(),
+            custom_dates: model.settings.calendar_custom_dates.clone(),
+            enabled: model.settings.calendar_enabled,
+        });
+        let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
 
         Self {
             window: None,
@@ -103,6 +116,9 @@ impl UnixApp {
             model,
             renderer,
             activity,
+            dnd,
+            calendar,
+            link,
             last_tick: Instant::now(),
             last_click_time: None,
             cursor_local: (0.0, 0.0),
@@ -366,6 +382,12 @@ impl ApplicationHandler for UnixApp {
                         "r" => self.model.reset_study_timer(),
                         "s" => self.model.stop_study_mode(area),
                         "n" => self.cycle_character(),
+                        "g" => self.model.trigger_gesture(
+                            CompanionState::Gaming,
+                            false,
+                            area,
+                            &self.character.manifest,
+                        ),
                         "w" => self.model.trigger_gesture(
                             CompanionState::Wave,
                             true,
@@ -396,6 +418,8 @@ impl ApplicationHandler for UnixApp {
         }
 
         if self.model.should_exit {
+            self.dnd.disable();
+            self.calendar.stop();
             self.activity.stop();
             event_loop.exit();
         }
@@ -413,6 +437,37 @@ impl ApplicationHandler for UnixApp {
             self.model
                 .tick(dt, area, &act, &self.character.manifest);
 
+            if self.model.should_dnd() {
+                self.dnd.enable();
+            } else {
+                self.dnd.disable();
+            }
+
+            if !self.model.should_dnd() {
+                if let Some(rem) = self.calendar.pop_reminder() {
+                    self.model
+                        .show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
+                    eprint!("\x07");
+                }
+            }
+
+            let act_label = self.model.current_activity_label();
+            self.link.maybe_publish_presence(act_label);
+            if let Some(ev) = self.link.pop_event() {
+                if ev.is_chat_message {
+                    let text = format!("{}: {}", ev.from, ev.text);
+                    self.model
+                        .show_important_bubble(&text, 7.0, ParticleKind::Heart);
+                    if !self.model.should_dnd() {
+                        eprint!("\x07");
+                    }
+                } else if !self.model.should_dnd() {
+                    let text = format!("{} ahora: {}", ev.from, ev.activity_label);
+                    self.model
+                        .show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
+                }
+            }
+
             if self.model.timer_just_finished {
                 self.model.timer_just_finished = false;
                 // Terminal bell as gentle fallback on Unix
@@ -420,6 +475,8 @@ impl ApplicationHandler for UnixApp {
             }
 
             if self.model.should_exit {
+                self.dnd.disable();
+                self.calendar.stop();
                 self.activity.stop();
                 event_loop.exit();
                 return;
