@@ -54,7 +54,7 @@ Chibi Companion sigue una arquitectura **nativa, modular y sin frameworks pesado
 
 | Módulo | Responsabilidad principal |
 | --- | --- |
-| `src/state.rs` | `CompanionModel`, `CompanionState` (28 estados/gestos), física elástica (gravedad, rebote, péndulo al arrastrar, squash & stretch), sistema de partículas, Modo Estudio (Pomodoro / Temporizador / Cronómetro) y cálculo de cadencia adaptativa (`recommended_frame_interval_ms`, `is_visually_hidden`). |
+| `src/state.rs` | `CompanionModel`, `CompanionState` (27 estados/gestos; `SpriteKey` define 28 claves incluyendo `Climb`), física elástica (gravedad, rebote, péndulo al arrastrar, squash & stretch), sistema de partículas, Modo Estudio (Pomodoro / Temporizador / Cronómetro) y cálculo de cadencia adaptativa (`recommended_frame_interval_ms`, `is_visually_hidden`). |
 | `src/character.rs` | Descubrimiento dinámico de packs en `characters/`, lectura de `character.toml`, resolución de fallbacks semánticos (`resolve_key`), caché LRU bajo demanda (`SpriteCache`: `Idle` fijo + hasta 8 poses recientes) y reescalado adaptativo según el tamaño en pantalla (`target_decode_px`). |
 | `src/renderer.rs` | Pipeline de renderizado 2D en CPU sobre `tiny-skia` (`Pixmap` RGBA premultiplicado) + tipografía `fontdue` con caché acotado de glyphs (`MAX_GLYPH_CACHE = 256`). Expone `render_rgba_frame`, compartido por Windows, macOS/Linux y `examples/render_demos.rs`. |
 | `src/theme.rs` | Definición unificada de las 6 paletas de color (`ThemeId`: `Dark`, `Light`, `Sakura`, `Lavender`, `Matcha`, `Ocean`) y `ThemePalette` para menús, diálogos, burbujas y HUD. |

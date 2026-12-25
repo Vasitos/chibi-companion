@@ -820,49 +820,67 @@ fn run_performance_benchmark(akali_entry: &CharacterEntry, rias_entry: &Characte
     );
     println!();
 
-    // 3. Adaptive frame pacing intervals
-    let settle = |m: &mut CompanionModel| {
-        m.particles.clear();
-        m.bubble_timer = 0.0;
-        m.squash_x = 1.0;
-        m.squash_y = 1.0;
-        m.tilt_deg = 0.0;
-        m.hop_offset_y = 0.0;
-        m.slide_offset_y = 0.0;
-        m.study_mode = StudyTimerMode::Off;
-        m.study_running = false;
-        m.visual_opacity = 1.0;
-    };
+    // 3. Adaptive frame pacing intervals (measured after real model.tick() calls)
+    let idle_act = ActivityStatus::default();
+    model.study_mode = StudyTimerMode::Off;
+    model.study_running = false;
+    model.particles.clear();
+    model.bubble_timer = 0.0;
+    model.visual_opacity = 1.0;
 
-    model.state = CompanionState::Walk;
-    settle(&mut model);
+    model.enter_state(CompanionState::Walk, 99.0, area);
+    model.tick(0.016, area, &idle_act, &akali.manifest);
     let active_ms = model.recommended_frame_interval_ms();
 
-    model.state = CompanionState::Idle;
-    settle(&mut model);
-    let calm_ms = model.recommended_frame_interval_ms();
+    model.enter_state(CompanionState::Idle, 999.0, area);
+    model.particles.clear();
+    model.bubble_timer = 0.0;
+    for _ in 0..40 {
+        model.tick(0.05, area, &idle_act, &akali.manifest);
+    }
+    let calm_idle_ms = model.recommended_frame_interval_ms();
 
-    model.state = CompanionState::Sleep;
-    settle(&mut model);
+    model.enter_state(CompanionState::Studying, 999.0, area);
+    model.manual_study_pose = true;
+    model.particles.clear();
+    model.bubble_timer = 0.0;
+    for _ in 0..40 {
+        model.tick(0.05, area, &idle_act, &akali.manifest);
+    }
+    let calm_study_ms = model.recommended_frame_interval_ms();
+
+    model.manual_study_pose = false;
+    model.enter_state(CompanionState::Sleep, 999.0, area);
+    model.particles.clear();
+    model.bubble_timer = 0.0;
+    for _ in 0..30 {
+        model.tick(0.066, area, &idle_act, &akali.manifest);
+    }
     let sleep_ms = model.recommended_frame_interval_ms();
 
-    model.state = CompanionState::Idle;
-    settle(&mut model);
+    model.enter_state(CompanionState::OutroWave, 2.0, area);
     model.visual_opacity = 0.0;
     let hidden_ms = model.recommended_frame_interval_ms();
     let hidden_rendered = warm_renderer.render_rgba_frame(&model, &akali).is_some();
 
-    println!("[3] Adaptive Frame Pacing (CompanionModel::recommended_frame_interval_ms)");
+    assert_eq!(active_ms, 16);
+    assert_eq!(calm_idle_ms, 50);
+    assert_eq!(calm_study_ms, 50);
+    assert_eq!(sleep_ms, 66);
+    assert_eq!(hidden_ms, 250);
+    assert!(!hidden_rendered);
+
+    println!("[3] Adaptive Frame Pacing (real ticked CompanionModel::recommended_frame_interval_ms)");
     println!(
-        "  Active / motion (Walk, Drag, VFX)  : {:>3} ms (~60 FPS, baseline)",
+        "  Active / Music / Gaming / VFX      : {:>3} ms (~60 FPS, baseline)",
         active_ms
     );
     println!(
-        "  Calm Idle / Studying / Music       : {:>3} ms (~20 FPS, -66.7% redraws vs 60 FPS)",
-        calm_ms
+        "  Calm Idle / Studying (ticked)      : {:>3} ms / {:>2} ms (~20 FPS, -66.7% redraws vs 60 FPS)",
+        calm_idle_ms, calm_study_ms
     );
     println!(
-        "  Calm Sleep                         : {:>3} ms (~15 FPS, -75.0% redraws vs 60 FPS)",
+        "  Calm Sleep (ticked + Zzz)          : {:>3} ms (~15 FPS, -75.0% redraws vs 60 FPS)",
         sleep_ms
     );
     println!(

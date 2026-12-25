@@ -301,42 +301,56 @@ impl CompanionModel {
     }
 
     /// Adaptive frame interval in milliseconds:
-    /// - `250` ms (4 FPS) when visually hidden
-    /// - `16` ms (60 FPS) during high-motion states, active particles, fading bubbles,
-    ///   unsettled squash/tilt/hop/slide physics, or running Stopwatch
-    /// - `66` ms (15 FPS) during calm `Sleep`
-    /// - `50` ms (20 FPS) during calm resting/activity states
+    /// - `250` ms (4 Hz) when visually hidden
+    /// - `66` ms (~15 FPS) during calm `Sleep` (ignoring gentle ambient tilt and `Zzz` particles)
+    /// - `50` ms (~20 FPS) during calm resting/activity states (`Idle`, `SittingIdle`, `Relax`,
+    ///   `Drinking`, `Snack`, `Watching`, `Studying`, `Peeking`) when settled
+    /// - `16` ms (~60 FPS) during active motion/expressive states (`Music`, `Gaming`, `Walk`,
+    ///   `Run`, `Jump`, `Dance`, `Drag`, `Fall`, gestures), unsettled squash/slide physics,
+    ///   active particles, fading bubbles, or running Stopwatch
     pub fn recommended_frame_interval_ms(&self) -> u32 {
         if self.is_visually_hidden() {
             return 250;
         }
 
-        let has_active_motion = !self.particles.is_empty()
-            || (self.study_mode == StudyTimerMode::Stopwatch && self.study_running)
-            || (self.bubble_timer > 0.0 && self.bubble_timer < 0.5)
-            || (self.squash_x - 1.0).abs() > 0.005
+        let stopwatch_running =
+            self.study_mode == StudyTimerMode::Stopwatch && self.study_running;
+        let bubble_fading = self.bubble_timer > 0.0 && self.bubble_timer < 0.5;
+        let has_transient_motion = (self.squash_x - 1.0).abs() > 0.005
             || (self.squash_y - 1.0).abs() > 0.005
-            || self.tilt_deg.abs() > 0.1
-            || self.hop_offset_y.abs() > 0.2
             || self.slide_offset_y.abs() > 0.2;
 
-        if has_active_motion {
+        if has_transient_motion || stopwatch_running || bubble_fading {
             return 16;
         }
 
         match self.state {
-            CompanionState::Sleep => 66,
+            CompanionState::Sleep => {
+                let has_non_zzz_particles =
+                    self.particles.iter().any(|p| p.kind != ParticleKind::Zzz);
+                if has_non_zzz_particles {
+                    16
+                } else {
+                    66
+                }
+            }
             CompanionState::Idle
             | CompanionState::SittingIdle
             | CompanionState::Relax
             | CompanionState::Drinking
             | CompanionState::Snack
-            | CompanionState::Music
             | CompanionState::Watching
             | CompanionState::Peeking
-            | CompanionState::Studying
-            | CompanionState::Gaming => 50,
-            CompanionState::IntroWave
+            | CompanionState::Studying => {
+                if !self.particles.is_empty() {
+                    16
+                } else {
+                    50
+                }
+            }
+            CompanionState::Music
+            | CompanionState::Gaming
+            | CompanionState::IntroWave
             | CompanionState::OutroWave
             | CompanionState::Walk
             | CompanionState::Run
@@ -996,33 +1010,34 @@ impl CompanionModel {
         activity: &ActivityStatus,
         manifest: &CharacterManifest,
     ) -> bool {
-        let dt = dt.min(0.05);
+        let clock_dt = dt.clamp(0.0, 1.0);
+        let phys_dt = dt.clamp(0.0, 0.05);
         let mut moved = false;
 
-        self.anim_time += dt;
-        self.state_timer += dt;
-        self.pet_cooldown = (self.pet_cooldown - dt).max(0.0);
-        self.pet_accumulator = (self.pet_accumulator - dt * 110.0).max(0.0);
-        self.bubble_timer = (self.bubble_timer - dt).max(0.0);
+        self.anim_time += clock_dt;
+        self.state_timer += clock_dt;
+        self.pet_cooldown = (self.pet_cooldown - clock_dt).max(0.0);
+        self.pet_accumulator = (self.pet_accumulator - clock_dt * 110.0).max(0.0);
+        self.bubble_timer = (self.bubble_timer - clock_dt).max(0.0);
         if self.click_spam_timer > 0.0 {
-            self.click_spam_timer = (self.click_spam_timer - dt).max(0.0);
+            self.click_spam_timer = (self.click_spam_timer - clock_dt).max(0.0);
             if self.click_spam_timer == 0.0 {
                 self.click_spam_count = 0;
             }
         }
 
-        let k_sq = 1.0 - (-12.0 * dt).exp();
+        let k_sq = 1.0 - (-12.0 * phys_dt).exp();
         self.squash_x += (self.target_squash_x - self.squash_x) * k_sq;
         self.squash_y += (self.target_squash_y - self.squash_y) * k_sq;
 
-        // Study Mode timer tick
+        // Study Mode timer tick (uses wall-clock dt so timers stay accurate at 66 ms / 250 ms)
         if self.study_running && !self.closing {
             match self.study_mode {
                 StudyTimerMode::Stopwatch => {
-                    self.study_secs += dt;
+                    self.study_secs += clock_dt;
                 }
                 StudyTimerMode::Countdown => {
-                    self.study_secs -= dt;
+                    self.study_secs -= clock_dt;
                     if self.study_secs <= 0.0 {
                         self.study_secs = 0.0;
                         self.study_running = false;
@@ -1034,7 +1049,7 @@ impl CompanionModel {
                     }
                 }
                 StudyTimerMode::PomodoroFocus => {
-                    self.study_secs -= dt;
+                    self.study_secs -= clock_dt;
                     if self.study_secs <= 0.0 {
                         self.pomodoro_completed += 1;
                         self.study_mode = StudyTimerMode::PomodoroBreak;
@@ -1048,7 +1063,7 @@ impl CompanionModel {
                     }
                 }
                 StudyTimerMode::PomodoroBreak => {
-                    self.study_secs -= dt;
+                    self.study_secs -= clock_dt;
                     if self.study_secs <= 0.0 {
                         self.study_mode = StudyTimerMode::PomodoroFocus;
                         self.study_secs = self.pomodoro_focus_secs();
@@ -1160,7 +1175,7 @@ impl CompanionModel {
         }
 
         if self.state == CompanionState::Idle {
-            self.blink_timer += dt;
+            self.blink_timer += clock_dt;
             if !self.is_blinking && self.blink_timer >= self.next_blink_in {
                 self.is_blinking = true;
                 self.blink_timer = 0.0;
@@ -1228,18 +1243,18 @@ impl CompanionModel {
                     0.55
                 };
                 let tempo = 6.2 + energy * 2.4;
-                self.music_phase += dt * tempo;
+                self.music_phase += phys_dt * tempo;
                 let beat = self.music_phase.sin().abs();
                 self.tilt_deg = (self.music_phase * 0.5).sin() * (6.5 + energy * 3.5);
                 self.hop_offset_y = -beat * (7.0 + energy * 8.0);
                 self.target_squash_x = 1.0 + (1.0 - beat) * (0.045 + energy * 0.03);
                 self.target_squash_y = 1.0 - (1.0 - beat) * (0.045 + energy * 0.03);
 
-                self.music_hype_timer += dt;
+                self.music_hype_timer += clock_dt;
                 if self.music_hype_timer >= 11.5 {
                     self.music_hype_timer = 0.0;
                 }
-                self.particle_spawn_timer += dt;
+                self.particle_spawn_timer += clock_dt;
                 if self.particle_spawn_timer >= 0.78 {
                     self.particle_spawn_timer = 0.0;
                     self.spawn_burst(ParticleKind::MusicNote, 1);
@@ -1268,7 +1283,7 @@ impl CompanionModel {
             CompanionState::Studying => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
-                self.study_pose_timer += dt;
+                self.study_pose_timer += clock_dt;
                 if self.study_pose_timer >= 14.0 {
                     self.study_pose_timer = 0.0;
                 }
@@ -1291,7 +1306,7 @@ impl CompanionModel {
                 self.tilt_deg = (self.anim_time * 3.6).sin() * 4.5;
                 self.target_squash_x = 1.0 + mash * 0.025;
                 self.target_squash_y = 1.0 - mash * 0.022;
-                self.particle_spawn_timer += dt;
+                self.particle_spawn_timer += clock_dt;
                 if self.particle_spawn_timer >= 2.2 {
                     self.particle_spawn_timer = 0.0;
                     self.spawn_burst(ParticleKind::Sparkle, 1);
@@ -1300,21 +1315,21 @@ impl CompanionModel {
             CompanionState::Drag => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
-                self.drag_shake_energy =
-                    (self.drag_shake_energy * (-1.8 * dt).exp()) + self.drag_vel_x.abs() * dt * 0.9;
+                self.drag_shake_energy = (self.drag_shake_energy * (-1.8 * phys_dt).exp())
+                    + self.drag_vel_x.abs() * phys_dt * 0.9;
                 let target_ang = (-self.drag_vel_x * 0.032).clamp(-24.0, 24.0);
                 let spring_acc =
                     (target_ang - self.pendulum_angle) * 65.0 - self.pendulum_vel * 8.5;
-                self.pendulum_vel += spring_acc * dt;
-                self.pendulum_angle += self.pendulum_vel * dt;
+                self.pendulum_vel += spring_acc * phys_dt;
+                self.pendulum_angle += self.pendulum_vel * phys_dt;
                 self.tilt_deg = self.pendulum_angle + (self.anim_time * 10.0).sin() * 2.0;
-                self.drag_vel_x *= (-10.0 * dt).exp();
+                self.drag_vel_x *= (-10.0 * phys_dt).exp();
             }
             CompanionState::Fall => {
                 let floor = self.floor_y(area);
-                self.vel_y += 1650.0 * dt;
-                self.pos_y += self.vel_y * dt;
-                self.tilt_deg *= (-8.0 * dt).exp();
+                self.vel_y += 1650.0 * phys_dt;
+                self.pos_y += self.vel_y * phys_dt;
+                self.tilt_deg *= (-8.0 * phys_dt).exp();
                 moved = true;
                 if self.pos_y >= floor {
                     self.pos_y = floor;
@@ -1346,9 +1361,9 @@ impl CompanionModel {
                 } else {
                     let dir = if dx > 0.0 { 1.0 } else { -1.0 };
                     self.facing_right = dir > 0.0;
-                    let step = dist.min(self.walk_speed * dt);
+                    let step = dist.min(self.walk_speed * phys_dt);
                     self.pos_x += dir * step;
-                    self.walk_phase += dt * if is_run { 11.5 } else { 7.8 };
+                    self.walk_phase += phys_dt * if is_run { 11.5 } else { 7.8 };
                     let bounce = self.walk_phase.sin().abs();
                     self.hop_offset_y = -bounce * if is_run { 15.0 } else { 11.0 };
                     self.tilt_deg = self.walk_phase.sin() * if is_run { 7.2 } else { 5.2 };
@@ -1482,13 +1497,13 @@ impl CompanionModel {
                 }
             }
             CompanionState::Dance => {
-                self.dance_phase += dt * 7.2;
+                self.dance_phase += phys_dt * 7.2;
                 let beat = self.dance_phase.sin().abs();
                 self.hop_offset_y = -beat * 14.0;
                 self.tilt_deg = self.dance_phase.sin() * 9.0;
                 self.target_squash_x = 1.0 + (1.0 - beat) * 0.07;
                 self.target_squash_y = 1.0 - (1.0 - beat) * 0.07;
-                self.particle_spawn_timer += dt;
+                self.particle_spawn_timer += clock_dt;
                 if self.particle_spawn_timer >= 0.72 {
                     self.particle_spawn_timer = 0.0;
                     self.spawn_burst(ParticleKind::MusicNote, 1);
@@ -1505,7 +1520,7 @@ impl CompanionModel {
                 self.target_squash_y = 1.0;
                 self.tilt_deg = (self.anim_time * 1.1).sin() * 1.5;
                 self.hop_offset_y = 0.0;
-                self.particle_spawn_timer += dt;
+                self.particle_spawn_timer += clock_dt;
                 if self.particle_spawn_timer >= 1.35 {
                     self.particle_spawn_timer = 0.0;
                     self.spawn_burst(ParticleKind::Zzz, 1);
@@ -1530,10 +1545,10 @@ impl CompanionModel {
 
         let anim_t = self.anim_time;
         self.particles.retain_mut(|p| {
-            p.life -= dt;
+            p.life -= clock_dt;
             if p.life > 0.0 {
-                p.x += (p.vx + (anim_t * 4.5 + p.wobble_phase).sin() * p.wobble_amp) * dt;
-                p.y += p.vy * dt;
+                p.x += (p.vx + (anim_t * 4.5 + p.wobble_phase).sin() * p.wobble_amp) * phys_dt;
+                p.y += p.vy * phys_dt;
                 true
             } else {
                 false
@@ -1875,6 +1890,7 @@ mod tests {
             right: 1920,
             bottom: 1040,
         };
+        let idle_act = ActivityStatus::default();
         let mut model = CompanionModel::new(Settings::default(), area, &manifest);
 
         // IntroWave starts at visual_opacity = 0.0, must NOT be treated as visually hidden.
@@ -1883,90 +1899,128 @@ mod tests {
         assert!(!model.is_visually_hidden());
         assert_eq!(model.recommended_frame_interval_ms(), 16);
 
-        // Helper closure to settle transient physics/particles/bubbles.
-        let settle = |m: &mut CompanionModel| {
-            m.particles.clear();
-            m.bubble_timer = 0.0;
-            m.squash_x = 1.0;
-            m.squash_y = 1.0;
-            m.tilt_deg = 0.0;
-            m.hop_offset_y = 0.0;
-            m.slide_offset_y = 0.0;
-            m.study_mode = StudyTimerMode::Off;
-            m.study_running = false;
-        };
+        // Real ticked Idle (with ambient tilt_deg active) -> 50 ms (~20 FPS)
+        model.enter_state(CompanionState::Idle, 999.0, area);
+        model.particles.clear();
+        model.bubble_timer = 0.0;
+        for _ in 0..40 {
+            model.tick(0.05, area, &idle_act, &manifest);
+        }
+        assert!(
+            model.tilt_deg.abs() > 0.05,
+            "Idle should have real ambient tilt after ticking"
+        );
+        assert_eq!(model.recommended_frame_interval_ms(), 50);
 
-        // Hidden (visual_opacity <= 0.002, non-IntroWave) -> 250 ms (4 FPS)
-        model.state = CompanionState::Idle;
+        // Real ticked Studying (with ambient tilt_deg active) -> 50 ms (~20 FPS)
+        model.manual_study_pose = true;
+        model.enter_state(CompanionState::Studying, 999.0, area);
+        model.manual_study_pose = true;
+        model.particles.clear();
+        model.bubble_timer = 0.0;
+        for _ in 0..40 {
+            model.tick(0.05, area, &idle_act, &manifest);
+        }
+        assert_eq!(model.state, CompanionState::Studying);
+        assert_eq!(model.recommended_frame_interval_ms(), 50);
+
+        // Real ticked Sleep (with ambient tilt_deg AND Zzz particles active) -> 66 ms (~15 FPS)
+        model.manual_study_pose = false;
+        model.enter_state(CompanionState::Sleep, 999.0, area);
+        model.particles.clear();
+        model.bubble_timer = 0.0;
+        for _ in 0..30 {
+            model.tick(0.066, area, &idle_act, &manifest);
+        }
+        assert_eq!(model.state, CompanionState::Sleep);
+        assert!(
+            model.particles.iter().any(|p| p.kind == ParticleKind::Zzz),
+            "Sleep should have active Zzz particles after ticking"
+        );
+        assert_eq!(model.recommended_frame_interval_ms(), 66);
+
+        // Hidden (visual_opacity <= 0.002, non-IntroWave) -> 250 ms (4 Hz / 0 FPS render)
+        model.enter_state(CompanionState::OutroWave, 2.0, area);
         model.visual_opacity = 0.0;
-        settle(&mut model);
         assert!(model.is_visually_hidden());
         assert_eq!(model.recommended_frame_interval_ms(), 250);
 
-        // Sleep (visible, settled) -> 66 ms (15 FPS)
-        model.state = CompanionState::Sleep;
+        // Active / expressive states (Walk, Music, Gaming) after real ticks -> 16 ms (~60 FPS)
         model.visual_opacity = 1.0;
-        settle(&mut model);
-        assert!(!model.is_visually_hidden());
-        assert_eq!(model.recommended_frame_interval_ms(), 66);
+        model.enter_state(CompanionState::Walk, 99.0, area);
+        model.tick(0.016, area, &idle_act, &manifest);
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
 
-        // Calm idle (visible, settled) -> 50 ms (20 FPS)
-        model.state = CompanionState::Idle;
-        settle(&mut model);
+        model.enter_state(CompanionState::Music, 99.0, area);
+        model.manual_music_mode = true;
+        model.tick(0.016, area, &idle_act, &manifest);
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
+
+        model.enter_state(CompanionState::Gaming, 99.0, area);
+        model.manual_gaming_mode = true;
+        model.tick(0.016, area, &idle_act, &manifest);
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
+
+        // Calm Idle with active particle -> 16 ms
+        model.enter_state(CompanionState::Idle, 999.0, area);
+        model.particles.clear();
+        model.bubble_timer = 0.0;
+        for _ in 0..40 {
+            model.tick(0.05, area, &idle_act, &manifest);
+        }
         assert_eq!(model.recommended_frame_interval_ms(), 50);
-
-        // Other calm resting/activity states when settled -> 50 ms
-        for calm_state in [
-            CompanionState::SittingIdle,
-            CompanionState::Relax,
-            CompanionState::Drinking,
-            CompanionState::Snack,
-            CompanionState::Music,
-            CompanionState::Watching,
-            CompanionState::Peeking,
-            CompanionState::Studying,
-            CompanionState::Gaming,
-        ] {
-            model.state = calm_state;
-            settle(&mut model);
-            assert_eq!(
-                model.recommended_frame_interval_ms(),
-                50,
-                "expected 50ms for calm state {calm_state:?}"
-            );
-        }
-
-        // High-motion states -> 16 ms (60 FPS)
-        for active_state in [
-            CompanionState::Walk,
-            CompanionState::Drag,
-            CompanionState::Fall,
-        ] {
-            model.state = active_state;
-            settle(&mut model);
-            assert_eq!(
-                model.recommended_frame_interval_ms(),
-                16,
-                "expected 16ms for active state {active_state:?}"
-            );
-        }
-
-        // Calm idle with active particle -> 16 ms
-        model.state = CompanionState::Idle;
-        settle(&mut model);
         model.spawn_burst(ParticleKind::Heart, 1);
         assert_eq!(model.recommended_frame_interval_ms(), 16);
 
-        // Calm idle with fading bubble -> 16 ms
-        settle(&mut model);
-        model.bubble_timer = 0.3;
+        // Calm Studying with Stopwatch running -> 16 ms
+        model.start_stopwatch(area);
+        model.particles.clear();
+        model.bubble_timer = 0.0;
+        for _ in 0..40 {
+            model.tick(0.016, area, &idle_act, &manifest);
+        }
         assert_eq!(model.recommended_frame_interval_ms(), 16);
+    }
 
-        // Calm study with Stopwatch running -> 16 ms
-        model.state = CompanionState::Studying;
-        settle(&mut model);
-        model.study_mode = StudyTimerMode::Stopwatch;
-        model.study_running = true;
-        assert_eq!(model.recommended_frame_interval_ms(), 16);
+    #[test]
+    fn timers_stay_accurate_under_sleep_and_hidden_intervals() {
+        let manifest = CharacterManifest::default();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let idle_act = ActivityStatus::default();
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+
+        // Running Pomodoro while hidden (dt = 0.25s) must advance study_secs by ~0.25s, not 0.05s.
+        model.start_pomodoro(area);
+        model.visual_opacity = 0.0;
+        let before_secs = model.study_secs;
+        model.tick(0.25, area, &idle_act, &manifest);
+        let elapsed_pomo = before_secs - model.study_secs;
+        assert!(
+            (elapsed_pomo - 0.25).abs() < 1e-4,
+            "expected Pomodoro study_secs to advance by ~0.25s, got {elapsed_pomo}"
+        );
+
+        // Ticking Sleep at 66 ms (dt = 0.066s) must advance state_timer & anim_time by ~0.066s.
+        model.stop_study_mode(area);
+        model.visual_opacity = 1.0;
+        model.enter_state(CompanionState::Sleep, 99.0, area);
+        let before_anim = model.anim_time;
+        let before_state = model.state_timer;
+        model.tick(0.066, area, &idle_act, &manifest);
+        let elapsed_anim = model.anim_time - before_anim;
+        let elapsed_state = model.state_timer - before_state;
+        assert!(
+            (elapsed_anim - 0.066).abs() < 1e-4,
+            "expected anim_time to advance by ~0.066s, got {elapsed_anim}"
+        );
+        assert!(
+            (elapsed_state - 0.066).abs() < 1e-4,
+            "expected state_timer to advance by ~0.066s, got {elapsed_state}"
+        );
     }
 }

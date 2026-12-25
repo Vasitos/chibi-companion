@@ -225,10 +225,6 @@ fn draw_study_timer_card(
 
     let sub_px = 9.0f32;
     let time_px = 18.5f32;
-    let needed = hud.subtitle.chars().count() + hud.time_text.chars().count();
-    if glyph_cache.len() + needed > MAX_GLYPH_CACHE {
-        glyph_cache.clear();
-    }
     let (sub_glyphs, sub_w) = layout_tracked_glyphs(font, glyph_cache, hud.subtitle, sub_px, 1.45);
     let (time_glyphs, time_w) = layout_supported_glyphs(font, glyph_cache, &hud.time_text, time_px);
 
@@ -396,6 +392,7 @@ fn draw_study_timer_card(
         [255, 249, 253],
         alpha_f,
     );
+    trim_glyph_cache(glyph_cache);
 
     let track_x = bx + 14.0;
     let track_w = bw - 28.0;
@@ -464,12 +461,20 @@ fn cache_glyph(
     if let Some((metrics, _)) = cache.get(&key) {
         return (key, *metrics);
     }
-    if cache.len() >= MAX_GLYPH_CACHE {
-        cache.clear();
-    }
     let (metrics, bitmap) = font.rasterize(ch, font_px);
     cache.insert(key, (metrics, bitmap));
     (key, metrics)
+}
+
+fn trim_glyph_cache(cache: &mut GlyphCache) {
+    if cache.len() <= MAX_GLYPH_CACHE {
+        return;
+    }
+    let excess = cache.len() - MAX_GLYPH_CACHE;
+    let keys_to_remove: Vec<(char, u32)> = cache.keys().take(excess).copied().collect();
+    for key in keys_to_remove {
+        cache.remove(&key);
+    }
 }
 
 fn layout_tracked_glyphs(
@@ -678,9 +683,6 @@ fn draw_speech_bubble(
     }
 
     let font_px = 14.0f32;
-    if glyph_cache.len() + model.bubble_text.chars().count() > MAX_GLYPH_CACHE {
-        glyph_cache.clear();
-    }
     let (glyphs, text_w) =
         layout_supported_glyphs(font, glyph_cache, &model.bubble_text, font_px);
     if text_w <= 1.0 {
@@ -738,6 +740,7 @@ fn draw_speech_bubble(
         pal.bubble_text,
         alpha as f32 / 255.0,
     );
+    trim_glyph_cache(glyph_cache);
 }
 
 fn layout_supported_glyphs(
@@ -1046,7 +1049,34 @@ mod tests {
         }
 
         assert!(renderer.glyph_cache_len() > 0);
-        assert!(renderer.glyph_cache_len() <= 256);
+        assert!(renderer.glyph_cache_len() <= MAX_GLYPH_CACHE);
+
+        // Verify a single long bubble with >256 unique supported glyphs preserves ALL laid-out
+        // glyphs without mid-layout eviction, and caps the cache right after blitting.
+        let long_bubble: String = unique_chars.iter().collect();
+        let font = renderer.font.as_ref().expect("font loaded");
+        let mut scratch_cache = GlyphCache::new();
+        let (laid_out, _) = layout_supported_glyphs(font, &mut scratch_cache, &long_bubble, 14.0);
+        assert!(
+            laid_out.len() > MAX_GLYPH_CACHE,
+            "expected >{MAX_GLYPH_CACHE} supported glyphs in long bubble, got {}",
+            laid_out.len()
+        );
+        for (_, key) in &laid_out {
+            assert!(
+                scratch_cache.contains_key(key),
+                "glyph key {key:?} was evicted mid-layout"
+            );
+        }
+
+        model.bubble_text = long_bubble;
+        model.bubble_timer = 2.0;
+        assert!(renderer.render_rgba_frame(&model, &ch).is_some());
+        assert!(
+            renderer.glyph_cache_len() <= MAX_GLYPH_CACHE,
+            "glyph cache must be capped to <={MAX_GLYPH_CACHE} after render, got {}",
+            renderer.glyph_cache_len()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

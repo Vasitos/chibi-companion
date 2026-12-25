@@ -33,14 +33,14 @@ Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin re
 
 ## Optimización de recursos (benchmarks reales `--release`)
 
-Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `fontdue` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` (ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
+Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `fontdue` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
 
-| Optimización | Antes / Línea base | Después (actual) | Impacto |
+| Optimización | Antes / Línea base | Después (medido en `--release`) | Impacto |
 | --- | --- | --- | --- |
-| **RAM de sprites al inicio** *(caché LRU lazy + escalado adaptativo)* | `54.00 MiB` (`54 × 512×512 RGBA`) | **`0.33 MiB`** (`1` sprite `idle`) | **-99.4%** |
-| **RAM de sprites tras 12 poses** *(tope LRU: `idle` + 8)* | `54.00 MiB` | **`2.93 MiB`** (`9` sprites máx.) | **-94.6%** |
-| **Latencia de render** *(burbuja + HUD Pomodoro, `347×323`)* | `828.8 µs/frame` (fría) | **`720.9 µs/frame`** *(caché de glyphs)* | **1.15× más rápido** |
-| **FPS adaptativo** *(reposo / siesta / oculta)* | `60 FPS` constantes (`16 ms`) | **`20 FPS`** / **`15 FPS`** / **`0 FPS`** (`250 ms` lógico) | **-66.7% a -100% redibujos** |
+| **RAM de sprites al inicio** *(caché LRU lazy + escalado adaptativo)* | `54.00 MiB` *(fórmula eager `54 × 512×512 RGBA`)* | **`0.33 MiB`** (`1` sprite `idle`) | **-99.4%** |
+| **RAM de sprites tras 12 poses** *(tope LRU: `idle` + 8)* | `54.00 MiB` *(fórmula eager)* | **`2.93 MiB`** (`9` sprites máx.) | **-94.6%** |
+| **Latencia de render** *(burbuja + HUD Pomodoro, `347×323`)* | `740.2 µs/frame` (fría) | **`645.0 µs/frame`** *(caché de glyphs)* | **1.15× más rápido** |
+| **FPS adaptativo** *(calma/estudio / siesta / oculta; música/gaming/acción a 60 FPS)* | `60 FPS` constantes (`16 ms`) | **`~20 FPS`** (`50 ms`) / **`~15 FPS`** (`66 ms`) / **`0 FPS`** (`250 ms` lógico) | **-66.7% a -100% redibujos** |
 | **Hilos de fondo** *(`music`, `calendar`, `chibi_link`)* | `thread::sleep(120–400 ms)` | `Condvar::wait_timeout_while` | **0 wakeups en reposo, cierre `< 200 ms`** |
 
 ---

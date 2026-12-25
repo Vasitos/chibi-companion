@@ -405,6 +405,7 @@ unsafe extern "system" fn wnd_proc(
                             area,
                             &rt.character.manifest,
                         );
+                        sync_timer(rt);
                     }
                 });
             }
@@ -414,6 +415,7 @@ unsafe extern "system" fn wnd_proc(
             APP.with(|cell| {
                 if let Some(rt) = cell.borrow_mut().as_mut() {
                     rt.model.request_graceful_exit(&rt.character.manifest);
+                    sync_timer(rt);
                 }
             });
             LRESULT(0)
@@ -479,16 +481,20 @@ unsafe fn on_tick() {
                 should_destroy = Some(rt.hwnd);
                 return;
             }
-            let next_ms = rt.model.recommended_frame_interval_ms();
-            if next_ms != rt.current_timer_ms {
-                SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
-                rt.current_timer_ms = next_ms;
-            }
+            sync_timer(rt);
             present_frame(rt);
         }
     });
     if let Some(hwnd) = should_destroy {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+unsafe fn sync_timer(rt: &mut AppRuntime) {
+    let next_ms = rt.model.recommended_frame_interval_ms();
+    if next_ms != rt.current_timer_ms {
+        SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
+        rt.current_timer_ms = next_ms;
     }
 }
 
@@ -560,6 +566,10 @@ unsafe fn on_lbutton_down(hwnd: HWND) {
             rt.drag_offset_y = pt.y - rt.model.pos_y.round() as i32;
             rt.last_drag_x = pt.x;
             rt.model.drag_vel_x = 0.0;
+            if rt.current_timer_ms != 16 {
+                SetTimer(rt.hwnd, TIMER_ID, 16, None);
+                rt.current_timer_ms = 16;
+            }
         }
     });
 }
@@ -614,6 +624,7 @@ unsafe fn on_lbutton_up() {
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
             }
+            sync_timer(rt);
         }
     });
 }
@@ -625,6 +636,7 @@ unsafe fn on_lbutton_dblclk() {
             rt.dragging = false;
             let area = current_work_area(&rt.model);
             rt.model.on_double_click(area, &rt.character.manifest);
+            sync_timer(rt);
         }
     });
 }
@@ -1465,6 +1477,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                 CMD_QUIT => rt.model.request_graceful_exit(&rt.character.manifest),
                 _ => {}
             }
+            sync_timer(rt);
         }
     });
 }

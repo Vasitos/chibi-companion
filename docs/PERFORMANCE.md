@@ -6,15 +6,15 @@ Chibi Companion está diseñado para acompañarte todo el día en el escritorio 
 
 ## Resumen de resultados medidos (`--release`)
 
-Todos los valores siguientes provienen del benchmark reproducible incluido en el repositorio (`cargo run --release --example render_demos` en Linux x86_64):
+Todos los valores siguientes provienen del benchmark reproducible incluido en el repositorio (`cargo run --release --example render_demos` en Linux x86_64). La línea base de RAM (`54.00 MiB`) corresponde a la fórmula analítica del modelo eager previo (`54 × 512 × 512 × 4 B` por 27 poses normales + 27 volteadas), mientras que `0.33 MiB`, `2.93 MiB`, las latencias de render y los intervalos adaptativos tras `model.tick()` son valores medidos directamente en `--release`:
 
-| Métrica | Antes / Línea base | Después (actual) | Mejora |
+| Métrica | Antes / Línea base | Después (medido en `--release`) | Mejora |
 | --- | --- | --- | --- |
-| **RAM de sprites al inicio** (`idle` cargado) | `54.00 MiB` (`56,623,104 B`, 54 pixmaps `512×512`) | **`0.33 MiB`** (`341,056 B`, 1 sprite) | **-99.4%** |
-| **RAM de sprites tras 12 poses distintas** | `54.00 MiB` (`56,623,104 B`) | **`2.93 MiB`** (`3,069,504 B`, `idle` + 8 LRU) | **-94.6%** |
-| **Latencia de render** (`347×323 RGBA`, burbuja + HUD) | `828.8 µs/frame` (pasada fría, mediana de 20) | **`720.9 µs/frame`** (caché de glyphs, prom. 400) | **1.15× más rápido** |
-| **Redibujos en reposo / estudio / música / gaming** | `60 FPS` (`16 ms`) | **`~20 FPS`** (`50 ms`) | **-66.7% redibujos** |
-| **Redibujos en siesta (`Sleep`)** | `60 FPS` (`16 ms`) | **`~15 FPS`** (`66 ms`) | **-75.0% redibujos** |
+| **RAM de sprites al inicio** (`idle` cargado) | `54.00 MiB` *(fórmula analítica: `54 × 512×512 RGBA`)* | **`0.33 MiB`** (`341,056 B`, 1 sprite) | **-99.4%** |
+| **RAM de sprites tras 12 poses distintas** | `54.00 MiB` *(fórmula analítica eager)* | **`2.93 MiB`** (`3,069,504 B`, `idle` + 8 LRU) | **-94.6%** |
+| **Latencia de render** (`347×323 RGBA`, burbuja + HUD) | `740.2 µs/frame` (pasada fría, mediana de 20) | **`645.0 µs/frame`** (caché de glyphs, prom. 400) | **1.15× más rápido** |
+| **Redibujos en reposo / estudio / calma** | `60 FPS` (`16 ms`) | **`~20 FPS`** (`50 ms` tras `tick()`) | **-66.7% redibujos** |
+| **Redibujos en siesta (`Sleep` con `Zzz`)** | `60 FPS` (`16 ms`) | **`~15 FPS`** (`66 ms` tras `tick()`) | **-75.0% redibujos** |
 | **Redibujos cuando está oculta** | `60 FPS` (`16 ms`) | **`0 FPS`** (tick lógico `250 ms` / 4 Hz) | **-100% redibujos** |
 | **Despertares de hilos en segundo plano** | Bucles `thread::sleep(120–400 ms)` | `Condvar::wait_timeout_while` | **0 wakeups intermedios, cierre < 200 ms** |
 
@@ -35,7 +35,7 @@ Ahora `LoadedCharacter` implementa:
 ### 2. Volteo por `Transform` y caché de glyphs `fontdue` (`src/renderer.rs`)
 
 - **Cero duplicación de sprites volteados**: se eliminó `flip_horizontal` y el mapa de sprites invertidos. El volteo cuando el personaje camina o mira a la izquierda se aplica directamente en la matriz afín de `tiny-skia` (`flip_sign = -1.0` dentro de `post_scale`).
-- **Caché acotado de rasterización de fuentes**: rasterizar texto en cada frame (burbujas de diálogo y contador Pomodoro/Cronómetro) repetía trabajo de `fontdue`. Ahora `Renderer` mantiene un `GlyphCache` (`HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>`) limitado a `MAX_GLYPH_CACHE = 256` entradas. Con 28 glyphs cacheados en escena (burbuja + HUD Pomodoro), el tiempo medio por frame baja de **`828.8 µs`** a **`720.9 µs`** (**1.15× más rápido**).
+- **Caché acotado de rasterización de fuentes**: rasterizar texto en cada frame (burbujas de diálogo y contador Pomodoro/Cronómetro) repetía trabajo de `fontdue`. Ahora `Renderer` mantiene un `GlyphCache` (`HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>`) limitado a `MAX_GLYPH_CACHE = 256` entradas, con recorte posterior al blitting para evitar desalojar caracteres a mitad de una burbuja. Con 28 glyphs cacheados en escena (burbuja + HUD Pomodoro), el tiempo medio por frame baja de **`740.2 µs`** a **`645.0 µs`** (**1.15× más rápido**).
 
 ### 3. Cadencia de FPS adaptativa y omisión de frames en blanco (`src/state.rs`, `src/window.rs`, `src/window_unix.rs`)
 
@@ -43,13 +43,14 @@ No todos los estados necesitan 60 fotogramas por segundo. `CompanionModel::recom
 
 | Nivel de actividad | Estados / condiciones | Intervalo | Frecuencia | Ahorro de redibujos |
 | --- | --- | --- | --- | --- |
-| **Alta fluidez** | `IntroWave`, `OutroWave`, `Walk`, `Run`, `Drag`, `Fall`, `Jump`, `Dance`, gestos activos, física sin asentar, partículas activas, burbuja desvaneciéndose o Cronómetro en marcha | `16 ms` | ~60 FPS | Línea base |
-| **Calma / actividad** | `Idle`, `SittingIdle`, `Relax`, `Drinking`, `Snack`, `Music`, `Watching`, `Peeking`, `Studying`, `Gaming` (asentados y sin partículas) | `50 ms` | ~20 FPS | **-66.7%** |
-| **Siesta** | `Sleep` (visible y asentado) | `66 ms` | ~15 FPS | **-75.0%** |
+| **Alta fluidez** | `Music`, `Gaming`, `IntroWave`, `OutroWave`, `Walk`, `Run`, `Drag`, `Fall`, `Jump`, `Dance`, gestos expresivos (`Wave`, `Happy`, `Wink`, `Shy`, `Pout`, `Angry`, `Surprised`, `Cry`), squash/slide sin asentar, partículas activas (fuera de `Zzz` en siesta), burbuja desvaneciéndose o Cronómetro en marcha | `16 ms` | ~60 FPS | Línea base |
+| **Calma / actividad tranquila** | `Idle`, `SittingIdle`, `Relax`, `Drinking`, `Snack`, `Watching`, `Peeking`, `Studying` (asentados y sin partículas, conservando su balanceo suave) | `50 ms` | ~20 FPS | **-66.7%** |
+| **Siesta** | `Sleep` (visible y asentado, incluyendo su respiración suave y partículas `Zzz`) | `66 ms` | ~15 FPS | **-75.0%** |
 | **Oculta** | `is_visually_hidden()` (`visual_opacity <= 0.002` y fuera de `IntroWave`) | `250 ms` | 4 Hz lógico / **0 FPS** render | **-100%** |
 
 Además:
-- En **Windows** (`src/window.rs`), `SetTimer` solo se reprograma cuando cambia `current_timer_ms`.
+- En `CompanionModel::tick()`, el delta de tiempo se separa en `clock_dt = dt.clamp(0.0, 1.0)` (para relojes Pomodoro, Temporizador, Cronómetro y duraciones de estado, garantizando precisión exacta incluso a `66 ms` o `250 ms`) y `phys_dt = dt.clamp(0.0, 0.05)` (para integración estable de resortes y gravedad).
+- En **Windows** (`src/window.rs`), `sync_timer()` solo reprograma `SetTimer` cuando cambia `current_timer_ms` y despierta de inmediato a `16 ms` ante interacciones del usuario (clics, arrastre, menú o cierre).
 - En **macOS / Linux** (`src/window_unix.rs`), `ControlFlow::WaitUntil` se recalcula después de cada `model.tick()` para reaccionar de inmediato a cualquier transición de estado.
 - En **ambas plataformas**, la bandera `last_frame_blank` garantiza que, una vez presentado el frame transparente al ocultarse, se omiten por completo `Renderer::render_rgba_frame` y las llamadas al compositor (`UpdateLayeredWindow` / `request_redraw` + `buffer.present()`).
 
@@ -87,13 +88,13 @@ Salida de referencia obtenida en compilación `--release` (Linux):
   Rias after 12 poses (9 LRU)       :      3069504 B ( 2.93 MiB)  [-94.6%]
 
 [2] Render Latency (Speech Bubble + Pomodoro HUD, 347x323 RGBA)
-  Cold glyph pass (median of 20)     :    828.8 us/frame  (glyph_cache_len = 28)
-  Cached glyph pass (avg of 400)     :    720.9 us/frame  (glyph_cache_len = 28, 1.15x faster)
+  Cold glyph pass (median of 20)     :    740.2 us/frame  (glyph_cache_len = 28)
+  Cached glyph pass (avg of 400)     :    645.0 us/frame  (glyph_cache_len = 28, 1.15x faster)
 
-[3] Adaptive Frame Pacing (CompanionModel::recommended_frame_interval_ms)
-  Active / motion (Walk, Drag, VFX)  :  16 ms (~60 FPS, baseline)
-  Calm Idle / Studying / Music       :  50 ms (~20 FPS, -66.7% redraws vs 60 FPS)
-  Calm Sleep                         :  66 ms (~15 FPS, -75.0% redraws vs 60 FPS)
+[3] Adaptive Frame Pacing (real ticked CompanionModel::recommended_frame_interval_ms)
+  Active / Music / Gaming / VFX      :  16 ms (~60 FPS, baseline)
+  Calm Idle / Studying (ticked)      :  50 ms / 50 ms (~20 FPS, -66.7% redraws vs 60 FPS)
+  Calm Sleep (ticked + Zzz)          :  66 ms (~15 FPS, -75.0% redraws vs 60 FPS)
   Visually hidden (opacity <= 0.002) : 250 ms (poll 4 Hz, rendered=false -> 0 FPS / -100% redraws)
 ```
 
