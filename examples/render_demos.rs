@@ -483,19 +483,19 @@ fn render_drx_akali_showcase(akali: &LoadedCharacter, out_path: &Path) {
     // Scene 2: Wave + greeting bubble + sparkles
     model.enter_state(CompanionState::Wave, 99.0, area);
     model.trigger_squash(0.90, 1.12);
-    model.show_important_bubble("¡DRX Akali en posición!", 1.8, ParticleKind::Sparkle);
+    model.show_important_bubble("Sin maestro. A trabajar.", 1.8, ParticleKind::Sparkle);
     emit(&mut model, &mut renderer, 14);
 
     // Scene 3: Happy + hearts
     model.enter_state(CompanionState::Happy, 99.0, area);
     model.trigger_squash(0.88, 1.14);
-    model.show_important_bubble("¡Ejecución perfecta!", 1.6, ParticleKind::Heart);
+    model.show_important_bubble("Hmph... nada mal.", 1.6, ParticleKind::Heart);
     emit(&mut model, &mut renderer, 12);
 
     // Scene 4: Wink + sparkles
     model.enter_state(CompanionState::Wink, 99.0, area);
     model.trigger_squash(1.06, 0.94);
-    model.show_important_bubble("Fácil~ estilo DRX", 1.5, ParticleKind::Sparkle);
+    model.show_important_bubble("Muy lento. Estilo DRX.", 1.5, ParticleKind::Sparkle);
     emit(&mut model, &mut renderer, 12);
 
     // Scene 5: Ninja Run dash across taskbar
@@ -512,7 +512,7 @@ fn render_drx_akali_showcase(akali: &LoadedCharacter, out_path: &Path) {
     // Scene 6: Drinking tea break
     model.pos_x = ((cw as i32 - rw as i32) as f32) * 0.5;
     model.enter_state(CompanionState::Drinking, 99.0, area);
-    model.show_important_bubble("Pausa táctica para el té~", 1.6, ParticleKind::Sparkle);
+    model.show_important_bubble("Tsk... solo un sorbo.", 1.6, ParticleKind::Sparkle);
     emit(&mut model, &mut renderer, 11);
 
     // Scene 7: Sleep + Zzz particles
@@ -593,7 +593,7 @@ fn render_interactions_physics(akali: &LoadedCharacter, out_path: &Path) {
     // Phase 4: Headpat interaction -> Shy pose + hearts burst
     model.enter_state(CompanionState::Shy, 99.0, area);
     model.trigger_squash(1.10, 0.90);
-    model.show_important_bubble("¡E-ey! ¡Me vas a despeinar!", 2.0, ParticleKind::Heart);
+    model.show_important_bubble("¡Tsk! Quita esa mano...", 2.0, ParticleKind::Heart);
     for i in 0..22 {
         if i == 8 {
             model.spawn_burst(ParticleKind::Heart, 4);
