@@ -11,6 +11,9 @@ mod startup;
 #[cfg(target_os = "windows")]
 mod themed_menu;
 
+#[cfg(target_os = "linux")]
+mod wayland_alpha;
+
 #[cfg(target_os = "windows")]
 mod window;
 #[cfg(not(target_os = "windows"))]
@@ -74,6 +77,14 @@ fn main() {
         );
         let _ = std::fs::write(out_path, report);
         return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--character") {
+        if let Some(id) = args.get(pos + 1) {
+            let mut settings = config::Settings::load();
+            settings.active_character = id.clone();
+            settings.save();
+        }
     }
 
     window::run_app();

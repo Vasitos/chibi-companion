@@ -54,6 +54,11 @@ softbuffer = "0.4"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 winit = "0.30"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+memmap2 = "0.9"
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+
 [dev-dependencies]
 gif = "0.13"
 

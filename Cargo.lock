@@ -263,7 +263,9 @@ dependencies = [
  "fontdue",
  "gif",
  "image",
+ "memmap2",
  "rand",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
@@ -271,6 +273,7 @@ dependencies = [
  "tiny-skia",
  "toml",
  "ureq",
+ "wayland-client",
  "windows",
  "winit",
 ]

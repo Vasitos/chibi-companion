@@ -28,8 +28,11 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+#[cfg(target_os = "linux")]
+use crate::wayland_alpha::WaylandArgbSurface;
 
 use crate::calendar::{CalendarConfig, CalendarMonitor};
 use crate::character::{
@@ -49,6 +52,8 @@ const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
 struct UnixApp {
     window: Option<Rc<Window>>,
+    #[cfg(target_os = "linux")]
+    wayland_surface: Option<WaylandArgbSurface>,
     _context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
 
@@ -108,8 +113,16 @@ impl UnixApp {
         });
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
 
+        eprintln!(
+            "Chibi Companion iniciado: {} ({} personajes disponibles). Controles: clic central o tecla N = cambiar personaje | clic derecho = Modo Estudio | Q/Esc = salir",
+            character.manifest.name,
+            available_characters.len()
+        );
+
         Self {
             window: None,
+            #[cfg(target_os = "linux")]
+            wayland_surface: None,
             _context: None,
             surface: None,
             available_characters,
@@ -172,6 +185,19 @@ impl UnixApp {
             if !self.drag_active && target_pos != self.last_outer_pos {
                 win.set_outer_position(PhysicalPosition::new(target_pos.0, target_pos.1));
                 self.last_outer_pos = target_pos;
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(wl) = self.wayland_surface.as_mut() {
+            let model = &self.model;
+            let character = &self.character;
+            let renderer = &mut self.renderer;
+            if wl.present_with(w, h, |buf| {
+                renderer.render_to_argb_u32(model, character, buf);
+            }) {
+                self.last_frame_blank = hidden;
+                return;
             }
         }
 
@@ -255,12 +281,28 @@ impl ApplicationHandler for UnixApp {
             }
         };
 
-        let context = Context::new(win.clone()).ok();
-        let surface = context
-            .as_ref()
-            .and_then(|ctx| Surface::new(ctx, win.clone()).ok());
+        #[cfg(target_os = "linux")]
+        let wayland_surface = WaylandArgbSurface::try_new(win.as_ref());
+        #[cfg(target_os = "linux")]
+        let use_softbuffer = wayland_surface.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let use_softbuffer = true;
+
+        let (context, surface) = if use_softbuffer {
+            let ctx = Context::new(win.clone()).ok();
+            let surf = ctx
+                .as_ref()
+                .and_then(|c| Surface::new(c, win.clone()).ok());
+            (ctx, surf)
+        } else {
+            (None, None)
+        };
 
         self.window = Some(win.clone());
+        #[cfg(target_os = "linux")]
+        {
+            self.wayland_surface = wayland_surface;
+        }
         self._context = context;
         self.surface = surface;
 
@@ -365,10 +407,19 @@ impl ApplicationHandler for UnixApp {
                         self.cycle_study_mode();
                     }
                 }
+                (MouseButton::Middle, ElementState::Released) => {
+                    if !self.model.closing {
+                        self.cycle_character();
+                    }
+                }
                 _ => {}
             },
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed || self.model.closing {
+                    return;
+                }
+                if matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyN)) {
+                    self.cycle_character();
                     return;
                 }
                 let area = self.current_work_area();
