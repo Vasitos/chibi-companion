@@ -36,7 +36,7 @@ Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasi
 
 | Plataforma | Archivo de Release | Instalación |
 | --- | --- | --- |
-| **Windows (x86_64)** | `ChibiCompanion-vX.Y.Z-windows-x86_64.zip` | Descomprimir y abrir `ChibiCompanion.exe` |
+| **Windows (x86_64)** | `ChibiCompanion-vX.Y.Z-windows-x86_64.exe` y `.zip` | Ejecutar el `.exe` directamente o descomprimir el `.zip` con los packs iniciales |
 | **macOS (Apple Silicon & Intel)** | `ChibiCompanion-vX.Y.Z-macos-universal.zip` | Descomprimir y abrir `ChibiCompanion.app` |
 | **Ubuntu / Debian** | `chibi-companion_X.Y.Z_ubuntu_amd64.deb` | `sudo apt install ./chibi-companion_*_ubuntu_amd64.deb` |
 | **Fedora** | `chibi-companion-X.Y.Z-1.fedora.x86_64.rpm` | `sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm` |
