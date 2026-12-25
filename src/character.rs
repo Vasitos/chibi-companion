@@ -827,4 +827,63 @@ intro = ["Hello!"]
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn drx_akali_elite_pack_loads_all_sprites() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
+        let entry = CharacterEntry {
+            id: "drx-akali-elite".to_string(),
+            name: "DRX Akali (Elite)".to_string(),
+            dir: dir.clone(),
+        };
+        let ch = load_character(&entry).expect("drx-akali-elite pack should load");
+        assert_eq!(ch.manifest.name, "DRX Akali (Elite)");
+        assert_eq!(ch.manifest.default_size, 195);
+        assert!(ch.manifest.music_silent);
+
+        let expected_files = [
+            "idle.png",
+            "blink.png",
+            "sitting_idle.png",
+            "wave.png",
+            "walk.png",
+            "run.png",
+            "happy.png",
+            "jump.png",
+            "wink.png",
+            "shy.png",
+            "surprised.png",
+            "drinking.png",
+            "drag.png",
+            "climb.png",
+        ];
+        for file in expected_files {
+            let p = dir.join("sprites").join(file);
+            assert!(p.is_file(), "missing sprite file: {}", p.display());
+            let img = image::open(&p).expect("valid PNG sprite");
+            assert_eq!(
+                (img.width(), img.height()),
+                (512, 512),
+                "sprite {file} must be 512x512"
+            );
+        }
+
+        // Verify semantic fallback & lazy decode work cleanly across all keys
+        for key in [
+            SpriteKey::Idle,
+            SpriteKey::Blink,
+            SpriteKey::Wave,
+            SpriteKey::Walk,
+            SpriteKey::Run,
+            SpriteKey::Happy,
+            SpriteKey::Drag,
+            SpriteKey::Fall,
+            SpriteKey::Sleep,
+            SpriteKey::Gaming,
+        ] {
+            ch.with_sprite(key, 195, |pm| {
+                assert!(pm.width() > 0 && pm.height() > 0);
+            });
+        }
+    }
 }

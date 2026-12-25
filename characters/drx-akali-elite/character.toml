@@ -1,0 +1,41 @@
+name = "DRX Akali (Elite)"
+author = "Community Pack"
+version = "1.0.0"
+description = "Chibi de DRX Akali (Chroma Elite Worlds 2022) con paleta dorada, blanca y azul marino, cabello cian y 14 sprites expresivos de alta precisión."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+surprised = "sprites/surprised.png"
+sleep = "sprites/blink.png"
+relax = "sprites/sitting_idle.png"
+drinking = "sprites/drinking.png"
+drag = "sprites/drag.png"
+fall = "sprites/drag.png"
+climb = "sprites/climb.png"
+
+[phrases]
+intro = ["¡DRX Akali en posición! Lista para carrear hoy", "¡Hola! ¿Listos para una victoria de campeonato?", "¡Llegó la asesina del velo~ Aquí contigo!"]
+outro = ["Me desvanezco en la niebla... ¡nos vemos pronto!", "¡GGWP! Descansa bien, nos vemos luego~", "¡Hasta la próxima partida! Cuídate mucho"]
+wave = ["¡Ey! Aquí cubriendo tu escritorio~", "¡Con estilo de Worlds 2022!", "¡Ánimo, hoy se gana!"]
+happy = ["¡Ejecución perfecta!", "¡Yaaay! ¡Eso fue nivel campeonato!", "¡Así se hace!"]
+wink = ["Fácil~ ni me vieron venir", "Todo bajo control, estilo DRX", "¡Demasiado limpio~!"]
+dance = ["¡Victoria de Worlds!", "¡A celebrar esa jugada!", "¡Ritmo de campeón!"]
+pet = ["¡E-ey! ¡Me vas a despeinar la coleta!", "Mmm... vale, solo un poquito~", "¡Hmph, qué cálido...!"]
+drag = ["¡Oye! ¡No se agarra así a una asesina!", "¡Bájame! ¡Perderé mi sigilo!", "¡Eh, cuidado con la kama!"]
+wake = ["Mmm... solo estaba meditando en las sombras", "¡Lista de nuevo! ¿Qué me perdí?"]
+peek_caught = ["¡N-no estaba espiando, hacía reconocimiento!", "¡Solo vigilaba el mapa... digo, el chat!"]
+angry = ["¡Oye, deja de darme clics o saco la kama!", "¡Ya basta! ¡No soy un minion!", "¡Hmph! ¡Qué atrevimiento!"]
+pout = ["Hmph... ¿me dejas en el banquillo?", "Un poco de atención no hace daño, ¿eh?", "Mmmph..."]
+snack = ["¡Un ramen rápido antes de la siguiente partida!", "¡Hora de recargar energía~"]
+tea = ["Un té caliente entre partidas siempre calma~", "Pausa táctica para el té~", "¡Qué aroma tan rico!"]
