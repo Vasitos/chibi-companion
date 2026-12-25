@@ -307,8 +307,34 @@ impl ApplicationHandler for UnixApp {
                         self.drag_active = true;
                         let area = self.current_work_area();
                         self.model.on_drag_start(area, &self.character.manifest);
-                        if let Some(win) = &self.window {
-                            let _ = win.drag_window();
+                        let direct_drag = self
+                            .backend
+                            .as_ref()
+                            .map(|b| b.overlay.supports_direct_drag())
+                            .unwrap_or(false);
+                        if !direct_drag {
+                            if let Some(win) = &self.window {
+                                let _ = win.drag_window();
+                            }
+                        }
+                    }
+                } else if self.left_down && self.drag_active {
+                    if let Some(backend) = self.backend.as_mut() {
+                        if backend.overlay.supports_direct_drag() {
+                            let dx = self.cursor_local.0 - self.drag_start_local.0;
+                            let dy = self.cursor_local.1 - self.drag_start_local.1;
+                            if dx.abs() > 0.25 || dy.abs() > 0.25 {
+                                self.model.pos_x += dx;
+                                self.model.pos_y += dy;
+                                self.model.drag_vel_x =
+                                    self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
+                                let nx = self.model.pos_x.round() as i32;
+                                let ny = self.model.pos_y.round() as i32;
+                                if (nx, ny) != self.last_outer_pos {
+                                    backend.overlay.set_position(nx, ny);
+                                    self.last_outer_pos = (nx, ny);
+                                }
+                            }
                         }
                     }
                 } else if !self.left_down {
@@ -337,11 +363,18 @@ impl ApplicationHandler for UnixApp {
                     let area = self.current_work_area();
                     if self.drag_active {
                         self.drag_active = false;
-                        if let Some(win) = &self.window {
-                            if let Ok(pos) = win.outer_position() {
-                                self.model.pos_x = pos.x as f32;
-                                self.model.pos_y = pos.y as f32;
-                                self.last_outer_pos = (pos.x, pos.y);
+                        let direct_drag = self
+                            .backend
+                            .as_ref()
+                            .map(|b| b.overlay.supports_direct_drag())
+                            .unwrap_or(false);
+                        if !direct_drag {
+                            if let Some(win) = &self.window {
+                                if let Ok(pos) = win.outer_position() {
+                                    self.model.pos_x = pos.x as f32;
+                                    self.model.pos_y = pos.y as f32;
+                                    self.last_outer_pos = (pos.x, pos.y);
+                                }
                             }
                         }
                         self.model.on_drag_release(area);

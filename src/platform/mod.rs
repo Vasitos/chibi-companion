@@ -24,6 +24,12 @@ pub trait FramePresenter {
 pub trait OverlayDecorator {
     fn configure_overlay(&mut self, always_on_top: bool);
     fn set_position(&mut self, x: i32, y: i32) -> bool;
+    /// Returns `true` when the compositor ignores `winit::Window::drag_window()` on
+    /// overlay roles (e.g. KDE Plasma Wayland `OnScreenDisplay`) and the app should
+    /// instead drive window position directly via `set_position()` during pointer drags.
+    fn supports_direct_drag(&self) -> bool {
+        false
+    }
 }
 
 /// Composed runtime backend returned by the platform factory.

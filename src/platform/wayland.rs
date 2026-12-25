@@ -334,6 +334,10 @@ impl OverlayDecorator for WaylandOverlayAdapter {
             .set_outer_position(PhysicalPosition::new(x, y));
         false
     }
+
+    fn supports_direct_drag(&self) -> bool {
+        self.core.borrow().plasma_surface.is_some()
+    }
 }
 
 pub fn try_create_wayland_backend(
