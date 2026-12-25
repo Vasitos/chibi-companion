@@ -54,6 +54,9 @@ softbuffer = "0.4"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 winit = "0.30"
 
+[dev-dependencies]
+gif = "0.13"
+
 [profile.release]
 opt-level = 3
 lto = true
