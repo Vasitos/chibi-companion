@@ -1277,7 +1277,7 @@ impl CompanionModel {
         self.bubble_timer = duration;
     }
 
-    fn say_custom(&mut self, text: &str, duration: f32) {
+    pub fn say_custom(&mut self, text: &str, duration: f32) {
         if !self.settings.show_bubbles {
             return;
         }
