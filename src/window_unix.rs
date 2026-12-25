@@ -19,20 +19,17 @@
 //!   - `H`: Return to home corner
 //!   - `Q` / `Esc`: Graceful exit with goodbye wave
 
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
-#[cfg(target_os = "linux")]
-use crate::wayland_alpha::WaylandArgbSurface;
+use crate::platform::{create_unix_backend, UnixDisplayBackend};
 
 use crate::calendar::{CalendarConfig, CalendarMonitor};
 use crate::character::{
@@ -52,10 +49,7 @@ const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
 struct UnixApp {
     window: Option<Rc<Window>>,
-    #[cfg(target_os = "linux")]
-    wayland_surface: Option<WaylandArgbSurface>,
-    _context: Option<Context<Rc<Window>>>,
-    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    backend: Option<UnixDisplayBackend>,
 
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -121,10 +115,7 @@ impl UnixApp {
 
         Self {
             window: None,
-            #[cfg(target_os = "linux")]
-            wayland_surface: None,
-            _context: None,
-            surface: None,
+            backend: None,
             available_characters,
             character,
             model,
@@ -177,39 +168,23 @@ impl UnixApp {
         let h = self.model.window_height().max(1) as u32;
         self.renderer.resize(w, h);
 
-        if let Some(win) = &self.window {
-            let target_pos = (
-                self.model.pos_x.round() as i32,
-                self.model.pos_y.round() as i32,
-            );
+        let target_pos = (
+            self.model.pos_x.round() as i32,
+            self.model.pos_y.round() as i32,
+        );
+        if let Some(backend) = self.backend.as_mut() {
             if !self.drag_active && target_pos != self.last_outer_pos {
-                win.set_outer_position(PhysicalPosition::new(target_pos.0, target_pos.1));
+                backend.overlay.set_position(target_pos.0, target_pos.1);
                 self.last_outer_pos = target_pos;
             }
-        }
 
-        #[cfg(target_os = "linux")]
-        if let Some(wl) = self.wayland_surface.as_mut() {
             let model = &self.model;
             let character = &self.character;
             let renderer = &mut self.renderer;
-            if wl.present_with(w, h, |buf| {
+            if backend.presenter.present(w, h, &mut |buf| {
                 renderer.render_to_argb_u32(model, character, buf);
             }) {
                 self.last_frame_blank = hidden;
-                return;
-            }
-        }
-
-        if let Some(surface) = self.surface.as_mut() {
-            if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
-                let _ = surface.resize(nw, nh);
-                if let Ok(mut buffer) = surface.buffer_mut() {
-                    self.renderer
-                        .render_to_argb_u32(&self.model, &self.character, &mut buffer);
-                    let _ = buffer.present();
-                    self.last_frame_blank = hidden;
-                }
             }
         }
     }
@@ -281,30 +256,11 @@ impl ApplicationHandler for UnixApp {
             }
         };
 
-        #[cfg(target_os = "linux")]
-        let wayland_surface = WaylandArgbSurface::try_new(win.as_ref());
-        #[cfg(target_os = "linux")]
-        let use_softbuffer = wayland_surface.is_none();
-        #[cfg(not(target_os = "linux"))]
-        let use_softbuffer = true;
+        let mut backend = create_unix_backend(win.clone());
+        backend.overlay.configure_overlay(self.model.settings.always_on_top);
 
-        let (context, surface) = if use_softbuffer {
-            let ctx = Context::new(win.clone()).ok();
-            let surf = ctx
-                .as_ref()
-                .and_then(|c| Surface::new(c, win.clone()).ok());
-            (ctx, surf)
-        } else {
-            (None, None)
-        };
-
-        self.window = Some(win.clone());
-        #[cfg(target_os = "linux")]
-        {
-            self.wayland_surface = wayland_surface;
-        }
-        self._context = context;
-        self.surface = surface;
+        self.window = Some(win);
+        self.backend = Some(backend);
 
         let area = self.current_work_area();
         self.model.place_in_home_corner(area);
@@ -312,7 +268,9 @@ impl ApplicationHandler for UnixApp {
             self.model.pos_x.round() as i32,
             self.model.pos_y.round() as i32,
         );
-        win.set_outer_position(PhysicalPosition::new(init_pos.0, init_pos.1));
+        if let Some(backend) = self.backend.as_mut() {
+            backend.overlay.set_position(init_pos.0, init_pos.1);
+        }
         self.last_outer_pos = init_pos;
         self.last_tick = Instant::now();
         self.present_frame();
@@ -402,15 +360,11 @@ impl ApplicationHandler for UnixApp {
                         }
                     }
                 }
-                (MouseButton::Right, ElementState::Released) => {
-                    if !self.model.closing {
-                        self.cycle_study_mode();
-                    }
+                (MouseButton::Right, ElementState::Released) if !self.model.closing => {
+                    self.cycle_study_mode();
                 }
-                (MouseButton::Middle, ElementState::Released) => {
-                    if !self.model.closing {
-                        self.cycle_character();
-                    }
+                (MouseButton::Middle, ElementState::Released) if !self.model.closing => {
+                    self.cycle_character();
                 }
                 _ => {}
             },

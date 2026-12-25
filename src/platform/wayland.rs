@@ -1,15 +1,16 @@
-//! Native Linux Wayland 32-bit ARGB8888 transparent surface presenter.
-//!
-//! `softbuffer 0.4` hardcodes `wl_shm::Format::Xrgb8888` on Wayland, which forces
-//! an opaque black background even when `winit` creates a transparent window.
-//! This module binds `wl_shm` on the foreign Wayland display and submits
-//! premultiplied `0xAARRGGBB` buffers using `wl_shm::Format::Argb8888` so the
-//! chibi floats over the desktop with true per-pixel transparency.
+//! Native Linux Wayland backend:
+//! - `WaylandArgbPresenter` (`FramePresenter`): submits premultiplied `0xAARRGGBB`
+//!   frames via `wl_shm::Format::Argb8888` for true 32-bit per-pixel transparency.
+//! - `WaylandOverlayAdapter` (`OverlayDecorator`): binds `org_kde_plasma_shell` when
+//!   running on KDE Plasma Wayland to keep the companion always-on-top (`OnScreenDisplay`),
+//!   hidden from taskbar/Alt-Tab, and positionable at exact `(x, y)` desktop coordinates.
 
+use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsFd;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -19,6 +20,13 @@ use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols_plasma::plasma_shell::client::{
+    org_kde_plasma_shell, org_kde_plasma_surface,
+};
+use winit::dpi::PhysicalPosition;
+use winit::window::{Window, WindowLevel};
+
+use super::{FramePresenter, OverlayDecorator};
 
 static SHM_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -72,6 +80,30 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for ShmState {
         if let wl_buffer::Event::Release = event {
             released.store(true, Ordering::Release);
         }
+    }
+}
+
+impl Dispatch<org_kde_plasma_shell::OrgKdePlasmaShell, ()> for ShmState {
+    fn event(
+        _: &mut Self,
+        _: &org_kde_plasma_shell::OrgKdePlasmaShell,
+        _: org_kde_plasma_shell::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<org_kde_plasma_surface::OrgKdePlasmaSurface, ()> for ShmState {
+    fn event(
+        _: &mut Self,
+        _: &org_kde_plasma_surface::OrgKdePlasmaSurface,
+        _: org_kde_plasma_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 
@@ -192,50 +224,22 @@ fn create_unlinked_shm_file(size: u64) -> Option<std::fs::File> {
     None
 }
 
-pub struct WaylandArgbSurface {
+struct SharedWaylandCore {
     _conn: Connection,
     event_queue: EventQueue<ShmState>,
     qh: QueueHandle<ShmState>,
     shm: wl_shm::WlShm,
     surface: wl_surface::WlSurface,
+    plasma_surface: Option<org_kde_plasma_surface::OrgKdePlasmaSurface>,
+}
+
+pub struct WaylandArgbPresenter {
+    core: Rc<RefCell<SharedWaylandCore>>,
     slots: Option<(ShmSlot, ShmSlot)>,
 }
 
-impl WaylandArgbSurface {
-    pub fn try_new<W: HasDisplayHandle + HasWindowHandle>(window: &W) -> Option<Self> {
-        let RawDisplayHandle::Wayland(wd) = window.display_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let RawWindowHandle::Wayland(ww) = window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-
-        let backend = unsafe { Backend::from_foreign_display(wd.display.as_ptr().cast()) };
-        let conn = Connection::from_backend(backend);
-        let (globals, event_queue) = registry_queue_init::<ShmState>(&conn).ok()?;
-        let qh = event_queue.handle();
-        let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).ok()?;
-
-        let surf_id = unsafe {
-            ObjectId::from_ptr(wl_surface::WlSurface::interface(), ww.surface.as_ptr().cast())
-                .ok()?
-        };
-        let surface = wl_surface::WlSurface::from_id(&conn, surf_id).ok()?;
-
-        Some(Self {
-            _conn: conn,
-            event_queue,
-            qh,
-            shm,
-            surface,
-            slots: None,
-        })
-    }
-
-    pub fn present_with<F>(&mut self, width: u32, height: u32, draw: F) -> bool
-    where
-        F: FnOnce(&mut [u32]),
-    {
+impl FramePresenter for WaylandArgbPresenter {
+    fn present(&mut self, width: u32, height: u32, draw: &mut dyn FnMut(&mut [u32])) -> bool {
         let Ok(w) = i32::try_from(width.max(1)) else {
             return false;
         };
@@ -243,13 +247,14 @@ impl WaylandArgbSurface {
             return false;
         };
 
-        let _ = self.event_queue.dispatch_pending(&mut ShmState);
+        let mut core = self.core.borrow_mut();
+        let _ = core.event_queue.dispatch_pending(&mut ShmState);
 
         if self.slots.is_none() {
-            let Some(a) = ShmSlot::new(&self.shm, &self.qh, w, h) else {
+            let Some(a) = ShmSlot::new(&core.shm, &core.qh, w, h) else {
                 return false;
             };
-            let Some(b) = ShmSlot::new(&self.shm, &self.qh, w, h) else {
+            let Some(b) = ShmSlot::new(&core.shm, &core.qh, w, h) else {
                 return false;
             };
             self.slots = Some((a, b));
@@ -259,28 +264,118 @@ impl WaylandArgbSurface {
             return false;
         };
 
-        // Pick a released slot (prefer back for double buffering)
         if !back.released.load(Ordering::Acquire) && front.released.load(Ordering::Acquire) {
             std::mem::swap(front, back);
         }
 
-        if !back.ensure_size(&self.qh, w, h) {
+        if !back.ensure_size(&core.qh, w, h) {
             return false;
         }
 
         draw(back.pixels_u32_mut());
         back.released.store(false, Ordering::Release);
 
-        self.surface.attach(Some(&back.buffer), 0, 0);
-        if self.surface.version() >= 4 {
-            self.surface.damage_buffer(0, 0, w, h);
+        core.surface.attach(Some(&back.buffer), 0, 0);
+        if core.surface.version() >= 4 {
+            core.surface.damage_buffer(0, 0, w, h);
         } else {
-            self.surface.damage(0, 0, i32::MAX, i32::MAX);
+            core.surface.damage(0, 0, i32::MAX, i32::MAX);
         }
-        self.surface.commit();
-        let _ = self.event_queue.flush();
+        core.surface.commit();
+        let _ = core.event_queue.flush();
 
         std::mem::swap(front, back);
         true
     }
+}
+
+pub struct WaylandOverlayAdapter {
+    window: Rc<Window>,
+    core: Rc<RefCell<SharedWaylandCore>>,
+}
+
+impl OverlayDecorator for WaylandOverlayAdapter {
+    fn configure_overlay(&mut self, always_on_top: bool) {
+        let level = if always_on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        self.window.set_window_level(level);
+
+        let core = self.core.borrow();
+        if let Some(ps) = &core.plasma_surface {
+            let role = if always_on_top {
+                org_kde_plasma_surface::Role::Onscreendisplay
+            } else {
+                org_kde_plasma_surface::Role::Normal
+            };
+            ps.set_role(role.into());
+            if ps.version() >= 2 {
+                ps.set_skip_taskbar(1);
+            }
+            if ps.version() >= 5 {
+                ps.set_skip_switcher(1);
+            }
+            core.surface.commit();
+            let _ = core.event_queue.flush();
+        }
+    }
+
+    fn set_position(&mut self, x: i32, y: i32) -> bool {
+        let core = self.core.borrow();
+        if let Some(ps) = &core.plasma_surface {
+            ps.set_position(x, y);
+            core.surface.commit();
+            let _ = core.event_queue.flush();
+            return true;
+        }
+        self.window
+            .set_outer_position(PhysicalPosition::new(x, y));
+        false
+    }
+}
+
+pub fn try_create_wayland_backend(
+    window: Rc<Window>,
+) -> Option<(WaylandArgbPresenter, WaylandOverlayAdapter)> {
+    let RawDisplayHandle::Wayland(wd) = window.display_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let RawWindowHandle::Wayland(ww) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+
+    let backend = unsafe { Backend::from_foreign_display(wd.display.as_ptr().cast()) };
+    let conn = Connection::from_backend(backend);
+    let (globals, event_queue) = registry_queue_init::<ShmState>(&conn).ok()?;
+    let qh = event_queue.handle();
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).ok()?;
+
+    let surf_id = unsafe {
+        ObjectId::from_ptr(wl_surface::WlSurface::interface(), ww.surface.as_ptr().cast()).ok()?
+    };
+    let surface = wl_surface::WlSurface::from_id(&conn, surf_id).ok()?;
+
+    let plasma_surface = globals
+        .bind::<org_kde_plasma_shell::OrgKdePlasmaShell, _, _>(&qh, 1..=8, ())
+        .ok()
+        .map(|shell| shell.get_surface(&surface, &qh, ()));
+
+    let core = Rc::new(RefCell::new(SharedWaylandCore {
+        _conn: conn,
+        event_queue,
+        qh,
+        shm,
+        surface,
+        plasma_surface,
+    }));
+
+    Some((
+        WaylandArgbPresenter {
+            core: core.clone(),
+            slots: None,
+        },
+        WaylandOverlayAdapter { window, core },
+    ))
 }

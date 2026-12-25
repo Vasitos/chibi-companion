@@ -11,8 +11,8 @@ mod startup;
 #[cfg(target_os = "windows")]
 mod themed_menu;
 
-#[cfg(target_os = "linux")]
-mod wayland_alpha;
+#[cfg(not(target_os = "windows"))]
+mod platform;
 
 #[cfg(target_os = "windows")]
 mod window;

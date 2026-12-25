@@ -682,19 +682,29 @@ fn draw_speech_bubble(
         return;
     }
 
-    let font_px = 14.0f32;
-    let (glyphs, text_w) =
-        layout_supported_glyphs(font, glyph_cache, &model.bubble_text, font_px);
-    if text_w <= 1.0 {
-        return;
-    }
-    let text_h = font_px * 1.15;
-
+    let font_px = 13.5f32;
     let pad_h = 13.0f32;
     let pad_v = 6.5f32;
     let w = pixmap.width() as f32;
-    let bw = (text_w + pad_h * 2.0).min(w - 10.0);
-    let bh = text_h + pad_v * 2.0;
+    let max_bw = (w - 10.0).max(60.0);
+    let max_text_w = (max_bw - pad_h * 2.0).max(40.0);
+
+    let lines = wrap_bubble_lines(font, glyph_cache, &model.bubble_text, font_px, max_text_w, 3);
+    if lines.is_empty() {
+        return;
+    }
+
+    let max_line_w = lines
+        .iter()
+        .map(|(_, lw)| *lw)
+        .fold(0.0f32, f32::max);
+    if max_line_w <= 1.0 {
+        return;
+    }
+
+    let line_h = font_px * 1.24;
+    let bw = (max_line_w + pad_h * 2.0).clamp(76.0_f32.min(max_bw), max_bw);
+    let bh = (lines.len() as f32 * line_h) + pad_v * 2.0;
     let bx = (w - bw) * 0.5;
     let by = (anchor_bottom_y - bh - 7.0
         + model.hop_offset_y * 0.35
@@ -729,18 +739,103 @@ fn draw_speech_bubble(
         pixmap.stroke_path(&path, &border, &stroke, Transform::identity(), None);
     }
 
-    let start_x = bx + (bw - text_w) * 0.5;
-    let baseline_y = by + pad_v + font_px * 0.88;
-    blit_glyphs(
-        pixmap,
-        glyph_cache,
-        &glyphs,
-        start_x,
-        baseline_y,
-        pal.bubble_text,
-        alpha as f32 / 255.0,
-    );
+    let alpha_scale = alpha as f32 / 255.0;
+    for (idx, (glyphs, line_w)) in lines.iter().enumerate() {
+        let start_x = bx + (bw - *line_w) * 0.5;
+        let baseline_y = by + pad_v + (idx as f32 * line_h) + font_px * 0.88;
+        blit_glyphs(
+            pixmap,
+            glyph_cache,
+            glyphs,
+            start_x,
+            baseline_y,
+            pal.bubble_text,
+            alpha_scale,
+        );
+    }
     trim_glyph_cache(glyph_cache);
+}
+
+type LaidOutLine = (Vec<(f32, (char, u32))>, f32);
+
+/// Word-wraps speech bubble text into up to `max_lines` lines, each strictly
+/// `<= max_text_w` wide so text never overflows the rounded bubble border.
+fn wrap_bubble_lines(
+    font: &Font,
+    glyph_cache: &mut GlyphCache,
+    text: &str,
+    font_px: f32,
+    max_text_w: f32,
+    max_lines: usize,
+) -> Vec<LaidOutLine> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || max_lines == 0 {
+        return Vec::new();
+    }
+
+    let mut raw_lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+
+    for word in words {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        let (_, cand_w) = layout_supported_glyphs(font, glyph_cache, &candidate, font_px);
+        if cand_w <= max_text_w {
+            current = candidate;
+        } else if !current.is_empty() {
+            raw_lines.push(std::mem::take(&mut current));
+            if raw_lines.len() >= max_lines {
+                break;
+            }
+            let (_, word_w) = layout_supported_glyphs(font, glyph_cache, word, font_px);
+            if word_w <= max_text_w {
+                current = word.to_string();
+            } else {
+                current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
+            }
+        } else {
+            current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
+        }
+    }
+
+    if !current.is_empty() && raw_lines.len() < max_lines {
+        raw_lines.push(current);
+    }
+
+    raw_lines
+        .into_iter()
+        .filter_map(|line| {
+            let (glyphs, lw) = layout_supported_glyphs(font, glyph_cache, &line, font_px);
+            if lw > 0.5 {
+                Some((glyphs, lw))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn truncate_to_width(
+    font: &Font,
+    glyph_cache: &mut GlyphCache,
+    word: &str,
+    font_px: f32,
+    max_w: f32,
+) -> String {
+    let mut out = String::new();
+    for ch in word.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        let (_, w) = layout_supported_glyphs(font, glyph_cache, &next, font_px);
+        if w > max_w && !out.is_empty() {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 fn layout_supported_glyphs(
@@ -1140,5 +1235,33 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speech_bubble_wraps_long_text_without_horizontal_overflow() {
+        let Some(font) = load_system_font() else {
+            return;
+        };
+        let mut cache = GlyphCache::new();
+        let max_text_w = 240.0f32;
+        let lines = wrap_bubble_lines(
+            &font,
+            &mut cache,
+            "¡Suéltame! No se levanta así a una asesina.",
+            13.5,
+            max_text_w,
+            3,
+        );
+        assert!(
+            lines.len() >= 2,
+            "long Spanish line should wrap into >= 2 lines, got {}",
+            lines.len()
+        );
+        for (i, (_, line_w)) in lines.iter().enumerate() {
+            assert!(
+                *line_w <= max_text_w + 0.5,
+                "wrapped line {i} width {line_w} exceeded max_text_w {max_text_w}"
+            );
+        }
     }
 }

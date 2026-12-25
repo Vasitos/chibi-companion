@@ -274,6 +274,7 @@ dependencies = [
  "toml",
  "ureq",
  "wayland-client",
+ "wayland-protocols-plasma",
  "windows",
  "winit",
 ]
