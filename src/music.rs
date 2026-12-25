@@ -1,7 +1,8 @@
-//! Non-blocking Windows music & media playback detector in pure Rust.
-//! Combines:
-//!  1. WinRT GlobalSystemMediaTransportControls (GSMTC) — works across all audio output devices.
-//!  2. Multi-device Windows Core Audio (IAudioMeterInformation) for real-time audio peak energy.
+//! Smart non-blocking Windows activity & media context detector in pure Rust.
+//! Distinguishes:
+//!  1. `ActivityKind::Watching` — Series, anime, movies, YouTube videos, Twitch, or WhatsApp statuses/videos -> Popcorn mode!
+//!  2. `ActivityKind::Music`    — Dedicated music players (ytm-rs, Spotify, Apple Music, etc.) or browser music sites -> Silent headphones mode!
+//!  3. `ActivityKind::Studying` — Coding IDEs, Office/PDF/Notes, or browser study/work tabs -> Study/Curiosity mode!
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -10,10 +11,12 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use windows::core::PWSTR;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eRender, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
@@ -21,66 +24,297 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActivityKind {
+    #[default]
+    None,
+    Music,
+    Watching,
+    Studying,
+}
 
 #[derive(Debug, Clone, Default)]
-pub struct MusicStatus {
+pub struct ActivityStatus {
+    pub kind: ActivityKind,
     pub is_playing: bool,
     pub peak: f32,
     pub source: String,
     pub title: String,
+    pub foreground_app: String,
+    pub foreground_title: String,
     pub sessions_found: u32,
 }
 
-pub struct WindowsMusicDetector {
-    status: Arc<Mutex<MusicStatus>>,
+#[derive(Debug, Clone)]
+pub struct MediaSessionSnapshot {
+    source: String,
+    title: String,
+    artist: String,
+}
+
+const DEDICATED_MUSIC_APPS: &[&str] = &[
+    "ytm-rs",
+    "spotify",
+    "applemusic",
+    "itunes",
+    "tidal",
+    "deezer",
+    "youtubemusic",
+    "youtube-music",
+    "youtube music",
+    "pear-desktop",
+    "pear",
+    "amazon music",
+    "soundcloud",
+    "foobar2000",
+    "aimp",
+    "winamp",
+    "musicbee",
+    "music.ui",
+    "clementine",
+    "strawberry",
+    "qobuz",
+];
+
+const BROWSER_IDENTIFIERS: &[&str] = &[
+    "chrome", "msedge", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "zen",
+];
+
+const DEDICATED_VIDEO_OR_CHAT_APPS: &[&str] = &[
+    "whatsapp",
+    "vlc",
+    "mpv",
+    "mpc-hc",
+    "mpc-be",
+    "potplayer",
+    "netflix",
+    "disney",
+    "primevideo",
+    "stremio",
+    "plex",
+    "crunchyroll",
+    "kodi",
+    "telegram",
+    "tiktok",
+    "disneyplus",
+    "movies",
+    "video.ui",
+];
+
+const BROWSER_MUSIC_KEYWORDS: &[&str] = &[
+    "youtube music",
+    "music.youtube",
+    "spotify",
+    "soundcloud",
+    "deezer",
+    "tidal",
+    "apple music",
+    "bandcamp",
+    "mixcloud",
+    "pandora",
+    "amazon music",
+    "last.fm",
+    "lo-fi",
+    "lofi",
+    "radio edit",
+    "official audio",
+    "official music",
+    "full album",
+    "playlist",
+    "soundtrack",
+    " ost",
+];
+
+const WATCHING_TITLE_KEYWORDS: &[&str] = &[
+    "netflix",
+    "crunchyroll",
+    "disney+",
+    "disney plus",
+    "prime video",
+    "hbo max",
+    "animeflv",
+    "jkanime",
+    "tioanime",
+    "monoschinos",
+    "cuevana",
+    "pelisplus",
+    "stremio",
+    "plex",
+    "twitch",
+    "kick.com",
+    "pluto tv",
+    "ver capitulo",
+    "episodio",
+    "temporada",
+    "tiktok",
+];
+
+const STUDY_WORK_PROCESSES: &[&str] = &[
+    "code.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "antigravity.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "clion64.exe",
+    "rustrover64.exe",
+    "webstorm64.exe",
+    "goland64.exe",
+    "rider64.exe",
+    "studio64.exe",
+    "sublime_text.exe",
+    "notepad++.exe",
+    "zed.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "githubdesktop.exe",
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "onenote.exe",
+    "obsidian.exe",
+    "notion.exe",
+    "anki.exe",
+    "acrobat.exe",
+    "acrord32.exe",
+    "foxitpdfreader.exe",
+    "sumatrapdf.exe",
+    "soffice.bin",
+    "figma.exe",
+    "blender.exe",
+    "matlab.exe",
+    "rstudio.exe",
+];
+
+const STUDY_TITLE_KEYWORDS: &[&str] = &[
+    "google docs",
+    "documentos de google",
+    "google sheets",
+    "hojas de cálculo",
+    "google slides",
+    "presentaciones de google",
+    "notion",
+    "overleaf",
+    "wikipedia",
+    "github",
+    "stack overflow",
+    "stackoverflow",
+    "coursera",
+    "udemy",
+    "edx",
+    "khan academy",
+    "duolingo",
+    "moodle",
+    "classroom",
+    "canvas",
+    "blackboard",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "deepseek",
+    ".pdf",
+    "trello",
+    "jira",
+    "linear",
+    "figma",
+    "canva",
+    "miro",
+    "colab",
+    "kaggle",
+    "docs.rs",
+    "rust-lang",
+    "apuntes",
+    "estudio",
+    "tarea",
+    "curso",
+    "visual studio",
+];
+
+pub struct WindowsActivityDetector {
+    status: Arc<Mutex<ActivityStatus>>,
     stop_flag: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl WindowsMusicDetector {
+impl WindowsActivityDetector {
     pub fn start(poll_interval: Duration, stop_grace: Duration) -> Self {
-        let status = Arc::new(Mutex::new(MusicStatus::default()));
+        let status = Arc::new(Mutex::new(ActivityStatus::default()));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let status_bg = Arc::clone(&status);
         let stop_bg = Arc::clone(&stop_flag);
 
         let handle = thread::Builder::new()
-            .name("music-detector".to_string())
+            .name("activity-detector".to_string())
             .spawn(move || {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
 
-                let mut last_active: Option<Instant> = None;
+                let mut last_media_kind: ActivityKind = ActivityKind::None;
+                let mut last_media_ts: Option<Instant> = None;
 
                 while !stop_bg.load(Ordering::Relaxed) {
-                    let (gsmtc_playing, source, title, sessions_found) = probe_gsmtc();
+                    let (playing_sessions, sessions_found) = probe_gsmtc();
                     let peak = probe_all_render_peaks();
+                    let (fg_app, fg_title) = probe_foreground_window();
+
+                    let (raw_kind, source, title) =
+                        classify_activity(&playing_sessions, peak, &fg_app, &fg_title);
 
                     let now = Instant::now();
-                    let effective_playing = if gsmtc_playing {
-                        last_active = Some(now);
-                        true
-                    } else if let Some(prev) = last_active {
-                        now.duration_since(prev) < stop_grace
-                    } else {
-                        false
+                    let effective_kind = match raw_kind {
+                        ActivityKind::Music | ActivityKind::Watching => {
+                            last_media_kind = raw_kind;
+                            last_media_ts = Some(now);
+                            raw_kind
+                        }
+                        other => {
+                            if let Some(prev) = last_media_ts {
+                                if now.duration_since(prev) < stop_grace
+                                    && matches!(
+                                        last_media_kind,
+                                        ActivityKind::Music | ActivityKind::Watching
+                                    )
+                                {
+                                    last_media_kind
+                                } else {
+                                    other
+                                }
+                            } else {
+                                other
+                            }
+                        }
                     };
 
-                    let next = MusicStatus {
-                        is_playing: effective_playing,
-                        peak: if effective_playing {
+                    let is_music = effective_kind == ActivityKind::Music;
+                    let next = ActivityStatus {
+                        kind: effective_kind,
+                        is_playing: is_music,
+                        peak: if is_music {
                             if peak > 0.01 {
                                 peak
                             } else {
                                 0.55
                             }
                         } else {
-                            0.0
+                            peak
                         },
-                        source: if effective_playing { source } else { String::new() },
-                        title: if effective_playing { title } else { String::new() },
+                        source,
+                        title,
+                        foreground_app: fg_app,
+                        foreground_title: fg_title,
                         sessions_found,
                     };
 
@@ -109,7 +343,7 @@ impl WindowsMusicDetector {
         }
     }
 
-    pub fn get_status(&self) -> MusicStatus {
+    pub fn get_status(&self) -> ActivityStatus {
         self.status
             .lock()
             .map(|g| g.clone())
@@ -124,67 +358,208 @@ impl WindowsMusicDetector {
     }
 }
 
-impl Drop for WindowsMusicDetector {
+impl Drop for WindowsActivityDetector {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
-fn probe_gsmtc() -> (bool, String, String, u32) {
+pub fn classify_activity(
+    playing_sessions: &[MediaSessionSnapshot],
+    peak: f32,
+    fg_app: &str,
+    fg_title: &str,
+) -> (ActivityKind, String, String) {
+    let fg_app_l = fg_app.to_lowercase();
+    let fg_title_l = fg_title.to_lowercase();
+    let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
+
+    // 1. WhatsApp in foreground with active audio (viewing statuses / voice-video stories) -> Popcorn!
+    if is_whatsapp_fg && (peak > 0.004 || !playing_sessions.is_empty()) {
+        return (
+            ActivityKind::Watching,
+            fg_app.to_string(),
+            fg_title.to_string(),
+        );
+    }
+
+    // 2. Inspect active GSMTC media sessions carefully
+    let mut music_candidate: Option<(String, String)> = None;
+    let mut watching_candidate: Option<(String, String)> = None;
+
+    for s in playing_sessions {
+        let src_l = s.source.to_lowercase();
+        let title_l = s.title.to_lowercase();
+        let artist_l = s.artist.to_lowercase();
+
+        // Dedicated video/chat apps (WhatsApp, Netflix, VLC, Crunchyroll, etc.) -> ALWAYS Watching
+        if DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| src_l.contains(k)) {
+            watching_candidate = Some((s.source.clone(), s.title.clone()));
+            continue;
+        }
+
+        // Dedicated music apps (ytm-rs, Spotify, Apple Music, Tidal, etc.) -> Music
+        if DEDICATED_MUSIC_APPS.iter().any(|k| src_l.contains(k)) {
+            music_candidate = Some((s.source.clone(), s.title.clone()));
+            continue;
+        }
+
+        // Browsers (Chrome, Edge, Firefox, Brave, Opera, etc.):
+        // ONLY treat as Music if clearly a music streaming service/track!
+        // Otherwise (series, anime, YouTube videos, WhatsApp Web, streams) -> Watching (Popcorn)!
+        if BROWSER_IDENTIFIERS.iter().any(|k| src_l.contains(k)) {
+            let combined = format!("{title_l} {artist_l} {fg_title_l}");
+            let looks_like_whatsapp = combined.contains("whatsapp");
+            let looks_like_series = WATCHING_TITLE_KEYWORDS.iter().any(|k| combined.contains(k));
+            let looks_like_music = !looks_like_whatsapp
+                && !looks_like_series
+                && BROWSER_MUSIC_KEYWORDS.iter().any(|k| combined.contains(k));
+
+            if looks_like_music {
+                music_candidate = Some((s.source.clone(), s.title.clone()));
+            } else {
+                watching_candidate = Some((s.source.clone(), s.title.clone()));
+            }
+            continue;
+        }
+
+        // Unknown media app: if WhatsApp or video keywords in title -> Watching, else Music
+        if WATCHING_TITLE_KEYWORDS.iter().any(|k| title_l.contains(k)) {
+            watching_candidate = Some((s.source.clone(), s.title.clone()));
+        } else {
+            music_candidate = Some((s.source.clone(), s.title.clone()));
+        }
+    }
+
+    // Priority: Watching (Popcorn) beats Music when you're actively watching a series/status
+    if let Some((src, title)) = watching_candidate {
+        return (ActivityKind::Watching, src, title);
+    }
+    if let Some((src, title)) = music_candidate {
+        return (ActivityKind::Music, src, title);
+    }
+
+    // 3. Streaming/series site open in foreground even if paused/buffering -> Popcorn!
+    if WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k)) {
+        return (
+            ActivityKind::Watching,
+            fg_app.to_string(),
+            fg_title.to_string(),
+        );
+    }
+
+    // 4. Work / Study apps or browser study tabs -> Studying / Curious!
+    let is_study_proc = STUDY_WORK_PROCESSES.iter().any(|p| fg_app_l == *p);
+    let is_study_title = STUDY_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k));
+    if is_study_proc || is_study_title {
+        return (
+            ActivityKind::Studying,
+            fg_app.to_string(),
+            fg_title.to_string(),
+        );
+    }
+
+    (ActivityKind::None, String::new(), String::new())
+}
+
+fn probe_gsmtc() -> (Vec<MediaSessionSnapshot>, u32) {
     let mgr_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
         Ok(op) => op,
-        Err(_) => return (false, String::new(), String::new(), 0),
+        Err(_) => return (Vec::new(), 0),
     };
     let manager = match mgr_op.get() {
         Ok(m) => m,
-        Err(_) => return (false, String::new(), String::new(), 0),
+        Err(_) => return (Vec::new(), 0),
     };
 
-    let count = manager
-        .GetSessions()
-        .ok()
-        .and_then(|s| s.Size().ok())
-        .unwrap_or(0);
+    let mut out = Vec::new();
+    let sessions = match manager.GetSessions() {
+        Ok(s) => s,
+        Err(_) => return (out, 0),
+    };
+    let count = sessions.Size().unwrap_or(0);
 
-    if let Ok(cur) = manager.GetCurrentSession() {
-        if let Some((src, title)) = check_session(&cur) {
-            return (true, src, title, count.max(1));
-        }
-    }
-
-    if let Ok(sessions) = manager.GetSessions() {
-        for i in 0..count {
-            if let Ok(session) = sessions.GetAt(i) {
-                if let Some((src, title)) = check_session(&session) {
-                    return (true, src, title, count);
-                }
+    for i in 0..count {
+        if let Ok(session) = sessions.GetAt(i) {
+            if let Some(snap) = read_playing_session(&session) {
+                out.push(snap);
             }
         }
     }
-
-    (false, String::new(), String::new(), count)
+    (out, count)
 }
 
-fn check_session(
+fn read_playing_session(
     session: &windows::Media::Control::GlobalSystemMediaTransportControlsSession,
-) -> Option<(String, String)> {
+) -> Option<MediaSessionSnapshot> {
     let info = session.GetPlaybackInfo().ok()?;
     let status = info.PlaybackStatus().ok()?;
     if status != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
         return None;
     }
-    let src = session
+    let source = session
         .SourceAppUserModelId()
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let title = session
+    let (title, artist) = session
         .TryGetMediaPropertiesAsync()
         .ok()
         .and_then(|op| op.get().ok())
-        .and_then(|props| props.Title().ok())
-        .map(|s| s.to_string())
+        .map(|props| {
+            let t = props.Title().map(|s| s.to_string()).unwrap_or_default();
+            let a = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+            (t, a)
+        })
         .unwrap_or_default();
-    Some((src, title))
+
+    Some(MediaSessionSnapshot {
+        source,
+        title,
+        artist,
+    })
+}
+
+fn probe_foreground_window() -> (String, String) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return (String::new(), String::new());
+        }
+
+        let mut title_buf = [0u16; 512];
+        let tlen = GetWindowTextW(hwnd, &mut title_buf);
+        let title = if tlen > 0 {
+            String::from_utf16_lossy(&title_buf[..tlen as usize])
+        } else {
+            String::new()
+        };
+
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut proc_name = String::new();
+        if pid != 0 {
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut path_buf = [0u16; 512];
+                let mut size = path_buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(path_buf.as_mut_ptr()),
+                    &mut size,
+                )
+                .is_ok()
+                {
+                    let full = String::from_utf16_lossy(&path_buf[..size as usize]);
+                    if let Some(fname) = std::path::Path::new(&full).file_name() {
+                        proc_name = fname.to_string_lossy().to_string();
+                    }
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+
+        (proc_name, title)
+    }
 }
 
 fn probe_all_render_peaks() -> f32 {
@@ -216,5 +591,55 @@ fn probe_all_render_peaks() -> f32 {
             }
         }
         max_peak
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chrome_series_triggers_watching_not_music() {
+        let sessions = vec![MediaSessionSnapshot {
+            source: "Chrome".into(),
+            title: "E1 - La reencarnación".into(),
+            artist: "Dead Mount Death Play".into(),
+        }];
+        let (kind, _, _) = classify_activity(&sessions, 0.2, "chrome.exe", "AnimeFLV - Chrome");
+        assert_eq!(kind, ActivityKind::Watching);
+    }
+
+    #[test]
+    fn whatsapp_status_triggers_watching_not_music() {
+        let sessions = vec![MediaSessionSnapshot {
+            source: "Chrome".into(),
+            title: "WhatsApp".into(),
+            artist: "".into(),
+        }];
+        let (kind, _, _) = classify_activity(&sessions, 0.15, "chrome.exe", "WhatsApp - Chrome");
+        assert_eq!(kind, ActivityKind::Watching);
+
+        let (kind2, _, _) = classify_activity(&[], 0.12, "WhatsApp.exe", "WhatsApp");
+        assert_eq!(kind2, ActivityKind::Watching);
+    }
+
+    #[test]
+    fn dedicated_music_app_triggers_music() {
+        let sessions = vec![MediaSessionSnapshot {
+            source: "ytm-rs.exe".into(),
+            title: "The Weekend".into(),
+            artist: "Michael Gray".into(),
+        }];
+        let (kind, _, _) = classify_activity(&sessions, 0.3, "code.exe", "main.rs - VS Code");
+        assert_eq!(kind, ActivityKind::Music);
+    }
+
+    #[test]
+    fn vscode_or_docs_triggers_studying() {
+        let (k1, _, _) = classify_activity(&[], 0.0, "Code.exe", "chibi_companion - VS Code");
+        assert_eq!(k1, ActivityKind::Studying);
+
+        let (k2, _, _) = classify_activity(&[], 0.0, "chrome.exe", "Apuntes - Google Docs");
+        assert_eq!(k2, ActivityKind::Studying);
     }
 }

@@ -21,10 +21,10 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
 
-    // CLI helper 1: Prepare raw white-background images into clean 512x512 transparent sprites
     if let Some(pos) = args.iter().position(|a| a == "--prepare-sprites") {
         if let (Some(in_dir), Some(out_dir)) = (args.get(pos + 1), args.get(pos + 2)) {
-            let result = sprite_prep::prepare_folder(&PathBuf::from(in_dir), &PathBuf::from(out_dir));
+            let result =
+                sprite_prep::prepare_folder(&PathBuf::from(in_dir), &PathBuf::from(out_dir));
             let log_path = PathBuf::from(out_dir).join("prepare_sprites_log.txt");
             match result {
                 Ok(n) => {
@@ -39,10 +39,11 @@ fn main() {
         }
     }
 
-    // CLI helper 2: Test live Windows music detection
     if args.iter().any(|a| a == "--test-music") {
-        let mut det =
-            music::WindowsMusicDetector::start(Duration::from_millis(350), Duration::from_secs(2));
+        let mut det = music::WindowsActivityDetector::start(
+            Duration::from_millis(350),
+            Duration::from_secs(2),
+        );
         std::thread::sleep(Duration::from_millis(1200));
         let st = det.get_status();
         det.stop();
@@ -51,8 +52,8 @@ fn main() {
             .and_then(|p| p.parent().map(|d| d.join("music_test_result.txt")))
             .unwrap_or_else(|| PathBuf::from("music_test_result.txt"));
         let report = format!(
-            "is_playing={}\npeak={:.4}\nsource={}\ntitle={}\nsessions_found={}\n",
-            st.is_playing, st.peak, st.source, st.title, st.sessions_found
+            "kind={:?}\nis_playing={}\npeak={:.4}\nsource={}\ntitle={}\nfg_app={}\nfg_title={}\nsessions_found={}\n",
+            st.kind, st.is_playing, st.peak, st.source, st.title, st.foreground_app, st.foreground_title, st.sessions_found
         );
         let _ = std::fs::write(out_path, report);
         return;

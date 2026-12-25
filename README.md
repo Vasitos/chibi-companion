@@ -13,7 +13,14 @@ Una compañera de escritorio ligera, nativa para **Windows 10/11**, escrita **10
 - **Nativo y ultraligero (~3 MB, ~15 MB RAM)**: construido directamente sobre Win32 `UpdateLayeredWindow` + `tiny-skia` + `fontdue`, sin Electron, sin Python y sin dependencias externas.
 - **Personajes 100% personalizables**: agrega cualquier personaje en `characters/<nombre>/` con su propio `character.toml`, frases y sprites PNG, y cámbialo en caliente desde el menú sin reiniciar.
 - **Saludo y despedida animados**: saluda agitando la mano al abrir y se despide antes de cerrarse.
-- **Detección automática de música 🎧**: detecta reproducción en vivo en Windows (YouTube Music, Spotify, navegadores Chrome/Edge/Firefox/Brave, VLC, Apple Music, etc.) vía **WinRT GSMTC** + **Windows Core Audio** en cualquier dispositivo de salida (audífonos, Bluetooth o bocinas), poniéndose audífonos en silencio al ritmo de la música.
+- **Detección inteligente de actividad**:
+  - **Música 🎧**: detecta apps dedicadas (YouTube Music / `ytm-rs`, Spotify, Apple Music, Tidal, Deezer, etc.) y sitios de música en navegador para ponerse audífonos en silencio al ritmo del audio.
+  - **Series, videos y WhatsApp 🍿**: si estás viendo series/anime/videos en Chrome o mirando estados en WhatsApp, **no** activa música: se sienta a comer palomitas contigo.
+  - **Trabajo y estudio 📖**: si detecta editores de código, documentos, PDFs o pestañas de estudio, alterna entre sus poses de estudio y curiosidad.
+- **Modo estudio interactivo (Pomodoro + Cronómetro) 🍅⏱**:
+  - Actívalo desde el menú clic derecho → **`📚 Modo estudio`**.
+  - Muestra un HUD flotante compacto sobre su cabeza (`POMO 25:00`, `DESC 05:00` o `CRON 00:00`).
+  - **1 clic sobre ella**: pausa o reanuda el temporizador. **Doble clic**: cambia al instante entre Pomodoro y Cronómetro.
 - **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabecita y efecto péndulo con gravedad al arrastrarla.
 - **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512x512` transparentes y alineados con un solo comando.
 
@@ -44,7 +51,7 @@ Copy-Item .\target\release\ChibiCompanion.exe .\ChibiCompanion.exe -Force
 3. Edita `character.toml` con el nombre, autor y frases de tu personaje.
 4. Coloca tus PNG transparentes dentro de `characters/mi-chibi/sprites/`:
    - `idle.png` **(único obligatorio)**
-   - Opcionales: `blink.png`, `wave.png`, `walk.png`, `happy.png`, `sleep.png`, `wink.png`, `drag.png`, `music.png`, `music_hype.png`
+   - Opcionales: `blink.png`, `wave.png`, `walk.png`, `happy.png`, `sleep.png`, `wink.png`, `drag.png`, `music.png`, `music_hype.png`, `popcorn.png`, `study.png`, `curious.png`
 5. Haz clic derecho → **`🎭 Cambiar personaje`** → **`🔄 Recargar personajes`** y selecciónalo.
 
 ### Preparar sprites automáticamente (quitar fondo blanco)
@@ -60,8 +67,8 @@ Si tus ilustraciones tienen fondo blanco sólido (`#FFFFFF`), puedes limpiarlas 
 
 | Acción | Resultado |
 | --- | --- |
-| **Clic izquierdo** | Gesto alegre con partículas (en modo música hace un saltito silencioso) |
-| **Doble clic izquierdo** | Bailecito con notas musicales (`♪ ♫`) |
+| **Clic izquierdo** | Gesto alegre con partículas (en **Modo estudio**: pausa o reanuda el Pomodoro/Cronómetro) |
+| **Doble clic izquierdo** | Bailecito con notas musicales (en **Modo estudio**: cambia entre Pomodoro y Cronómetro) |
 | **Acariciar la cabeza** | Lanza corazones / despierta de la siesta |
 | **Arrastrar y soltar** | Efecto péndulo sorprendida y caída con rebote elástico |
 | **Clic derecho** | Menú completo: cambiar personaje, gestos, audífonos, tamaño, gravedad y cerrar |

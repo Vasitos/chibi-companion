@@ -26,6 +26,9 @@ pub enum SpriteKey {
     Drag,
     Music,
     MusicHype,
+    Popcorn,
+    Study,
+    Curious,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +44,9 @@ pub struct CharacterSpritesConfig {
     pub drag: String,
     pub music: String,
     pub music_hype: String,
+    pub popcorn: String,
+    pub study: String,
+    pub curious: String,
 }
 
 impl Default for CharacterSpritesConfig {
@@ -56,6 +62,9 @@ impl Default for CharacterSpritesConfig {
             drag: "sprites/drag.png".to_string(),
             music: "sprites/music.png".to_string(),
             music_hype: "sprites/music_hype.png".to_string(),
+            popcorn: "sprites/popcorn.png".to_string(),
+            study: "sprites/study.png".to_string(),
+            curious: "sprites/curious.png".to_string(),
         }
     }
 }
@@ -78,39 +87,39 @@ impl Default for CharacterPhrases {
     fn default() -> Self {
         Self {
             intro: vec![
-                "¡Holaa! ¡Ya llegué! ✨".to_string(),
-                "¡Holi~! ¡Lista para acompañarte!".to_string(),
-                "¡Hola! ¡Qué gusto verte! ♥".to_string(),
+                "¡Holaa! ¡Ya llegué!".to_string(),
+                "¡Holi~! Lista para acompañarte".to_string(),
+                "¡Hola! Qué gusto verte~".to_string(),
             ],
             outro: vec![
-                "¡Adiós~! ¡Nos vemos pronto! ♥".to_string(),
-                "¡Hasta luego~! ¡Cuídate! ✨".to_string(),
-                "¡Bye bye~! ♥".to_string(),
+                "¡Adiós~! ¡Nos vemos pronto!".to_string(),
+                "¡Hasta luego~! ¡Cuídate!".to_string(),
+                "¡Bye bye~!".to_string(),
             ],
             wave: vec![
-                "¡Holaa~! ✨".to_string(),
+                "¡Holaa~!".to_string(),
                 "¡Aquí estoy!".to_string(),
-                "¡Ánimo hoy! ♥".to_string(),
+                "¡Ánimo hoy!".to_string(),
             ],
             happy: vec![
-                "¡Jeje! ♥".to_string(),
-                "¡Yaaay! ✨".to_string(),
-                "¡Tú puedes! ✨".to_string(),
+                "¡Jeje~!".to_string(),
+                "¡Yaaay!".to_string(),
+                "¡Tú puedes!".to_string(),
             ],
             wink: vec![
-                "¡Con estilo! ✨".to_string(),
+                "¡Con estilo!".to_string(),
                 "Todo bajo control~".to_string(),
-                "Obvio~ ✨".to_string(),
+                "Obvio~ :3".to_string(),
             ],
             dance: vec![
-                "¡A bailar! ♪".to_string(),
-                "♪ Vibing~ ♪".to_string(),
-                "¡Ritmito! ♪".to_string(),
+                "¡A bailar!".to_string(),
+                "¡Vibing~!".to_string(),
+                "¡Ritmito!".to_string(),
             ],
             pet: vec![
-                "¡Jeje, cosquillas! ♥".to_string(),
-                "¡Aww, gracias! ♥".to_string(),
-                "¡Más mimos! ✨".to_string(),
+                "¡Jeje, cosquillas!".to_string(),
+                "¡Aww, gracias!".to_string(),
+                "¡Más mimos~!".to_string(),
             ],
             drag: vec![
                 "¡Ey, cuidado!".to_string(),
@@ -119,7 +128,7 @@ impl Default for CharacterPhrases {
             ],
             wake: vec![
                 "Mmm... ¡ya desperté!".to_string(),
-                "¡Ups, me dormí! ✨".to_string(),
+                "¡Ups, me dormí!".to_string(),
             ],
         }
     }
@@ -283,6 +292,9 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         (SpriteKey::Drag, &manifest.sprites.drag, "drag"),
         (SpriteKey::Music, &manifest.sprites.music, "music"),
         (SpriteKey::MusicHype, &manifest.sprites.music_hype, "music_hype"),
+        (SpriteKey::Popcorn, &manifest.sprites.popcorn, "popcorn"),
+        (SpriteKey::Study, &manifest.sprites.study, "study"),
+        (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
     ];
 
     let mut normal = HashMap::new();

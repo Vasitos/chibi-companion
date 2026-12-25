@@ -1,4 +1,6 @@
 //! High-speed premultiplied 32-bit RGBA renderer using `tiny-skia` + `fontdue`.
+//! Draws ground shadow, character sprite, vector particles, Study Mode Pomodoro/Stopwatch
+//! pill HUD, and glyph-safe speech bubbles (zero broken emoji boxes).
 
 use fontdue::{Font, FontSettings};
 use tiny_skia::{
@@ -46,7 +48,7 @@ impl Renderer {
         let w = self.pixmap.width() as f32;
         let sprite_size = model.settings.size as f32;
 
-        // 1. Soft ground shadow ellipse
+        // 1. Ground shadow
         if !matches!(model.state, CompanionState::Drag | CompanionState::Fall) {
             let shadow_scale = (1.0 + model.hop_offset_y / 60.0).max(0.55);
             let sw = sprite_size * 0.44 * shadow_scale;
@@ -110,12 +112,28 @@ impl Renderer {
             draw_particle(&mut self.pixmap, p, opacity);
         }
 
-        // 4. Speech bubble
-        if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
-            draw_speech_bubble(&mut self.pixmap, self.font.as_ref(), model, opacity);
+        // 4. Study Mode Timer HUD pill
+        let mut hud_top_y = model.pad_top as f32 - 8.0;
+        if let Some((label, dot_col, progress)) = model.study_hud_label() {
+            if let Some(top_y) = draw_study_timer_pill(
+                &mut self.pixmap,
+                self.font.as_ref(),
+                model,
+                &label,
+                dot_col,
+                progress,
+                opacity,
+            ) {
+                hud_top_y = top_y - 6.0;
+            }
         }
 
-        // 5. Premultiplied RGBA -> BGRA
+        // 5. Speech bubble (glyph-safe!)
+        if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
+            draw_speech_bubble(&mut self.pixmap, self.font.as_ref(), model, hud_top_y, opacity);
+        }
+
+        // 6. Premultiplied RGBA -> BGRA
         let src_bytes = self.pixmap.data();
         for (sp, dp) in src_bytes
             .chunks_exact(4)
@@ -127,6 +145,88 @@ impl Renderer {
             dp[3] = sp[3];
         }
     }
+}
+
+fn draw_study_timer_pill(
+    pixmap: &mut Pixmap,
+    font: Option<&Font>,
+    model: &CompanionModel,
+    label: &str,
+    dot_rgba: [u8; 4],
+    progress: Option<f32>,
+    global_opacity: f32,
+) -> Option<f32> {
+    let font = font?;
+    let alpha = (242.0 * global_opacity).clamp(0.0, 255.0) as u8;
+    if alpha < 6 {
+        return None;
+    }
+
+    let font_px = 13.5f32;
+    let (glyphs, text_w) = layout_supported_glyphs(font, label, font_px);
+    let pw = pixmap.width() as f32;
+    let dot_space = 16.0f32;
+    let pad_h = 12.0f32;
+    let bw = (dot_space + text_w + pad_h * 2.0).min(pw - 10.0);
+    let bh = 28.0f32;
+    let bx = (pw - bw) * 0.5;
+    let by = (model.pad_top as f32 - bh - 4.0 + model.slide_offset_y * 0.5).max(34.0);
+
+    if let Some(path) = rounded_rect(bx, by, bw, bh, 13.0) {
+        let mut fill = Paint::default();
+        fill.anti_alias = true;
+        fill.set_color(Color::from_rgba8(34, 26, 42, alpha));
+        pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+
+        let mut border = Paint::default();
+        border.anti_alias = true;
+        border.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
+        let stroke = Stroke {
+            width: 1.6,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &border, &stroke, Transform::identity(), None);
+    }
+
+    let dot_r = 4.2f32;
+    if let Some(rect) = Rect::from_xywh(
+        bx + pad_h,
+        by + (bh - dot_r * 2.0) * 0.5 - 1.0,
+        dot_r * 2.0,
+        dot_r * 2.0,
+    ) {
+        if let Some(circle) = PathBuilder::from_oval(rect) {
+            let mut dp = Paint::default();
+            dp.anti_alias = true;
+            dp.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
+            pixmap.fill_path(&circle, &dp, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    if let Some(p) = progress {
+        let bar_w = (bw - 24.0) * p.clamp(0.0, 1.0);
+        if bar_w >= 2.0 {
+            if let Some(bar_path) = rounded_rect(bx + 12.0, by + bh - 4.2, bar_w, 2.4, 1.2) {
+                let mut bp = Paint::default();
+                bp.anti_alias = true;
+                bp.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
+                pixmap.fill_path(&bar_path, &bp, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+
+    let start_x = bx + pad_h + dot_space;
+    let baseline_y = by + 18.0;
+    blit_glyphs(
+        pixmap,
+        &glyphs,
+        start_x,
+        baseline_y,
+        [248, 242, 250],
+        alpha as f32 / 255.0,
+    );
+
+    Some(by)
 }
 
 fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
@@ -295,6 +395,7 @@ fn draw_speech_bubble(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
     model: &CompanionModel,
+    anchor_bottom_y: f32,
     global_opacity: f32,
 ) {
     let font = match font {
@@ -308,29 +409,23 @@ fn draw_speech_bubble(
         return;
     }
 
-    let font_px = 14.5f32;
-    let text = &model.bubble_text;
-
-    let mut glyphs = Vec::with_capacity(text.chars().count());
-    let mut pen_x = 0.0f32;
-    for ch in text.chars() {
-        let (metrics, bitmap) = font.rasterize(ch, font_px);
-        glyphs.push((pen_x, metrics, bitmap));
-        pen_x += metrics.advance_width;
+    let font_px = 14.0f32;
+    let (glyphs, text_w) = layout_supported_glyphs(font, &model.bubble_text, font_px);
+    if text_w <= 1.0 {
+        return;
     }
-    let text_w = pen_x;
     let text_h = font_px * 1.15;
 
     let pad_h = 13.0f32;
-    let pad_v = 7.0f32;
+    let pad_v = 6.5f32;
     let w = pixmap.width() as f32;
     let bw = (text_w + pad_h * 2.0).min(w - 10.0);
     let bh = text_h + pad_v * 2.0;
     let bx = (w - bw) * 0.5;
-    let by = (model.pad_top as f32 - bh - 12.0
-        + model.hop_offset_y * 0.4
-        + model.slide_offset_y * 0.5)
-        .max(6.0);
+    let by = (anchor_bottom_y - bh - 7.0
+        + model.hop_offset_y * 0.35
+        + model.slide_offset_y * 0.45)
+        .max(4.0);
 
     if let Some(path) = rounded_rect_with_tail(bx, by, bw, bh, 11.0, w * 0.5) {
         let mut fill = Paint::default();
@@ -351,16 +446,70 @@ fn draw_speech_bubble(
 
     let start_x = bx + (bw - text_w) * 0.5;
     let baseline_y = by + pad_v + font_px * 0.88;
+    blit_glyphs(
+        pixmap,
+        &glyphs,
+        start_x,
+        baseline_y,
+        [58, 38, 50],
+        alpha as f32 / 255.0,
+    );
+}
+
+fn layout_supported_glyphs(
+    font: &Font,
+    text: &str,
+    font_px: f32,
+) -> (Vec<(f32, fontdue::Metrics, Vec<u8>)>, f32) {
+    let mut glyphs = Vec::with_capacity(text.chars().count());
+    let mut pen_x = 0.0f32;
+    let mut last_was_space = true;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                let (metrics, bitmap) = font.rasterize(' ', font_px);
+                glyphs.push((pen_x, metrics, bitmap));
+                pen_x += metrics.advance_width;
+                last_was_space = true;
+            }
+            continue;
+        }
+        if font.lookup_glyph_index(ch) == 0 {
+            continue;
+        }
+        let (metrics, bitmap) = font.rasterize(ch, font_px);
+        glyphs.push((pen_x, metrics, bitmap));
+        pen_x += metrics.advance_width;
+        last_was_space = false;
+    }
+
+    while let Some((_, m, _)) = glyphs.last() {
+        if m.width == 0 && m.height == 0 {
+            pen_x -= m.advance_width;
+            glyphs.pop();
+        } else {
+            break;
+        }
+    }
+
+    (glyphs, pen_x.max(0.0))
+}
+
+fn blit_glyphs(
+    pixmap: &mut Pixmap,
+    glyphs: &[(f32, fontdue::Metrics, Vec<u8>)],
+    start_x: f32,
+    baseline_y: f32,
+    rgb: [u8; 3],
+    alpha_scale: f32,
+) {
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
     let data = pixmap.data_mut();
+    let (tr, tg, tb) = (rgb[0] as f32, rgb[1] as f32, rgb[2] as f32);
 
-    let tr = 58.0f32;
-    let tg = 38.0f32;
-    let tb = 50.0f32;
-    let text_alpha_scale = (alpha as f32) / 255.0;
-
-    for (gx, metrics, bitmap) in &glyphs {
+    for (gx, metrics, bitmap) in glyphs {
         let ox = (start_x + *gx + metrics.xmin as f32).round() as i32;
         let oy = (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32;
         for row in 0..metrics.height as i32 {
@@ -377,16 +526,33 @@ fn draw_speech_bubble(
                 if cov == 0 {
                     continue;
                 }
-                let sa = (cov as f32 / 255.0) * text_alpha_scale;
+                let sa = (cov as f32 / 255.0) * alpha_scale;
                 let idx = ((py as usize) * (pw as usize) + (px as usize)) * 4;
                 let inv = 1.0 - sa;
                 data[idx] = (tr * sa + data[idx] as f32 * inv).clamp(0.0, 255.0) as u8;
                 data[idx + 1] = (tg * sa + data[idx + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
                 data[idx + 2] = (tb * sa + data[idx + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
-                data[idx + 3] = ((sa * 255.0) + data[idx + 3] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 3] =
+                    ((sa * 255.0) + data[idx + 3] as f32 * inv).clamp(0.0, 255.0) as u8;
             }
         }
     }
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w * 0.45).min(h * 0.45);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    pb.finish()
 }
 
 fn rounded_rect_with_tail(

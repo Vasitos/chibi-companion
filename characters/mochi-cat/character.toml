@@ -1,7 +1,7 @@
 name = "Mochi Cat"
 author = "Chibi Companion"
-version = "1.0.0"
-description = "Un gatito chibi suave con sudadera oscura y audífonos rosados."
+version = "1.1.0"
+description = "Un gatito chibi suave con sudadera oscura, audífonos, palomitas y cuaderno de estudio."
 default_size = 190
 music_silent = true
 
@@ -16,14 +16,17 @@ wink = "sprites/wink.png"
 drag = "sprites/drag.png"
 music = "sprites/music.png"
 music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
 
 [phrases]
-intro = ["¡Miau! ¡Ya llegué! ✨", "¡Hola~! ¡A acompañarte! ♥", "¡Holi~!",]
-outro = ["¡Nos vemos pronto! ♥", "¡Bye bye~! ✨", "¡Hasta luego, miau!"]
-wave = ["¡Holi~! ✨", "¡Aquí estoy!", "¡Ánimo hoy! ♥"]
-happy = ["¡Purr~! ♥", "¡Yaaay! ✨", "¡Tú puedes!"]
-wink = ["¡Con estilo! ✨", "Todo bajo control~", "Obvio~ ✨"]
-dance = ["¡A bailar! ♪", "♪ Vibing~ ♪", "¡Ritmito! ♪"]
-pet = ["¡Prrr, cosquillas! ♥", "¡Más mimos! ✨", "Hehe~ ♥"]
+intro = ["¡Miau! ¡Ya llegué!", "¡Hola~! A acompañarte~", "¡Holi~!"]
+outro = ["¡Nos vemos pronto!", "¡Bye bye~!", "¡Hasta luego, miau!"]
+wave = ["¡Holi~!", "¡Aquí estoy!", "¡Ánimo hoy!"]
+happy = ["¡Purr~!", "¡Yaaay!", "¡Tú puedes!"]
+wink = ["¡Con estilo!", "Todo bajo control~", "Obvio~ :3"]
+dance = ["¡A bailar!", "¡Vibing~!", "¡Ritmito!"]
+pet = ["¡Prrr, cosquillas!", "¡Más mimos~!", "Hehe~ :3"]
 drag = ["¡Miau, cuidado!", "¡Estoy volando!", "¡Wiii~!"]
-wake = ["Mmm... ¡ya desperté!", "¡Ups, me dormí! ✨"]
+wake = ["Mmm... ¡ya desperté!", "¡Ups, me dormí!"]

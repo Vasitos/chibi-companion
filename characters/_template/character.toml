@@ -3,7 +3,7 @@
 
 name = "Mi Personaje"
 author = "Tu Nombre"
-version = "1.0.0"
+version = "1.1.0"
 description = "Descripción corta de tu personaje chibi."
 default_size = 190
 music_silent = true
@@ -20,14 +20,17 @@ wink = "sprites/wink.png"
 drag = "sprites/drag.png"
 music = "sprites/music.png"
 music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
 
 [phrases]
-intro = ["¡Holaa! ¡Ya llegué! ✨", "¡Lista para acompañarte! ♥"]
-outro = ["¡Adiós~! ¡Nos vemos pronto! ♥"]
-wave = ["¡Holaa~!", "¡Ánimo hoy! ✨"]
-happy = ["¡Yaaay! ♥", "¡Qué bonito! ✨"]
-wink = ["¡Con estilo! ✨", "Todo bajo control~"]
-dance = ["¡A bailar! ♪", "♪ Vibing~ ♪"]
-pet = ["¡Jeje, cosquillas! ♥", "¡Gracias! ✨"]
+intro = ["¡Holaa! ¡Ya llegué!", "¡Lista para acompañarte!"]
+outro = ["¡Adiós~! ¡Nos vemos pronto!"]
+wave = ["¡Holaa~!", "¡Ánimo hoy!"]
+happy = ["¡Yaaay!", "¡Qué bonito!"]
+wink = ["¡Con estilo!", "Todo bajo control~"]
+dance = ["¡A bailar!", "¡Vibing~!"]
+pet = ["¡Jeje, cosquillas!", "¡Gracias!"]
 drag = ["¡Ey, cuidado!", "¡Estoy volando!"]
 wake = ["Mmm... ¡ya desperté!"]

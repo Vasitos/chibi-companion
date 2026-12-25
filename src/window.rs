@@ -1,5 +1,5 @@
 //! Native Win32 layered window with live custom character switching,
-//! hot-reloading `characters/`, System Tray icon updates, and Explorer launcher.
+//! Study Mode (Pomodoro + Cronómetro), smart activity detection, and System Tray menu.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -36,9 +36,9 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::config::Settings;
-use crate::music::WindowsMusicDetector;
+use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
-use crate::state::{CompanionModel, CompanionState, WorkArea};
+use crate::state::{CompanionModel, CompanionState, StudyTimerMode, WorkArea};
 
 const TIMER_ID: usize = 1;
 const WM_TRAYICON: u32 = WM_APP + 1;
@@ -46,17 +46,26 @@ const TRAY_UID: u32 = 1002;
 
 const CMD_WAVE: u32 = 101;
 const CMD_MUSIC_MANUAL: u32 = 102;
-const CMD_HAPPY: u32 = 103;
-const CMD_WINK: u32 = 104;
-const CMD_DANCE: u32 = 105;
-const CMD_SLEEP: u32 = 106;
-const CMD_WALK: u32 = 107;
+const CMD_POPCORN_MANUAL: u32 = 103;
+const CMD_STUDY_POSE_MANUAL: u32 = 104;
+const CMD_HAPPY: u32 = 105;
+const CMD_WINK: u32 = 106;
+const CMD_DANCE: u32 = 107;
+const CMD_SLEEP: u32 = 108;
+const CMD_WALK: u32 = 109;
+
+const CMD_STUDY_POMODORO: u32 = 151;
+const CMD_STUDY_STOPWATCH: u32 = 152;
+const CMD_STUDY_PAUSE_RESUME: u32 = 153;
+const CMD_STUDY_RESET: u32 = 154;
+const CMD_STUDY_STOP: u32 = 155;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
-const CMD_TOGGLE_AUTO_MOVE: u32 = 202;
-const CMD_TOGGLE_TOP: u32 = 203;
-const CMD_TOGGLE_GRAVITY: u32 = 204;
-const CMD_TOGGLE_BUBBLES: u32 = 205;
+const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
+const CMD_TOGGLE_AUTO_MOVE: u32 = 203;
+const CMD_TOGGLE_TOP: u32 = 204;
+const CMD_TOGGLE_GRAVITY: u32 = 205;
+const CMD_TOGGLE_BUBBLES: u32 = 206;
 
 const CMD_SIZE_SM: u32 = 301;
 const CMD_SIZE_MD: u32 = 302;
@@ -131,7 +140,7 @@ struct AppRuntime {
     model: CompanionModel,
     renderer: Renderer,
     dib: DibBuffer,
-    music: WindowsMusicDetector,
+    activity: WindowsActivityDetector,
     tray_icon: Option<HICON>,
     last_tick: Instant,
 
@@ -208,7 +217,7 @@ pub fn run_app() {
 
         let dib = DibBuffer::new(w, h);
         let renderer = Renderer::new(w as u32, h as u32);
-        let music = WindowsMusicDetector::start(
+        let activity = WindowsActivityDetector::start(
             Duration::from_millis(1000),
             Duration::from_millis(3000),
         );
@@ -221,7 +230,7 @@ pub fn run_app() {
             model,
             renderer,
             dib,
-            music,
+            activity,
             tray_icon,
             last_tick: Instant::now(),
             dragging: false,
@@ -248,7 +257,7 @@ pub fn run_app() {
 
         APP.with(|cell| {
             if let Some(mut rt) = cell.borrow_mut().take() {
-                rt.music.stop();
+                rt.activity.stop();
                 remove_tray_icon(rt.hwnd);
                 if let Some(ic) = rt.tray_icon.take() {
                     let _ = DestroyIcon(ic);
@@ -336,8 +345,8 @@ unsafe fn on_tick() {
             rt.last_tick = now;
 
             let area = current_work_area(&rt.model);
-            let music_st = rt.music.get_status();
-            rt.model.tick(dt, area, &music_st, &rt.character.manifest);
+            let act = rt.activity.get_status();
+            rt.model.tick(dt, area, &act, &rt.character.manifest);
 
             if rt.model.should_exit {
                 should_destroy = Some(rt.hwnd);
@@ -487,12 +496,14 @@ unsafe fn show_context_menu(hwnd: HWND) {
         cell.borrow().as_ref().map(|rt| {
             (
                 rt.model.settings.clone(),
+                rt.model.study_mode,
+                rt.model.study_running,
                 rt.character.id.clone(),
                 rt.available_characters.clone(),
             )
         })
     });
-    let (settings, active_id, chars) = match snap {
+    let (settings, study_mode, study_running, active_id, chars) = match snap {
         Some(v) => v,
         None => return,
     };
@@ -502,20 +513,24 @@ unsafe fn show_context_menu(hwnd: HWND) {
         Err(_) => return,
     };
     let chars_menu = CreatePopupMenu().expect("chars submenu");
+    let study_menu = CreatePopupMenu().expect("study submenu");
     let gestures = CreatePopupMenu().expect("gestures submenu");
     let sizes = CreatePopupMenu().expect("sizes submenu");
 
-    // Dynamic custom character switcher submenu
+    let toggle_flag = |v: bool| {
+        if v {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING | MF_UNCHECKED
+        }
+    };
+
+    // Custom character switcher
     for (idx, entry) in chars.iter().enumerate() {
         let wide = to_wide(&entry.name);
-        let chk = if entry.id == active_id {
-            MF_CHECKED
-        } else {
-            MF_UNCHECKED
-        };
         let _ = AppendMenuW(
             chars_menu,
-            MF_STRING | chk,
+            toggle_flag(entry.id == active_id),
             (CMD_CHAR_BASE + idx as u32) as usize,
             PCWSTR(wide.as_ptr()),
         );
@@ -536,6 +551,49 @@ unsafe fn show_context_menu(hwnd: HWND) {
         w!("🔄 Recargar personajes"),
     );
 
+    // Study Mode submenu
+    let _ = AppendMenuW(
+        study_menu,
+        toggle_flag(matches!(
+            study_mode,
+            StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak
+        )),
+        CMD_STUDY_POMODORO as usize,
+        w!("🍅 Pomodoro (25 / 5 min)"),
+    );
+    let _ = AppendMenuW(
+        study_menu,
+        toggle_flag(study_mode == StudyTimerMode::Stopwatch),
+        CMD_STUDY_STOPWATCH as usize,
+        w!("⏱ Cronómetro (00:00)"),
+    );
+    if study_mode != StudyTimerMode::Off {
+        let _ = AppendMenuW(study_menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let pause_label = if study_running {
+            w!("⏸ Pausar (o clic en ella)")
+        } else {
+            w!("▶ Reanudar (o clic en ella)")
+        };
+        let _ = AppendMenuW(
+            study_menu,
+            MF_STRING,
+            CMD_STUDY_PAUSE_RESUME as usize,
+            pause_label,
+        );
+        let _ = AppendMenuW(
+            study_menu,
+            MF_STRING,
+            CMD_STUDY_RESET as usize,
+            w!("↺ Reiniciar temporizador"),
+        );
+        let _ = AppendMenuW(
+            study_menu,
+            MF_STRING,
+            CMD_STUDY_STOP as usize,
+            w!("⏹ Salir de modo estudio"),
+        );
+    }
+
     // Gestures submenu
     let _ = AppendMenuW(gestures, MF_STRING, CMD_WAVE as usize, w!("👋 Saludar"));
     let _ = AppendMenuW(
@@ -543,6 +601,18 @@ unsafe fn show_context_menu(hwnd: HWND) {
         MF_STRING,
         CMD_MUSIC_MANUAL as usize,
         w!("🎧 Ponerse audífonos (música)"),
+    );
+    let _ = AppendMenuW(
+        gestures,
+        MF_STRING,
+        CMD_POPCORN_MANUAL as usize,
+        w!("🍿 Sentarse con palomitas"),
+    );
+    let _ = AppendMenuW(
+        gestures,
+        MF_STRING,
+        CMD_STUDY_POSE_MANUAL as usize,
+        w!("📖 Pose de estudio / curiosidad"),
     );
     let _ = AppendMenuW(
         gestures,
@@ -572,12 +642,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         (CMD_SIZE_XL, 285, w!("Extra grande (285 px)")),
     ];
     for (id, px, label) in size_items {
-        let chk = if settings.size == px {
-            MF_CHECKED
-        } else {
-            MF_UNCHECKED
-        };
-        let _ = AppendMenuW(sizes, MF_STRING | chk, id as usize, label);
+        let _ = AppendMenuW(sizes, toggle_flag(settings.size == px), id as usize, label);
     }
 
     let _ = AppendMenuW(
@@ -589,23 +654,28 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(
         menu,
         MF_POPUP,
+        study_menu.0 as usize,
+        w!("📚 Modo estudio (Pomodoro / Cronómetro)"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_POPUP,
         gestures.0 as usize,
         w!("✨ Hacer un gesto"),
     );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-    let toggle_flag = |v: bool| {
-        if v {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        }
-    };
     let _ = AppendMenuW(
         menu,
         toggle_flag(settings.auto_music),
         CMD_TOGGLE_AUTO_MUSIC as usize,
         w!("🎶 Detectar música automáticamente"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        toggle_flag(settings.auto_activity),
+        CMD_TOGGLE_AUTO_ACTIVITY as usize,
+        w!("🍿 Detectar series, WhatsApp y estudio"),
     );
     let _ = AppendMenuW(
         menu,
@@ -700,12 +770,30 @@ unsafe fn handle_menu_command(cmd: u32) {
             }
 
             match cmd {
+                CMD_STUDY_POMODORO => rt.model.start_pomodoro(area),
+                CMD_STUDY_STOPWATCH => rt.model.start_stopwatch(area),
+                CMD_STUDY_PAUSE_RESUME => rt.model.toggle_study_pause(),
+                CMD_STUDY_RESET => rt.model.reset_study_timer(),
+                CMD_STUDY_STOP => rt.model.stop_study_mode(area),
+
                 CMD_WAVE => {
                     rt.model
                         .trigger_gesture(CompanionState::Wave, true, area, &rt.character.manifest)
                 }
                 CMD_MUSIC_MANUAL => rt.model.trigger_gesture(
                     CompanionState::Music,
+                    false,
+                    area,
+                    &rt.character.manifest,
+                ),
+                CMD_POPCORN_MANUAL => rt.model.trigger_gesture(
+                    CompanionState::Watching,
+                    false,
+                    area,
+                    &rt.character.manifest,
+                ),
+                CMD_STUDY_POSE_MANUAL => rt.model.trigger_gesture(
+                    CompanionState::Studying,
                     false,
                     area,
                     &rt.character.manifest,
@@ -771,6 +859,21 @@ unsafe fn handle_menu_command(cmd: u32) {
                     if !rt.model.settings.auto_music
                         && rt.model.state == CompanionState::Music
                         && !rt.model.manual_music_mode
+                    {
+                        rt.model.enter_state(CompanionState::Idle, 3.5, area);
+                    }
+                }
+                CMD_TOGGLE_AUTO_ACTIVITY => {
+                    rt.model.settings.auto_activity = !rt.model.settings.auto_activity;
+                    rt.model.settings.save();
+                    if !rt.model.settings.auto_activity
+                        && matches!(
+                            rt.model.state,
+                            CompanionState::Watching | CompanionState::Studying
+                        )
+                        && !rt.model.manual_watching_mode
+                        && !rt.model.manual_study_pose
+                        && rt.model.study_mode == StudyTimerMode::Off
                     {
                         rt.model.enter_state(CompanionState::Idle, 3.5, area);
                     }

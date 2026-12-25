@@ -12,6 +12,9 @@ Coloca tus archivos PNG transparentes (recomendado `512x512`, personaje centrado
 - `drag.png` — Levantada al ser arrastrada con el ratón.
 - `music.png` — Con audífonos disfrutando música.
 - `music_hype.png` — Momento animado con audífonos (opcional; si falta usa `music.png`).
+- `popcorn.png` — Sentada comiendo palomitas mientras ves series o estados.
+- `study.png` — Sentada estudiando con libreta y lápiz.
+- `curious.png` — Mirada curiosa cuando trabajas o estudias.
 
 ## ¿Tus dibujos tienen fondo blanco?
 Usa el limpiador integrado en Rust para quitar el fondo blanco y normalizar automáticamente tus imágenes:

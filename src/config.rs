@@ -12,6 +12,7 @@ pub struct Settings {
     pub gravity: bool,
     pub show_bubbles: bool,
     pub auto_music: bool,
+    pub auto_activity: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +25,7 @@ impl Default for Settings {
             gravity: true,
             show_bubbles: true,
             auto_music: true,
+            auto_activity: true,
         }
     }
 }
