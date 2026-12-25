@@ -3,13 +3,14 @@
 //! pill HUD, and glyph-safe speech bubbles (zero broken emoji boxes).
 
 use fontdue::{Font, FontSettings};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
-    Rect, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
+    PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 use crate::character::LoadedCharacter;
-use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind};
+use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind, StudyHudInfo};
 
 pub struct Renderer {
     pixmap: Pixmap,
@@ -112,16 +113,14 @@ impl Renderer {
             draw_particle(&mut self.pixmap, p, opacity);
         }
 
-        // 4. Study Mode Timer HUD pill
+        // 4. Sleek Glassmorphic Study Mode HUD Card
         let mut hud_top_y = model.pad_top as f32 - 8.0;
-        if let Some((label, dot_col, progress)) = model.study_hud_label() {
-            if let Some(top_y) = draw_study_timer_pill(
+        if let Some(hud) = model.study_hud_info() {
+            if let Some(top_y) = draw_study_timer_card(
                 &mut self.pixmap,
                 self.font.as_ref(),
                 model,
-                &label,
-                dot_col,
-                progress,
+                &hud,
                 opacity,
             ) {
                 hud_top_y = top_y - 6.0;
@@ -147,86 +146,266 @@ impl Renderer {
     }
 }
 
-fn draw_study_timer_pill(
+fn draw_study_timer_card(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
     model: &CompanionModel,
-    label: &str,
-    dot_rgba: [u8; 4],
-    progress: Option<f32>,
+    hud: &StudyHudInfo,
     global_opacity: f32,
 ) -> Option<f32> {
     let font = font?;
-    let alpha = (242.0 * global_opacity).clamp(0.0, 255.0) as u8;
+    let alpha_f = global_opacity.clamp(0.0, 1.0);
+    let alpha = (244.0 * alpha_f) as u8;
     if alpha < 6 {
         return None;
     }
 
-    let font_px = 13.5f32;
-    let (glyphs, text_w) = layout_supported_glyphs(font, label, font_px);
-    let pw = pixmap.width() as f32;
-    let dot_space = 16.0f32;
-    let pad_h = 12.0f32;
-    let bw = (dot_space + text_w + pad_h * 2.0).min(pw - 10.0);
-    let bh = 28.0f32;
-    let bx = (pw - bw) * 0.5;
-    let by = (model.pad_top as f32 - bh - 4.0 + model.slide_offset_y * 0.5).max(34.0);
+    let sub_px = 9.0f32;
+    let time_px = 18.5f32;
+    let (sub_glyphs, sub_w) = layout_tracked_glyphs(font, hud.subtitle, sub_px, 1.45);
+    let (time_glyphs, time_w) = layout_supported_glyphs(font, &hud.time_text, time_px);
 
-    if let Some(path) = rounded_rect(bx, by, bw, bh, 13.0) {
+    let dial_size = 28.0f32;
+    let pad_l = 12.0f32;
+    let pad_r = 14.0f32;
+    let gap = 10.0f32;
+    let text_col_w = sub_w.max(time_w);
+    let pw = pixmap.width() as f32;
+
+    let bw = (pad_l + dial_size + gap + text_col_w + pad_r).clamp(124.0, pw - 10.0);
+    let bh = 46.0f32;
+    let bx = (pw - bw) * 0.5;
+    let by = (model.pad_top as f32 - bh - 6.0 + model.slide_offset_y * 0.5).max(36.0);
+
+    if let Some(shadow_path) = rounded_rect(bx, by + 3.0, bw, bh, 15.0) {
+        let mut sp = Paint::default();
+        sp.anti_alias = true;
+        sp.set_color(Color::from_rgba8(12, 6, 20, (105.0 * alpha_f) as u8));
+        pixmap.fill_path(&shadow_path, &sp, FillRule::Winding, Transform::identity(), None);
+    }
+
+    if let Some(card_path) = rounded_rect(bx, by, bw, bh, 15.0) {
         let mut fill = Paint::default();
         fill.anti_alias = true;
-        fill.set_color(Color::from_rgba8(34, 26, 42, alpha));
-        pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+        if let Some(grad) = LinearGradient::new(
+            Point::from_xy(bx, by),
+            Point::from_xy(bx, by + bh),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(32, 24, 44, alpha)),
+                GradientStop::new(1.0, Color::from_rgba8(20, 15, 28, alpha)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            fill.shader = grad;
+        } else {
+            fill.set_color(Color::from_rgba8(26, 20, 36, alpha));
+        }
+        pixmap.fill_path(&card_path, &fill, FillRule::Winding, Transform::identity(), None);
+
+        if let Some(rim_path) = rounded_rect(bx + 2.0, by + 1.2, bw - 4.0, bh * 0.45, 13.0) {
+            let mut rp = Paint::default();
+            rp.anti_alias = true;
+            rp.set_color(Color::from_rgba8(255, 245, 255, (18.0 * alpha_f) as u8));
+            pixmap.fill_path(&rim_path, &rp, FillRule::Winding, Transform::identity(), None);
+        }
 
         let mut border = Paint::default();
         border.anti_alias = true;
-        border.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
+        border.set_color(Color::from_rgba8(
+            hud.accent[0],
+            hud.accent[1],
+            hud.accent[2],
+            (210.0 * alpha_f) as u8,
+        ));
         let stroke = Stroke {
             width: 1.6,
             ..Default::default()
         };
-        pixmap.stroke_path(&path, &border, &stroke, Transform::identity(), None);
+        pixmap.stroke_path(&card_path, &border, &stroke, Transform::identity(), None);
     }
 
-    let dot_r = 4.2f32;
-    if let Some(rect) = Rect::from_xywh(
-        bx + pad_h,
-        by + (bh - dot_r * 2.0) * 0.5 - 1.0,
-        dot_r * 2.0,
-        dot_r * 2.0,
+    let dial_cx = bx + pad_l + dial_size * 0.5;
+    let dial_cy = by + (bh - 3.0) * 0.5;
+    let dial_r = 10.5f32;
+
+    if let Some(ring_rect) = Rect::from_xywh(
+        dial_cx - dial_r,
+        dial_cy - dial_r,
+        dial_r * 2.0,
+        dial_r * 2.0,
     ) {
-        if let Some(circle) = PathBuilder::from_oval(rect) {
-            let mut dp = Paint::default();
-            dp.anti_alias = true;
-            dp.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
-            pixmap.fill_path(&circle, &dp, FillRule::Winding, Transform::identity(), None);
+        if let Some(circle) = PathBuilder::from_oval(ring_rect) {
+            let mut bg = Paint::default();
+            bg.anti_alias = true;
+            bg.set_color(Color::from_rgba8(255, 255, 255, (32.0 * alpha_f) as u8));
+            let st = Stroke {
+                width: 2.6,
+                ..Default::default()
+            };
+            pixmap.stroke_path(&circle, &bg, &st, Transform::identity(), None);
         }
     }
 
-    if let Some(p) = progress {
-        let bar_w = (bw - 24.0) * p.clamp(0.0, 1.0);
-        if bar_w >= 2.0 {
-            if let Some(bar_path) = rounded_rect(bx + 12.0, by + bh - 4.2, bar_w, 2.4, 1.2) {
-                let mut bp = Paint::default();
-                bp.anti_alias = true;
-                bp.set_color(Color::from_rgba8(dot_rgba[0], dot_rgba[1], dot_rgba[2], alpha));
-                pixmap.fill_path(&bar_path, &bp, FillRule::Winding, Transform::identity(), None);
+    if hud.is_paused {
+        let mut pp = Paint::default();
+        pp.anti_alias = true;
+        pp.set_color(Color::from_rgba8(hud.accent[0], hud.accent[1], hud.accent[2], alpha));
+        for ox in [-3.4f32, 1.0f32] {
+            if let Some(bar) = rounded_rect(dial_cx + ox, dial_cy - 5.0, 2.5, 10.0, 1.2) {
+                pixmap.fill_path(&bar, &pp, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    } else if hud.is_stopwatch {
+        if let Some(crown) = rounded_rect(dial_cx - 2.6, dial_cy - dial_r - 3.6, 5.2, 2.4, 1.1) {
+            let mut cp = Paint::default();
+            cp.anti_alias = true;
+            cp.set_color(Color::from_rgba8(hud.accent[0], hud.accent[1], hud.accent[2], alpha));
+            pixmap.fill_path(&crown, &cp, FillRule::Winding, Transform::identity(), None);
+        }
+        draw_arc_stroke(
+            pixmap,
+            dial_cx,
+            dial_cy,
+            dial_r,
+            hud.progress.max(0.06),
+            hud.accent,
+            alpha,
+            2.6,
+        );
+        let ang = -FRAC_PI_2 + hud.progress * TAU;
+        let mut pb = PathBuilder::new();
+        pb.move_to(dial_cx, dial_cy);
+        pb.line_to(dial_cx + ang.cos() * (dial_r - 3.0), dial_cy + ang.sin() * (dial_r - 3.0));
+        if let Some(hand) = pb.finish() {
+            let mut hp = Paint::default();
+            hp.anti_alias = true;
+            hp.set_color(Color::from_rgba8(255, 248, 252, alpha));
+            let st = Stroke {
+                width: 1.9,
+                line_cap: LineCap::Round,
+                ..Default::default()
+            };
+            pixmap.stroke_path(&hand, &hp, &st, Transform::identity(), None);
+        }
+    } else {
+        draw_arc_stroke(
+            pixmap,
+            dial_cx,
+            dial_cy,
+            dial_r,
+            hud.progress.max(0.04),
+            hud.accent,
+            alpha,
+            2.8,
+        );
+        let pulse = 3.0 + (model.anim_time * 3.0).sin() * 0.7;
+        if let Some(dot_r) = Rect::from_xywh(dial_cx - pulse, dial_cy - pulse, pulse * 2.0, pulse * 2.0) {
+            if let Some(dot) = PathBuilder::from_oval(dot_r) {
+                let mut dp = Paint::default();
+                dp.anti_alias = true;
+                dp.set_color(Color::from_rgba8(hud.accent[0], hud.accent[1], hud.accent[2], alpha));
+                pixmap.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
             }
         }
     }
 
-    let start_x = bx + pad_h + dot_space;
-    let baseline_y = by + 18.0;
+    let text_x = bx + pad_l + dial_size + gap;
     blit_glyphs(
         pixmap,
-        &glyphs,
-        start_x,
-        baseline_y,
-        [248, 242, 250],
-        alpha as f32 / 255.0,
+        &sub_glyphs,
+        text_x,
+        by + 14.5,
+        [hud.accent_soft[0], hud.accent_soft[1], hud.accent_soft[2]],
+        alpha_f,
+    );
+    blit_glyphs(
+        pixmap,
+        &time_glyphs,
+        text_x,
+        by + 34.5,
+        [255, 249, 253],
+        alpha_f,
     );
 
+    let track_x = bx + 14.0;
+    let track_w = bw - 28.0;
+    let track_y = by + bh - 4.2;
+    if let Some(track) = rounded_rect(track_x, track_y, track_w, 2.2, 1.1) {
+        let mut tp = Paint::default();
+        tp.anti_alias = true;
+        tp.set_color(Color::from_rgba8(255, 255, 255, (24.0 * alpha_f) as u8));
+        pixmap.fill_path(&track, &tp, FillRule::Winding, Transform::identity(), None);
+    }
+    let fill_frac = hud.progress.clamp(0.03, 1.0);
+    if let Some(bar) = rounded_rect(track_x, track_y, track_w * fill_frac, 2.2, 1.1) {
+        let mut bp = Paint::default();
+        bp.anti_alias = true;
+        bp.set_color(Color::from_rgba8(hud.accent[0], hud.accent[1], hud.accent[2], alpha));
+        pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), None);
+    }
+
     Some(by)
+}
+
+fn draw_arc_stroke(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    fraction: f32,
+    rgba: [u8; 4],
+    alpha: u8,
+    width: f32,
+) {
+    let steps = ((fraction * 36.0).ceil() as usize).clamp(4, 48);
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let t = (i as f32 / steps as f32) * fraction.clamp(0.0, 1.0);
+        let ang = -FRAC_PI_2 + t * TAU;
+        let x = cx + ang.cos() * r;
+        let y = cy + ang.sin() * r;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], alpha));
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+fn layout_tracked_glyphs(
+    font: &Font,
+    text: &str,
+    font_px: f32,
+    tracking: f32,
+) -> (Vec<(f32, fontdue::Metrics, Vec<u8>)>, f32) {
+    let mut glyphs = Vec::with_capacity(text.chars().count());
+    let mut pen_x = 0.0f32;
+    let chars: Vec<char> = text.chars().collect();
+    for (idx, ch) in chars.iter().enumerate() {
+        if font.lookup_glyph_index(*ch) == 0 && !ch.is_whitespace() {
+            continue;
+        }
+        let (metrics, bitmap) = font.rasterize(*ch, font_px);
+        glyphs.push((pen_x, metrics, bitmap));
+        pen_x += metrics.advance_width;
+        if idx + 1 < chars.len() {
+            pen_x += tracking;
+        }
+    }
+    (glyphs, pen_x.max(0.0))
 }
 
 fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {

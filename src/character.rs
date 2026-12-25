@@ -29,6 +29,7 @@ pub enum SpriteKey {
     Popcorn,
     Study,
     Curious,
+    Peek,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +48,7 @@ pub struct CharacterSpritesConfig {
     pub popcorn: String,
     pub study: String,
     pub curious: String,
+    pub peek: String,
 }
 
 impl Default for CharacterSpritesConfig {
@@ -65,6 +67,7 @@ impl Default for CharacterSpritesConfig {
             popcorn: "sprites/popcorn.png".to_string(),
             study: "sprites/study.png".to_string(),
             curious: "sprites/curious.png".to_string(),
+            peek: "sprites/peek.png".to_string(),
         }
     }
 }
@@ -81,6 +84,7 @@ pub struct CharacterPhrases {
     pub pet: Vec<String>,
     pub drag: Vec<String>,
     pub wake: Vec<String>,
+    pub peek_caught: Vec<String>,
 }
 
 impl Default for CharacterPhrases {
@@ -129,6 +133,11 @@ impl Default for CharacterPhrases {
             wake: vec![
                 "Mmm... ¡ya desperté!".to_string(),
                 "¡Ups, me dormí!".to_string(),
+            ],
+            peek_caught: vec![
+                "¡Ups, me atrapaste!".to_string(),
+                "¡Yo no vi nada~!".to_string(),
+                "¡Solo miraba un poquito!".to_string(),
             ],
         }
     }
@@ -295,6 +304,7 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         (SpriteKey::Popcorn, &manifest.sprites.popcorn, "popcorn"),
         (SpriteKey::Study, &manifest.sprites.study, "study"),
         (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
+        (SpriteKey::Peek, &manifest.sprites.peek, "peek"),
     ];
 
     let mut normal = HashMap::new();

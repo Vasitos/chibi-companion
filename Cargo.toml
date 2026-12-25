@@ -1,6 +1,6 @@
 [package]
 name = "chibi-companion"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2021"
 license = "MIT"
 description = "Customizable native Rust desktop companion for Windows with custom character packs, live music detection, and built-in sprite prep."

@@ -25,9 +25,21 @@ pub enum CompanionState {
     Sleep,
     Music,
     Watching,
+    Peeking,
     Studying,
     Drag,
     Fall,
+}
+
+#[derive(Debug, Clone)]
+pub struct StudyHudInfo {
+    pub subtitle: &'static str,
+    pub time_text: String,
+    pub accent: [u8; 4],
+    pub accent_soft: [u8; 4],
+    pub is_stopwatch: bool,
+    pub is_paused: bool,
+    pub progress: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +119,7 @@ pub struct CompanionModel {
 
     pub manual_music_mode: bool,
     pub manual_watching_mode: bool,
+    pub manual_peeking_mode: bool,
     pub manual_study_pose: bool,
 
     pub study_mode: StudyTimerMode,
@@ -140,8 +153,8 @@ impl CompanionModel {
         let mut rng = rand::thread_rng();
         let mut m = Self {
             settings,
-            pad_x: 72,
-            pad_top: 96,
+            pad_x: 76,
+            pad_top: 112,
             pad_bottom: 16,
             state: CompanionState::IntroWave,
             state_timer: 0.0,
@@ -168,6 +181,7 @@ impl CompanionModel {
             study_pose_timer: 0.0,
             manual_music_mode: false,
             manual_watching_mode: false,
+            manual_peeking_mode: false,
             manual_study_pose: false,
             study_mode: StudyTimerMode::Off,
             study_running: false,
@@ -246,6 +260,7 @@ impl CompanionModel {
     fn clear_manual_modes(&mut self) {
         self.manual_music_mode = false;
         self.manual_watching_mode = false;
+        self.manual_peeking_mode = false;
         self.manual_study_pose = false;
     }
 
@@ -263,7 +278,7 @@ impl CompanionModel {
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
-        self.say_custom("Pomodoro 25 min! (Clic: pausar)", 2.8);
+        self.say_custom("¡A enfocarnos!", 2.4);
     }
 
     pub fn start_stopwatch(&mut self, area: WorkArea) {
@@ -277,7 +292,7 @@ impl CompanionModel {
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
-        self.say_custom("Cronometro iniciado! (Clic: pausar)", 2.8);
+        self.say_custom("¡Tiempo en marcha!", 2.4);
     }
 
     pub fn toggle_study_pause(&mut self) {
@@ -309,58 +324,73 @@ impl CompanionModel {
         if self.state == CompanionState::Studying {
             self.enter_state(CompanionState::Idle, 3.5, area);
         }
-        self.say_custom("Modo estudio finalizado!", 2.2);
+        self.say_custom("¡Buen trabajo~!", 2.2);
     }
 
-    pub fn study_hud_label(&self) -> Option<(String, [u8; 4], Option<f32>)> {
+    pub fn study_hud_info(&self) -> Option<StudyHudInfo> {
         if self.study_mode == StudyTimerMode::Off {
             return None;
         }
         let total = self.study_secs.max(0.0).ceil() as u32;
         let mins = total / 60;
         let secs = total % 60;
-        let (prefix, dot_color, progress) = match self.study_mode {
+        let time_text = format!("{mins:02}:{secs:02}");
+        let is_paused = !self.study_running;
+
+        match self.study_mode {
             StudyTimerMode::PomodoroFocus => {
                 let p = 1.0 - (self.study_secs / POMODORO_FOCUS_SECS).clamp(0.0, 1.0);
-                let col = if self.study_running {
-                    [240, 100, 120, 255]
+                let (accent, accent_soft, subtitle) = if is_paused {
+                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
                 } else {
-                    [245, 185, 82, 255]
+                    ([255, 107, 139, 255], [255, 176, 194, 255], "ENFOQUE")
                 };
-                (
-                    if self.study_running { "POMO" } else { "PAUSA" },
-                    col,
-                    Some(p),
-                )
+                Some(StudyHudInfo {
+                    subtitle,
+                    time_text,
+                    accent,
+                    accent_soft,
+                    is_stopwatch: false,
+                    is_paused,
+                    progress: p,
+                })
             }
             StudyTimerMode::PomodoroBreak => {
                 let p = 1.0 - (self.study_secs / POMODORO_BREAK_SECS).clamp(0.0, 1.0);
-                let col = if self.study_running {
-                    [82, 209, 150, 255]
+                let (accent, accent_soft, subtitle) = if is_paused {
+                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
                 } else {
-                    [245, 185, 82, 255]
+                    ([76, 224, 168, 255], [160, 245, 214, 255], "DESCANSO")
                 };
-                (
-                    if self.study_running { "DESC" } else { "PAUSA" },
-                    col,
-                    Some(p),
-                )
+                Some(StudyHudInfo {
+                    subtitle,
+                    time_text,
+                    accent,
+                    accent_soft,
+                    is_stopwatch: false,
+                    is_paused,
+                    progress: p,
+                })
             }
             StudyTimerMode::Stopwatch => {
-                let col = if self.study_running {
-                    [100, 181, 246, 255]
+                let sweep = (self.study_secs % 60.0) / 60.0;
+                let (accent, accent_soft, subtitle) = if is_paused {
+                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
                 } else {
-                    [245, 185, 82, 255]
+                    ([124, 168, 255, 255], [190, 212, 255, 255], "TIEMPO")
                 };
-                (
-                    if self.study_running { "CRON" } else { "PAUSA" },
-                    col,
-                    None,
-                )
+                Some(StudyHudInfo {
+                    subtitle,
+                    time_text,
+                    accent,
+                    accent_soft,
+                    is_stopwatch: true,
+                    is_paused,
+                    progress: sweep,
+                })
             }
-            StudyTimerMode::Off => return None,
-        };
-        Some((format!("{prefix} {mins:02}:{secs:02}"), dot_color, progress))
+            StudyTimerMode::Off => None,
+        }
     }
 
     pub fn enter_state(&mut self, next: CompanionState, duration: f32, area: WorkArea) {
@@ -374,6 +404,9 @@ impl CompanionModel {
         }
         if next != CompanionState::Watching {
             self.manual_watching_mode = false;
+        }
+        if next != CompanionState::Peeking {
+            self.manual_peeking_mode = false;
         }
         if next != CompanionState::Studying {
             self.manual_study_pose = false;
@@ -458,6 +491,16 @@ impl CompanionModel {
                 self.bubble_timer = 0.0;
                 self.trigger_squash(1.08, 0.92);
             }
+            CompanionState::Peeking => {
+                if self.state == CompanionState::Peeking && self.manual_peeking_mode {
+                    self.manual_peeking_mode = false;
+                    self.enter_state(CompanionState::Idle, rng.gen_range(3.0..5.5), area);
+                    return;
+                }
+                self.enter_state(CompanionState::Peeking, 9999.0, area);
+                self.manual_peeking_mode = true;
+                self.trigger_squash(0.94, 1.08);
+            }
             CompanionState::Studying => {
                 if self.state == CompanionState::Studying
                     && self.manual_study_pose
@@ -531,6 +574,10 @@ impl CompanionModel {
         } else if self.state == CompanionState::Watching {
             self.trigger_squash(1.08, 0.92);
             self.spawn_burst(ParticleKind::Sparkle, 3);
+        } else if self.state == CompanionState::Peeking {
+            self.trigger_squash(0.88, 1.16);
+            self.spawn_burst(ParticleKind::Sparkle, 4);
+            self.say(&manifest.phrases.peek_caught, 2.5);
         } else if self.state == CompanionState::Sleep {
             self.trigger_gesture(CompanionState::Wave, false, area, manifest);
             self.say(&manifest.phrases.wake, 2.6);
@@ -702,8 +749,10 @@ impl CompanionModel {
         }
 
         // Smart Activity Auto-Detection
-        let manual_locked =
-            self.manual_music_mode || self.manual_watching_mode || self.manual_study_pose;
+        let manual_locked = self.manual_music_mode
+            || self.manual_watching_mode
+            || self.manual_peeking_mode
+            || self.manual_study_pose;
 
         if !manual_locked
             && !matches!(
@@ -719,6 +768,9 @@ impl CompanionModel {
                     Some(CompanionState::Watching)
                 }
                 ActivityKind::Music if self.settings.auto_music => Some(CompanionState::Music),
+                ActivityKind::Chatting if self.settings.auto_activity => {
+                    Some(CompanionState::Peeking)
+                }
                 ActivityKind::Studying if self.settings.auto_activity => {
                     Some(CompanionState::Studying)
                 }
@@ -750,6 +802,10 @@ impl CompanionModel {
                             self.bubble_timer = 0.0;
                             self.trigger_squash(1.08, 0.92);
                         }
+                        CompanionState::Peeking => {
+                            self.bubble_timer = 0.0;
+                            self.trigger_squash(0.94, 1.08);
+                        }
                         CompanionState::Studying => {
                             self.trigger_squash(1.05, 0.95);
                         }
@@ -758,7 +814,10 @@ impl CompanionModel {
                 }
             } else if matches!(
                 self.state,
-                CompanionState::Music | CompanionState::Watching | CompanionState::Studying
+                CompanionState::Music
+                    | CompanionState::Watching
+                    | CompanionState::Peeking
+                    | CompanionState::Studying
             ) {
                 self.trigger_squash(1.06, 0.94);
                 let dur = rand::thread_rng().gen_range(2.5..5.0);
@@ -861,6 +920,16 @@ impl CompanionModel {
                 let munch = ((self.anim_time * 3.2).sin().max(0.0)).powi(3);
                 self.target_squash_x = 1.0 + munch * 0.028;
                 self.target_squash_y = 1.0 - munch * 0.025;
+            }
+            CompanionState::Peeking => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                let sway = (self.anim_time * 2.2).sin();
+                self.tilt_deg = -4.5 + sway * 4.2;
+                let tiptoe = ((self.anim_time * 1.6).sin().max(0.0)).powi(2);
+                self.hop_offset_y = -tiptoe * 5.0;
+                self.target_squash_x = 1.0 - tiptoe * 0.02;
+                self.target_squash_y = 1.0 + tiptoe * 0.03;
             }
             CompanionState::Studying => {
                 self.visual_opacity = 1.0;
@@ -1051,6 +1120,7 @@ impl CompanionModel {
                 (k, false)
             }
             CompanionState::Watching => (SpriteKey::Popcorn, false),
+            CompanionState::Peeking => (SpriteKey::Peek, false),
             CompanionState::Studying => {
                 let k = if self.study_pose_timer >= 10.0 {
                     SpriteKey::Curious

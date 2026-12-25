@@ -47,12 +47,13 @@ const TRAY_UID: u32 = 1002;
 const CMD_WAVE: u32 = 101;
 const CMD_MUSIC_MANUAL: u32 = 102;
 const CMD_POPCORN_MANUAL: u32 = 103;
-const CMD_STUDY_POSE_MANUAL: u32 = 104;
-const CMD_HAPPY: u32 = 105;
-const CMD_WINK: u32 = 106;
-const CMD_DANCE: u32 = 107;
-const CMD_SLEEP: u32 = 108;
-const CMD_WALK: u32 = 109;
+const CMD_PEEK_MANUAL: u32 = 104;
+const CMD_STUDY_POSE_MANUAL: u32 = 105;
+const CMD_HAPPY: u32 = 106;
+const CMD_WINK: u32 = 107;
+const CMD_DANCE: u32 = 108;
+const CMD_SLEEP: u32 = 109;
+const CMD_WALK: u32 = 110;
 
 const CMD_STUDY_POMODORO: u32 = 151;
 const CMD_STUDY_STOPWATCH: u32 = 152;
@@ -611,6 +612,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(
         gestures,
         MF_STRING,
+        CMD_PEEK_MANUAL as usize,
+        w!("👀 Espiar chat (curiosa)"),
+    );
+    let _ = AppendMenuW(
+        gestures,
+        MF_STRING,
         CMD_STUDY_POSE_MANUAL as usize,
         w!("📖 Pose de estudio / curiosidad"),
     );
@@ -675,7 +682,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         menu,
         toggle_flag(settings.auto_activity),
         CMD_TOGGLE_AUTO_ACTIVITY as usize,
-        w!("🍿 Detectar series, WhatsApp y estudio"),
+        w!("🍿 Detectar series, chats y estudio"),
     );
     let _ = AppendMenuW(
         menu,
@@ -792,6 +799,12 @@ unsafe fn handle_menu_command(cmd: u32) {
                     area,
                     &rt.character.manifest,
                 ),
+                CMD_PEEK_MANUAL => rt.model.trigger_gesture(
+                    CompanionState::Peeking,
+                    false,
+                    area,
+                    &rt.character.manifest,
+                ),
                 CMD_STUDY_POSE_MANUAL => rt.model.trigger_gesture(
                     CompanionState::Studying,
                     false,
@@ -869,9 +882,12 @@ unsafe fn handle_menu_command(cmd: u32) {
                     if !rt.model.settings.auto_activity
                         && matches!(
                             rt.model.state,
-                            CompanionState::Watching | CompanionState::Studying
+                            CompanionState::Watching
+                                | CompanionState::Peeking
+                                | CompanionState::Studying
                         )
                         && !rt.model.manual_watching_mode
+                        && !rt.model.manual_peeking_mode
                         && !rt.model.manual_study_pose
                         && rt.model.study_mode == StudyTimerMode::Off
                     {

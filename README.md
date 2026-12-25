@@ -16,10 +16,11 @@ Una compañera de escritorio ligera, nativa para **Windows 10/11**, escrita **10
 - **Detección inteligente de actividad**:
   - **Música 🎧**: detecta apps dedicadas (YouTube Music / `ytm-rs`, Spotify, Apple Music, Tidal, Deezer, etc.) y sitios de música en navegador para ponerse audífonos en silencio al ritmo del audio.
   - **Series, videos y WhatsApp 🍿**: si estás viendo series/anime/videos en Chrome o mirando estados en WhatsApp, **no** activa música: se sienta a comer palomitas contigo.
+  - **Chats (WhatsApp, Discord, Telegram, etc.) 👀**: si estás chateando, se asoma de forma torpe y tierna espiando la conversación (`peek.png`); si la haces clic mientras espía, se sobresalta adorablemente.
   - **Trabajo y estudio 📖**: si detecta editores de código, documentos, PDFs o pestañas de estudio, alterna entre sus poses de estudio y curiosidad.
 - **Modo estudio interactivo (Pomodoro + Cronómetro) 🍅⏱**:
   - Actívalo desde el menú clic derecho → **`📚 Modo estudio`**.
-  - Muestra un HUD flotante compacto sobre su cabeza (`POMO 25:00`, `DESC 05:00` o `CRON 00:00`).
+  - Muestra una tarjeta flotante estilo *glass* sobre su cabeza con dial animado (anillo radial en Pomodoro / manecilla viva en Cronómetro) y etiquetas limpias (`ENFOQUE`, `DESCANSO`, `TIEMPO`, `PAUSADO`).
   - **1 clic sobre ella**: pausa o reanuda el temporizador. **Doble clic**: cambia al instante entre Pomodoro y Cronómetro.
 - **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabecita y efecto péndulo con gravedad al arrastrarla.
 - **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512x512` transparentes y alineados con un solo comando.
@@ -51,7 +52,7 @@ Copy-Item .\target\release\ChibiCompanion.exe .\ChibiCompanion.exe -Force
 3. Edita `character.toml` con el nombre, autor y frases de tu personaje.
 4. Coloca tus PNG transparentes dentro de `characters/mi-chibi/sprites/`:
    - `idle.png` **(único obligatorio)**
-   - Opcionales: `blink.png`, `wave.png`, `walk.png`, `happy.png`, `sleep.png`, `wink.png`, `drag.png`, `music.png`, `music_hype.png`, `popcorn.png`, `study.png`, `curious.png`
+   - Opcionales: `blink.png`, `wave.png`, `walk.png`, `happy.png`, `sleep.png`, `wink.png`, `drag.png`, `music.png`, `music_hype.png`, `popcorn.png`, `study.png`, `curious.png`, `peek.png`
 5. Haz clic derecho → **`🎭 Cambiar personaje`** → **`🔄 Recargar personajes`** y selecciónalo.
 
 ### Preparar sprites automáticamente (quitar fondo blanco)

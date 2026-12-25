@@ -19,6 +19,7 @@ music_hype = "sprites/music_hype.png"
 popcorn = "sprites/popcorn.png"
 study = "sprites/study.png"
 curious = "sprites/curious.png"
+peek = "sprites/peek.png"
 
 [phrases]
 intro = ["¡Brillando por aquí!", "¡Hola! ¡Qué gran día!"]

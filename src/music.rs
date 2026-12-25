@@ -37,6 +37,7 @@ pub enum ActivityKind {
     None,
     Music,
     Watching,
+    Chatting,
     Studying,
 }
 
@@ -154,6 +155,32 @@ const WATCHING_TITLE_KEYWORDS: &[&str] = &[
     "episodio",
     "temporada",
     "tiktok",
+];
+
+const CHAT_PROCESSES: &[&str] = &[
+    "whatsapp.exe",
+    "whatsapp.root.exe",
+    "discord.exe",
+    "telegram.exe",
+    "slack.exe",
+    "ms-teams.exe",
+    "teams.exe",
+    "messenger.exe",
+    "signal.exe",
+    "viber.exe",
+    "skype.exe",
+];
+
+const CHAT_TITLE_KEYWORDS: &[&str] = &[
+    "whatsapp",
+    "discord",
+    "telegram",
+    "messenger",
+    "microsoft teams",
+    "slack",
+    "instagram • chats",
+    "direct •",
+    "mensajes",
 ];
 
 const STUDY_WORK_PROCESSES: &[&str] = &[
@@ -374,7 +401,7 @@ pub fn classify_activity(
     let fg_title_l = fg_title.to_lowercase();
     let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
 
-    // 1. WhatsApp in foreground with active audio (viewing statuses / voice-video stories) -> Popcorn!
+    // 1. WhatsApp in foreground with active audio/media -> Watching statuses (Popcorn!)
     if is_whatsapp_fg && (peak > 0.004 || !playing_sessions.is_empty()) {
         return (
             ActivityKind::Watching,
@@ -448,7 +475,18 @@ pub fn classify_activity(
         );
     }
 
-    // 4. Work / Study apps or browser study tabs -> Studying / Curious!
+    // 4. Messaging / Chat apps (WhatsApp, Discord, Telegram, Messenger, Slack, Teams...) -> Clumsy cute peeking!
+    let is_chat_proc = CHAT_PROCESSES.iter().any(|p| fg_app_l == *p) || fg_app_l.contains("whatsapp");
+    let is_chat_title = CHAT_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k));
+    if is_chat_proc || is_chat_title {
+        return (
+            ActivityKind::Chatting,
+            fg_app.to_string(),
+            fg_title.to_string(),
+        );
+    }
+
+    // 5. Work / Study apps or browser study tabs -> Studying / Curious!
     let is_study_proc = STUDY_WORK_PROCESSES.iter().any(|p| fg_app_l == *p);
     let is_study_title = STUDY_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k));
     if is_study_proc || is_study_title {
@@ -632,6 +670,21 @@ mod tests {
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.3, "code.exe", "main.rs - VS Code");
         assert_eq!(kind, ActivityKind::Music);
+    }
+
+    #[test]
+    fn whatsapp_chatting_triggers_peeking_and_status_triggers_popcorn() {
+        let (chat_kind, _, _) = classify_activity(&[], 0.0, "WhatsApp.exe", "WhatsApp");
+        assert_eq!(chat_kind, ActivityKind::Chatting);
+
+        let (web_chat, _, _) = classify_activity(&[], 0.0, "chrome.exe", "(2) WhatsApp - Google Chrome");
+        assert_eq!(web_chat, ActivityKind::Chatting);
+
+        let (discord_chat, _, _) = classify_activity(&[], 0.0, "Discord.exe", "#general - Discord");
+        assert_eq!(discord_chat, ActivityKind::Chatting);
+
+        let (status_kind, _, _) = classify_activity(&[], 0.12, "WhatsApp.exe", "WhatsApp");
+        assert_eq!(status_kind, ActivityKind::Watching);
     }
 
     #[test]
