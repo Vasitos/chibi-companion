@@ -295,6 +295,66 @@ impl CompanionModel {
             && !self.closing
     }
 
+    /// True when the companion is completely transparent and not mid-intro fade-in.
+    pub fn is_visually_hidden(&self) -> bool {
+        self.visual_opacity <= 0.002 && self.state != CompanionState::IntroWave
+    }
+
+    /// Adaptive frame interval in milliseconds:
+    /// - `250` ms (4 FPS) when visually hidden
+    /// - `16` ms (60 FPS) during high-motion states, active particles, fading bubbles,
+    ///   unsettled squash/tilt/hop/slide physics, or running Stopwatch
+    /// - `66` ms (15 FPS) during calm `Sleep`
+    /// - `50` ms (20 FPS) during calm resting/activity states
+    pub fn recommended_frame_interval_ms(&self) -> u32 {
+        if self.is_visually_hidden() {
+            return 250;
+        }
+
+        let has_active_motion = !self.particles.is_empty()
+            || (self.study_mode == StudyTimerMode::Stopwatch && self.study_running)
+            || (self.bubble_timer > 0.0 && self.bubble_timer < 0.5)
+            || (self.squash_x - 1.0).abs() > 0.005
+            || (self.squash_y - 1.0).abs() > 0.005
+            || self.tilt_deg.abs() > 0.1
+            || self.hop_offset_y.abs() > 0.2
+            || self.slide_offset_y.abs() > 0.2;
+
+        if has_active_motion {
+            return 16;
+        }
+
+        match self.state {
+            CompanionState::Sleep => 66,
+            CompanionState::Idle
+            | CompanionState::SittingIdle
+            | CompanionState::Relax
+            | CompanionState::Drinking
+            | CompanionState::Snack
+            | CompanionState::Music
+            | CompanionState::Watching
+            | CompanionState::Peeking
+            | CompanionState::Studying
+            | CompanionState::Gaming => 50,
+            CompanionState::IntroWave
+            | CompanionState::OutroWave
+            | CompanionState::Walk
+            | CompanionState::Run
+            | CompanionState::Wave
+            | CompanionState::Happy
+            | CompanionState::Jump
+            | CompanionState::Wink
+            | CompanionState::Shy
+            | CompanionState::Pout
+            | CompanionState::Angry
+            | CompanionState::Surprised
+            | CompanionState::Cry
+            | CompanionState::Dance
+            | CompanionState::Drag
+            | CompanionState::Fall => 16,
+        }
+    }
+
     /// High-level privacy-safe Spanish activity label shared over E2EE Chibi Link
     /// (never leaks window titles, file names, or URLs).
     pub fn current_activity_label(&self) -> &'static str {
@@ -1804,5 +1864,109 @@ mod tests {
         model.tick(0.016, area, &gaming, &manifest);
         assert_eq!(model.state, CompanionState::Gaming);
         assert_eq!(model.current_sprite().0, SpriteKey::Gaming);
+    }
+
+    #[test]
+    fn adaptive_frame_interval_matches_activity_tiers() {
+        let manifest = CharacterManifest::default();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+
+        // IntroWave starts at visual_opacity = 0.0, must NOT be treated as visually hidden.
+        assert_eq!(model.state, CompanionState::IntroWave);
+        assert_eq!(model.visual_opacity, 0.0);
+        assert!(!model.is_visually_hidden());
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
+
+        // Helper closure to settle transient physics/particles/bubbles.
+        let settle = |m: &mut CompanionModel| {
+            m.particles.clear();
+            m.bubble_timer = 0.0;
+            m.squash_x = 1.0;
+            m.squash_y = 1.0;
+            m.tilt_deg = 0.0;
+            m.hop_offset_y = 0.0;
+            m.slide_offset_y = 0.0;
+            m.study_mode = StudyTimerMode::Off;
+            m.study_running = false;
+        };
+
+        // Hidden (visual_opacity <= 0.002, non-IntroWave) -> 250 ms (4 FPS)
+        model.state = CompanionState::Idle;
+        model.visual_opacity = 0.0;
+        settle(&mut model);
+        assert!(model.is_visually_hidden());
+        assert_eq!(model.recommended_frame_interval_ms(), 250);
+
+        // Sleep (visible, settled) -> 66 ms (15 FPS)
+        model.state = CompanionState::Sleep;
+        model.visual_opacity = 1.0;
+        settle(&mut model);
+        assert!(!model.is_visually_hidden());
+        assert_eq!(model.recommended_frame_interval_ms(), 66);
+
+        // Calm idle (visible, settled) -> 50 ms (20 FPS)
+        model.state = CompanionState::Idle;
+        settle(&mut model);
+        assert_eq!(model.recommended_frame_interval_ms(), 50);
+
+        // Other calm resting/activity states when settled -> 50 ms
+        for calm_state in [
+            CompanionState::SittingIdle,
+            CompanionState::Relax,
+            CompanionState::Drinking,
+            CompanionState::Snack,
+            CompanionState::Music,
+            CompanionState::Watching,
+            CompanionState::Peeking,
+            CompanionState::Studying,
+            CompanionState::Gaming,
+        ] {
+            model.state = calm_state;
+            settle(&mut model);
+            assert_eq!(
+                model.recommended_frame_interval_ms(),
+                50,
+                "expected 50ms for calm state {calm_state:?}"
+            );
+        }
+
+        // High-motion states -> 16 ms (60 FPS)
+        for active_state in [
+            CompanionState::Walk,
+            CompanionState::Drag,
+            CompanionState::Fall,
+        ] {
+            model.state = active_state;
+            settle(&mut model);
+            assert_eq!(
+                model.recommended_frame_interval_ms(),
+                16,
+                "expected 16ms for active state {active_state:?}"
+            );
+        }
+
+        // Calm idle with active particle -> 16 ms
+        model.state = CompanionState::Idle;
+        settle(&mut model);
+        model.spawn_burst(ParticleKind::Heart, 1);
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
+
+        // Calm idle with fading bubble -> 16 ms
+        settle(&mut model);
+        model.bubble_timer = 0.3;
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
+
+        // Calm study with Stopwatch running -> 16 ms
+        model.state = CompanionState::Studying;
+        settle(&mut model);
+        model.study_mode = StudyTimerMode::Stopwatch;
+        model.study_running = true;
+        assert_eq!(model.recommended_frame_interval_ms(), 16);
     }
 }

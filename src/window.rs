@@ -202,6 +202,8 @@ struct AppRuntime {
     link: ChibiLinkClient,
     tray_icon: Option<HICON>,
     last_tick: Instant,
+    current_timer_ms: u32,
+    last_frame_blank: bool,
 
     dragging: bool,
     drag_moved: bool,
@@ -302,6 +304,8 @@ pub fn run_app() {
             link,
             tray_icon,
             last_tick: Instant::now(),
+            current_timer_ms: 16,
+            last_frame_blank: false,
             dragging: false,
             drag_moved: false,
             drag_start_pt: POINT::default(),
@@ -475,6 +479,11 @@ unsafe fn on_tick() {
                 should_destroy = Some(rt.hwnd);
                 return;
             }
+            let next_ms = rt.model.recommended_frame_interval_ms();
+            if next_ms != rt.current_timer_ms {
+                SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
+                rt.current_timer_ms = next_ms;
+            }
             present_frame(rt);
         }
     });
@@ -492,6 +501,11 @@ unsafe fn render_current_frame() {
 }
 
 unsafe fn present_frame(rt: &mut AppRuntime) {
+    let hidden = rt.model.is_visually_hidden();
+    if hidden && rt.last_frame_blank {
+        return;
+    }
+
     let w = rt.model.window_width();
     let h = rt.model.window_height();
     if rt.dib.width != w || rt.dib.height != h {
@@ -501,6 +515,7 @@ unsafe fn present_frame(rt: &mut AppRuntime) {
 
     rt.renderer
         .render(&rt.model, &rt.character, rt.dib.slice_mut());
+    rt.last_frame_blank = hidden;
 
     let dst_pt = POINT {
         x: rt.model.pos_x.round() as i32,

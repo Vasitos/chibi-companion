@@ -46,7 +46,6 @@ use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode,
 use crate::theme::ThemeId;
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 struct UnixApp {
     window: Option<Rc<Window>>,
@@ -63,6 +62,7 @@ struct UnixApp {
     link: ChibiLinkClient,
 
     last_tick: Instant,
+    last_frame_blank: bool,
     last_click_time: Option<Instant>,
     cursor_local: (f32, f32),
     left_down: bool,
@@ -121,6 +121,7 @@ impl UnixApp {
             calendar,
             link,
             last_tick: Instant::now(),
+            last_frame_blank: false,
             last_click_time: None,
             cursor_local: (0.0, 0.0),
             left_down: false,
@@ -154,6 +155,11 @@ impl UnixApp {
     }
 
     fn present_frame(&mut self) {
+        let hidden = self.model.is_visually_hidden();
+        if hidden && self.last_frame_blank {
+            return;
+        }
+
         let w = self.model.window_width().max(1) as u32;
         let h = self.model.window_height().max(1) as u32;
         self.renderer.resize(w, h);
@@ -176,6 +182,7 @@ impl UnixApp {
                     self.renderer
                         .render_to_argb_u32(&self.model, &self.character, &mut buffer);
                     let _ = buffer.present();
+                    self.last_frame_blank = hidden;
                 }
             }
         }
@@ -442,8 +449,10 @@ impl ApplicationHandler for UnixApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let frame_interval =
+            Duration::from_millis(self.model.recommended_frame_interval_ms() as u64);
         let elapsed = now.saturating_duration_since(self.last_tick);
-        if elapsed >= FRAME_INTERVAL {
+        if elapsed >= frame_interval {
             let dt = elapsed.as_secs_f32();
             self.last_tick = now;
 
@@ -497,12 +506,16 @@ impl ApplicationHandler for UnixApp {
                 return;
             }
 
-            if let Some(win) = &self.window {
-                win.request_redraw();
+            if !(self.model.is_visually_hidden() && self.last_frame_blank) {
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + FRAME_INTERVAL));
+            let next_interval =
+                Duration::from_millis(self.model.recommended_frame_interval_ms() as u64);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + next_interval));
         } else {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + FRAME_INTERVAL));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + frame_interval));
         }
     }
 }
