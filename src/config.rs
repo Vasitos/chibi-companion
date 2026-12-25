@@ -13,6 +13,9 @@ pub struct Settings {
     pub show_bubbles: bool,
     pub auto_music: bool,
     pub auto_activity: bool,
+    pub pomodoro_focus_mins: u32,
+    pub pomodoro_break_mins: u32,
+    pub timer_mins: u32,
 }
 
 impl Default for Settings {
@@ -26,6 +29,9 @@ impl Default for Settings {
             show_bubbles: true,
             auto_music: true,
             auto_activity: true,
+            pomodoro_focus_mins: 25,
+            pomodoro_break_mins: 5,
+            timer_mins: 10,
         }
     }
 }

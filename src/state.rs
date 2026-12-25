@@ -9,9 +9,6 @@ use crate::character::{CharacterManifest, SpriteKey};
 use crate::config::Settings;
 use crate::music::{ActivityKind, ActivityStatus};
 
-pub const POMODORO_FOCUS_SECS: f32 = 25.0 * 60.0;
-pub const POMODORO_BREAK_SECS: f32 = 5.0 * 60.0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionState {
     IntroWave,
@@ -47,6 +44,7 @@ pub enum StudyTimerMode {
     Off,
     PomodoroFocus,
     PomodoroBreak,
+    Countdown,
     Stopwatch,
 }
 
@@ -125,7 +123,9 @@ pub struct CompanionModel {
     pub study_mode: StudyTimerMode,
     pub study_running: bool,
     pub study_secs: f32,
+    pub countdown_total_secs: f32,
     pub pomodoro_completed: u32,
+    pub timer_just_finished: bool,
 
     pub hop_offset_y: f32,
     pub tilt_deg: f32,
@@ -186,7 +186,9 @@ impl CompanionModel {
             study_mode: StudyTimerMode::Off,
             study_running: false,
             study_secs: 0.0,
+            countdown_total_secs: 600.0,
             pomodoro_completed: 0,
+            timer_just_finished: false,
             hop_offset_y: 0.0,
             tilt_deg: 0.0,
             squash_x: 1.0,
@@ -265,20 +267,53 @@ impl CompanionModel {
     }
 
     // ------------------------------------------------------------------
-    // Study Mode (Pomodoro & Cronómetro)
+    // Study & Timer Mode (Pomodoro, Temporizador & Cronómetro)
     // ------------------------------------------------------------------
+    pub fn pomodoro_focus_secs(&self) -> f32 {
+        (self.settings.pomodoro_focus_mins.clamp(1, 180) as f32) * 60.0
+    }
+
+    pub fn pomodoro_break_secs(&self) -> f32 {
+        (self.settings.pomodoro_break_mins.clamp(1, 60) as f32) * 60.0
+    }
+
     pub fn start_pomodoro(&mut self, area: WorkArea) {
         if self.closing {
             return;
         }
         self.clear_manual_modes();
         self.study_mode = StudyTimerMode::PomodoroFocus;
-        self.study_secs = POMODORO_FOCUS_SECS;
+        self.study_secs = self.pomodoro_focus_secs();
         self.study_running = true;
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
         self.say_custom("¡A enfocarnos!", 2.4);
+    }
+
+    pub fn start_pomodoro_custom(&mut self, focus_mins: u32, break_mins: u32, area: WorkArea) {
+        self.settings.pomodoro_focus_mins = focus_mins.clamp(1, 180);
+        self.settings.pomodoro_break_mins = break_mins.clamp(1, 60);
+        self.settings.save();
+        self.start_pomodoro(area);
+    }
+
+    pub fn start_countdown(&mut self, total_secs: f32, area: WorkArea) {
+        if self.closing {
+            return;
+        }
+        let clamped = total_secs.clamp(5.0, 180.0 * 60.0);
+        self.clear_manual_modes();
+        self.study_mode = StudyTimerMode::Countdown;
+        self.countdown_total_secs = clamped;
+        self.study_secs = clamped;
+        self.study_running = true;
+        self.settings.timer_mins = ((clamped / 60.0).round() as u32).clamp(1, 180);
+        self.settings.save();
+        self.enter_state(CompanionState::Studying, 9999.0, area);
+        self.trigger_squash(0.92, 1.10);
+        self.spawn_burst(ParticleKind::Sparkle, 4);
+        self.say_custom("¡Temporizador listo!", 2.4);
     }
 
     pub fn start_stopwatch(&mut self, area: WorkArea) {
@@ -299,6 +334,13 @@ impl CompanionModel {
         if self.study_mode == StudyTimerMode::Off {
             return;
         }
+        if self.study_mode == StudyTimerMode::Countdown && self.study_secs <= 0.0 {
+            self.study_secs = self.countdown_total_secs.max(5.0);
+            self.study_running = true;
+            self.trigger_squash(0.92, 1.10);
+            self.spawn_burst(ParticleKind::Sparkle, 3);
+            return;
+        }
         self.study_running = !self.study_running;
         self.trigger_squash(1.08, 0.92);
         if self.study_running {
@@ -308,8 +350,9 @@ impl CompanionModel {
 
     pub fn reset_study_timer(&mut self) {
         match self.study_mode {
-            StudyTimerMode::PomodoroFocus => self.study_secs = POMODORO_FOCUS_SECS,
-            StudyTimerMode::PomodoroBreak => self.study_secs = POMODORO_BREAK_SECS,
+            StudyTimerMode::PomodoroFocus => self.study_secs = self.pomodoro_focus_secs(),
+            StudyTimerMode::PomodoroBreak => self.study_secs = self.pomodoro_break_secs(),
+            StudyTimerMode::Countdown => self.study_secs = self.countdown_total_secs.max(5.0),
             StudyTimerMode::Stopwatch => self.study_secs = 0.0,
             StudyTimerMode::Off => {}
         }
@@ -339,7 +382,7 @@ impl CompanionModel {
 
         match self.study_mode {
             StudyTimerMode::PomodoroFocus => {
-                let p = 1.0 - (self.study_secs / POMODORO_FOCUS_SECS).clamp(0.0, 1.0);
+                let p = 1.0 - (self.study_secs / self.pomodoro_focus_secs()).clamp(0.0, 1.0);
                 let (accent, accent_soft, subtitle) = if is_paused {
                     ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
                 } else {
@@ -356,11 +399,31 @@ impl CompanionModel {
                 })
             }
             StudyTimerMode::PomodoroBreak => {
-                let p = 1.0 - (self.study_secs / POMODORO_BREAK_SECS).clamp(0.0, 1.0);
+                let p = 1.0 - (self.study_secs / self.pomodoro_break_secs()).clamp(0.0, 1.0);
                 let (accent, accent_soft, subtitle) = if is_paused {
                     ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
                 } else {
                     ([76, 224, 168, 255], [160, 245, 214, 255], "DESCANSO")
+                };
+                Some(StudyHudInfo {
+                    subtitle,
+                    time_text,
+                    accent,
+                    accent_soft,
+                    is_stopwatch: false,
+                    is_paused,
+                    progress: p,
+                })
+            }
+            StudyTimerMode::Countdown => {
+                let denom = self.countdown_total_secs.max(1.0);
+                let p = 1.0 - (self.study_secs / denom).clamp(0.0, 1.0);
+                let (accent, accent_soft, subtitle) = if self.study_secs <= 0.0 {
+                    ([82, 224, 170, 255], [176, 248, 220, 255], "LISTO")
+                } else if is_paused {
+                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
+                } else {
+                    ([192, 132, 252, 255], [228, 196, 255, 255], "TEMPORIZADOR")
                 };
                 Some(StudyHudInfo {
                     subtitle,
@@ -598,10 +661,12 @@ impl CompanionModel {
         }
         if self.study_mode != StudyTimerMode::Off {
             match self.study_mode {
-                StudyTimerMode::Stopwatch => self.start_pomodoro(area),
                 StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak => {
-                    self.start_stopwatch(area)
+                    let secs = (self.settings.timer_mins.max(1) as f32) * 60.0;
+                    self.start_countdown(secs, area);
                 }
+                StudyTimerMode::Countdown => self.start_stopwatch(area),
+                StudyTimerMode::Stopwatch => self.start_pomodoro(area),
                 StudyTimerMode::Off => {}
             }
             return;
@@ -722,26 +787,42 @@ impl CompanionModel {
                 StudyTimerMode::Stopwatch => {
                     self.study_secs += dt;
                 }
+                StudyTimerMode::Countdown => {
+                    self.study_secs -= dt;
+                    if self.study_secs <= 0.0 {
+                        self.study_secs = 0.0;
+                        self.study_running = false;
+                        self.timer_just_finished = true;
+                        self.enter_state(CompanionState::Happy, 3.2, area);
+                        self.spawn_burst(ParticleKind::Heart, 7);
+                        self.spawn_burst(ParticleKind::Sparkle, 6);
+                        self.say_custom("¡Tiempo terminado!", 4.0);
+                    }
+                }
                 StudyTimerMode::PomodoroFocus => {
                     self.study_secs -= dt;
                     if self.study_secs <= 0.0 {
                         self.pomodoro_completed += 1;
                         self.study_mode = StudyTimerMode::PomodoroBreak;
-                        self.study_secs = POMODORO_BREAK_SECS;
+                        self.study_secs = self.pomodoro_break_secs();
+                        self.timer_just_finished = true;
                         self.enter_state(CompanionState::Happy, 3.0, area);
                         self.spawn_burst(ParticleKind::Heart, 7);
                         self.spawn_burst(ParticleKind::Sparkle, 5);
-                        self.say_custom("¡Bloque listo! Descanso 5 min", 4.0);
+                        let bmin = self.settings.pomodoro_break_mins;
+                        self.say_custom(&format!("¡Descanso de {bmin} min!"), 4.0);
                     }
                 }
                 StudyTimerMode::PomodoroBreak => {
                     self.study_secs -= dt;
                     if self.study_secs <= 0.0 {
                         self.study_mode = StudyTimerMode::PomodoroFocus;
-                        self.study_secs = POMODORO_FOCUS_SECS;
+                        self.study_secs = self.pomodoro_focus_secs();
+                        self.timer_just_finished = true;
                         self.enter_state(CompanionState::Studying, 9999.0, area);
                         self.spawn_burst(ParticleKind::Sparkle, 5);
-                        self.say_custom("¡A volver al estudio! 25 min", 3.5);
+                        let fmin = self.settings.pomodoro_focus_mins;
+                        self.say_custom(&format!("¡A enfocarnos {fmin} min!"), 3.5);
                     }
                 }
                 StudyTimerMode::Off => {}
@@ -1368,6 +1449,10 @@ mod tests {
 
         model.on_single_click(area, &manifest);
         assert!(!model.study_running);
+
+        model.on_double_click(area, &manifest);
+        assert_eq!(model.study_mode, StudyTimerMode::Countdown);
+        assert!(model.study_running);
 
         model.on_double_click(area, &manifest);
         assert_eq!(model.study_mode, StudyTimerMode::Stopwatch);

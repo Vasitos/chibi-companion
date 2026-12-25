@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
@@ -24,11 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
     TrackPopupMenuEx, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_ARROW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, IDC_ARROW, MB_ICONASTERISK, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::character::{
@@ -36,9 +37,13 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::config::Settings;
+use crate::dialogs::{prompt_countdown_seconds, prompt_pomodoro_times};
 use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
+use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, StudyTimerMode, WorkArea};
+
+const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
 const TIMER_ID: usize = 1;
 const WM_TRAYICON: u32 = WM_APP + 1;
@@ -56,10 +61,19 @@ const CMD_SLEEP: u32 = 109;
 const CMD_WALK: u32 = 110;
 
 const CMD_STUDY_POMODORO: u32 = 151;
-const CMD_STUDY_STOPWATCH: u32 = 152;
-const CMD_STUDY_PAUSE_RESUME: u32 = 153;
-const CMD_STUDY_RESET: u32 = 154;
-const CMD_STUDY_STOP: u32 = 155;
+const CMD_STUDY_POMODORO_15_3: u32 = 152;
+const CMD_STUDY_POMODORO_25_5: u32 = 153;
+const CMD_STUDY_POMODORO_50_10: u32 = 154;
+const CMD_STUDY_POMODORO_CUSTOM: u32 = 155;
+const CMD_TIMER_5M: u32 = 161;
+const CMD_TIMER_10M: u32 = 162;
+const CMD_TIMER_15M: u32 = 163;
+const CMD_TIMER_30M: u32 = 164;
+const CMD_TIMER_CUSTOM: u32 = 165;
+const CMD_STUDY_STOPWATCH: u32 = 171;
+const CMD_STUDY_PAUSE_RESUME: u32 = 172;
+const CMD_STUDY_RESET: u32 = 173;
+const CMD_STUDY_STOP: u32 = 174;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -67,6 +81,7 @@ const CMD_TOGGLE_AUTO_MOVE: u32 = 203;
 const CMD_TOGGLE_TOP: u32 = 204;
 const CMD_TOGGLE_GRAVITY: u32 = 205;
 const CMD_TOGGLE_BUBBLES: u32 = 206;
+const CMD_TOGGLE_AUTOSTART: u32 = 207;
 
 const CMD_SIZE_SM: u32 = 301;
 const CMD_SIZE_MD: u32 = 302;
@@ -349,6 +364,11 @@ unsafe fn on_tick() {
             let act = rt.activity.get_status();
             rt.model.tick(dt, area, &act, &rt.character.manifest);
 
+            if rt.model.timer_just_finished {
+                rt.model.timer_just_finished = false;
+                let _ = MessageBeep(MB_ICONASTERISK);
+            }
+
             if rt.model.should_exit {
                 should_destroy = Some(rt.hwnd);
                 return;
@@ -515,6 +535,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
     };
     let chars_menu = CreatePopupMenu().expect("chars submenu");
     let study_menu = CreatePopupMenu().expect("study submenu");
+    let pomo_menu = CreatePopupMenu().expect("pomo submenu");
+    let timer_menu = CreatePopupMenu().expect("timer submenu");
     let gestures = CreatePopupMenu().expect("gestures submenu");
     let sizes = CreatePopupMenu().expect("sizes submenu");
 
@@ -552,15 +574,67 @@ unsafe fn show_context_menu(hwnd: HWND) {
         w!("🔄 Recargar personajes"),
     );
 
-    // Study Mode submenu
+    // Pomodoro submenu
+    let pomo_cur_label = to_wide(&format!(
+        "▶ Iniciar ({} / {} min)",
+        settings.pomodoro_focus_mins, settings.pomodoro_break_mins
+    ));
     let _ = AppendMenuW(
-        study_menu,
+        pomo_menu,
         toggle_flag(matches!(
             study_mode,
             StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak
         )),
         CMD_STUDY_POMODORO as usize,
-        w!("🍅 Pomodoro (25 / 5 min)"),
+        PCWSTR(pomo_cur_label.as_ptr()),
+    );
+    let _ = AppendMenuW(pomo_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        pomo_menu,
+        MF_STRING,
+        CMD_STUDY_POMODORO_15_3 as usize,
+        w!("Corto (15 / 3 min)"),
+    );
+    let _ = AppendMenuW(
+        pomo_menu,
+        MF_STRING,
+        CMD_STUDY_POMODORO_25_5 as usize,
+        w!("Clásico (25 / 5 min)"),
+    );
+    let _ = AppendMenuW(
+        pomo_menu,
+        MF_STRING,
+        CMD_STUDY_POMODORO_50_10 as usize,
+        w!("Intenso (50 / 10 min)"),
+    );
+    let _ = AppendMenuW(pomo_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        pomo_menu,
+        MF_STRING,
+        CMD_STUDY_POMODORO_CUSTOM as usize,
+        w!("⚙ Personalizar tiempos..."),
+    );
+
+    // Countdown Timer submenu
+    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_5M as usize, w!("5 minutos"));
+    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_10M as usize, w!("10 minutos"));
+    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_15M as usize, w!("15 minutos"));
+    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_30M as usize, w!("30 minutos"));
+    let _ = AppendMenuW(timer_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        timer_menu,
+        MF_STRING,
+        CMD_TIMER_CUSTOM as usize,
+        w!("⚙ Tiempo personalizado..."),
+    );
+
+    // Study & Timer Mode main submenu
+    let _ = AppendMenuW(study_menu, MF_POPUP, pomo_menu.0 as usize, w!("🍅 Pomodoro"));
+    let _ = AppendMenuW(
+        study_menu,
+        MF_POPUP,
+        timer_menu.0 as usize,
+        w!("⏳ Temporizador"),
     );
     let _ = AppendMenuW(
         study_menu,
@@ -585,13 +659,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
             study_menu,
             MF_STRING,
             CMD_STUDY_RESET as usize,
-            w!("↺ Reiniciar temporizador"),
+            w!("↺ Reiniciar"),
         );
         let _ = AppendMenuW(
             study_menu,
             MF_STRING,
             CMD_STUDY_STOP as usize,
-            w!("⏹ Salir de modo estudio"),
+            w!("⏹ Cerrar modo estudio"),
         );
     }
 
@@ -662,7 +736,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         menu,
         MF_POPUP,
         study_menu.0 as usize,
-        w!("📚 Modo estudio (Pomodoro / Cronómetro)"),
+        w!("📚 Estudio y reloj (Pomodoro / Temporizador)"),
     );
     let _ = AppendMenuW(
         menu,
@@ -708,6 +782,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
         CMD_TOGGLE_BUBBLES as usize,
         w!("💬 Mensajitos bonitos"),
     );
+    let _ = AppendMenuW(
+        menu,
+        toggle_flag(is_autostart_enabled(AUTOSTART_KEY_NAME)),
+        CMD_TOGGLE_AUTOSTART as usize,
+        w!("🚀 Iniciar con Windows"),
+    );
     let _ = AppendMenuW(menu, MF_POPUP, sizes.0 as usize, w!("📏 Tamaño"));
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -743,6 +823,47 @@ unsafe fn show_context_menu(hwnd: HWND) {
 }
 
 unsafe fn handle_menu_command(cmd: u32) {
+    if cmd == CMD_STUDY_POMODORO_CUSTOM {
+        let info = APP.with(|cell| {
+            cell.borrow().as_ref().map(|rt| {
+                (
+                    rt.hwnd,
+                    rt.model.settings.pomodoro_focus_mins,
+                    rt.model.settings.pomodoro_break_mins,
+                )
+            })
+        });
+        if let Some((hwnd, fmin, bmin)) = info {
+            if let Some((nf, nb)) = prompt_pomodoro_times(hwnd, fmin, bmin) {
+                APP.with(|cell| {
+                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                        let area = current_work_area(&rt.model);
+                        rt.model.start_pomodoro_custom(nf, nb, area);
+                    }
+                });
+            }
+        }
+        return;
+    }
+    if cmd == CMD_TIMER_CUSTOM {
+        let info = APP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|rt| (rt.hwnd, rt.model.settings.timer_mins))
+        });
+        if let Some((hwnd, tmin)) = info {
+            if let Some(secs) = prompt_countdown_seconds(hwnd, tmin) {
+                APP.with(|cell| {
+                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                        let area = current_work_area(&rt.model);
+                        rt.model.start_countdown(secs, area);
+                    }
+                });
+            }
+        }
+        return;
+    }
+
     APP.with(|cell| {
         if let Some(rt) = cell.borrow_mut().as_mut() {
             let area = current_work_area(&rt.model);
@@ -778,6 +899,13 @@ unsafe fn handle_menu_command(cmd: u32) {
 
             match cmd {
                 CMD_STUDY_POMODORO => rt.model.start_pomodoro(area),
+                CMD_STUDY_POMODORO_15_3 => rt.model.start_pomodoro_custom(15, 3, area),
+                CMD_STUDY_POMODORO_25_5 => rt.model.start_pomodoro_custom(25, 5, area),
+                CMD_STUDY_POMODORO_50_10 => rt.model.start_pomodoro_custom(50, 10, area),
+                CMD_TIMER_5M => rt.model.start_countdown(5.0 * 60.0, area),
+                CMD_TIMER_10M => rt.model.start_countdown(10.0 * 60.0, area),
+                CMD_TIMER_15M => rt.model.start_countdown(15.0 * 60.0, area),
+                CMD_TIMER_30M => rt.model.start_countdown(30.0 * 60.0, area),
                 CMD_STUDY_STOPWATCH => rt.model.start_stopwatch(area),
                 CMD_STUDY_PAUSE_RESUME => rt.model.toggle_study_pause(),
                 CMD_STUDY_RESET => rt.model.reset_study_timer(),
@@ -932,6 +1060,10 @@ unsafe fn handle_menu_command(cmd: u32) {
                         rt.model.bubble_timer = 0.0;
                     }
                     rt.model.settings.save();
+                }
+                CMD_TOGGLE_AUTOSTART => {
+                    let currently = is_autostart_enabled(AUTOSTART_KEY_NAME);
+                    let _ = set_autostart_enabled(AUTOSTART_KEY_NAME, !currently);
                 }
                 CMD_SIZE_SM => rt.model.set_size(145, area),
                 CMD_SIZE_MD => rt.model.set_size(190, area),

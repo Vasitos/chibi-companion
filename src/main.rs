@@ -2,9 +2,11 @@
 
 mod character;
 mod config;
+mod dialogs;
 mod music;
 mod renderer;
 mod sprite_prep;
+mod startup;
 mod state;
 mod window;
 

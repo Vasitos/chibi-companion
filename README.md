@@ -18,10 +18,13 @@ Una compañera de escritorio ligera, nativa para **Windows 10/11**, escrita **10
   - **Series, videos y WhatsApp 🍿**: si estás viendo series/anime/videos en Chrome o mirando estados en WhatsApp, **no** activa música: se sienta a comer palomitas contigo.
   - **Chats (WhatsApp, Discord, Telegram, etc.) 👀**: si estás chateando, se asoma de forma torpe y tierna espiando la conversación (`peek.png`); si la haces clic mientras espía, se sobresalta adorablemente.
   - **Trabajo y estudio 📖**: si detecta editores de código, documentos, PDFs o pestañas de estudio, alterna entre sus poses de estudio y curiosidad.
-- **Modo estudio interactivo (Pomodoro + Cronómetro) 🍅⏱**:
-  - Actívalo desde el menú clic derecho → **`📚 Modo estudio`**.
-  - Muestra una tarjeta flotante estilo *glass* sobre su cabeza con dial animado (anillo radial en Pomodoro / manecilla viva en Cronómetro) y etiquetas limpias (`ENFOQUE`, `DESCANSO`, `TIEMPO`, `PAUSADO`).
-  - **1 clic sobre ella**: pausa o reanuda el temporizador. **Doble clic**: cambia al instante entre Pomodoro y Cronómetro.
+- **Modo estudio y reloj (Pomodoro personalizable + Temporizador + Cronómetro) 🍅⏳⏱**:
+  - Actívalo desde el menú clic derecho → **`📚 Estudio y reloj`**:
+    - **Pomodoro**: presets rápidos (`15/3`, `25/5`, `50/10 min`) + diálogo nativo **`⚙ Personalizar tiempos...`** para elegir tus propios minutos de enfoque y descanso (guardados en `settings.json`).
+    - **Temporizador**: cuenta regresiva con presets (`5`, `10`, `15`, `30 min`) o tiempo personalizado (`minutos` o `MM:SS`, con aviso sonoro y celebración al terminar).
+    - **Cronómetro**: cuenta progresiva con dial de manecilla animada a 60 FPS.
+  - **1 clic sobre ella**: pausa o reanuda. **Doble clic**: alterna entre Pomodoro, Temporizador y Cronómetro.
+- **Inicio automático con Windows 🚀**: activa **`🚀 Iniciar con Windows`** desde el menú clic derecho (sin permisos de administrador, vía `HKCU\...\Run`).
 - **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabecita y efecto péndulo con gravedad al arrastrarla.
 - **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512x512` transparentes y alineados con un solo comando.
 
@@ -68,8 +71,8 @@ Si tus ilustraciones tienen fondo blanco sólido (`#FFFFFF`), puedes limpiarlas 
 
 | Acción | Resultado |
 | --- | --- |
-| **Clic izquierdo** | Gesto alegre con partículas (en **Modo estudio**: pausa o reanuda el Pomodoro/Cronómetro) |
-| **Doble clic izquierdo** | Bailecito con notas musicales (en **Modo estudio**: cambia entre Pomodoro y Cronómetro) |
+| **Clic izquierdo** | Gesto alegre con partículas (en modo estudio/reloj: pausa o reanuda el Pomodoro, Temporizador o Cronómetro) |
+| **Doble clic izquierdo** | Bailecito con notas musicales (en modo estudio/reloj: alterna Pomodoro → Temporizador → Cronómetro) |
 | **Acariciar la cabeza** | Lanza corazones / despierta de la siesta |
 | **Arrastrar y soltar** | Efecto péndulo sorprendida y caída con rebote elástico |
 | **Clic derecho** | Menú completo: cambiar personaje, gestos, audífonos, tamaño, gravedad y cerrar |
