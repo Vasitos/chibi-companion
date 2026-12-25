@@ -13,6 +13,9 @@ mod renderer;
 mod sprite_prep;
 mod startup;
 mod state;
+mod theme;
+#[cfg(target_os = "windows")]
+mod themed_menu;
 
 #[cfg(target_os = "windows")]
 mod window;

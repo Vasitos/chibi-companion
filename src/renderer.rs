@@ -637,15 +637,26 @@ fn draw_speech_bubble(
         + model.slide_offset_y * 0.45)
         .max(4.0);
 
+    let pal = model.settings.theme.palette();
     if let Some(path) = rounded_rect_with_tail(bx, by, bw, bh, 11.0, w * 0.5) {
         let mut fill = Paint::default();
         fill.anti_alias = true;
-        fill.set_color(Color::from_rgba8(255, 250, 252, alpha));
+        fill.set_color(Color::from_rgba8(
+            pal.bubble_bg[0],
+            pal.bubble_bg[1],
+            pal.bubble_bg[2],
+            alpha,
+        ));
         pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
 
         let mut border = Paint::default();
         border.anti_alias = true;
-        border.set_color(Color::from_rgba8(74, 54, 68, alpha));
+        border.set_color(Color::from_rgba8(
+            pal.bubble_border[0],
+            pal.bubble_border[1],
+            pal.bubble_border[2],
+            alpha,
+        ));
         let stroke = Stroke {
             width: 1.8,
             line_join: LineJoin::Round,
@@ -661,7 +672,7 @@ fn draw_speech_bubble(
         &glyphs,
         start_x,
         baseline_y,
-        [58, 38, 50],
+        pal.bubble_text,
         alpha as f32 / 255.0,
     );
 }

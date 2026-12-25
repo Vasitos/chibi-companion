@@ -1,23 +1,37 @@
 # Copia esta carpeta "_template" con el nombre de tu personaje (por ejemplo: characters/mi-chibi/)
 # y coloca tus imágenes PNG transparentes dentro de la subcarpeta sprites/.
+# Consulta SPRITE_STANDARD.md y sprite_manifest_standard.json para la guía completa de estados.
 
 name = "Mi Personaje"
 author = "Tu Nombre"
-version = "1.1.0"
+version = "1.2.0"
 description = "Descripción corta de tu personaje chibi."
 default_size = 190
 music_silent = true
 
 [sprites]
-# Solo "idle" es obligatorio. Los demás gestos son opcionales y usan "idle" si faltan.
+# Solo "idle" es obligatorio. Los demás gestos son opcionales y hacen fallback automático si faltan.
 idle = "sprites/idle.png"
 blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
 wave = "sprites/wave.png"
 walk = "sprites/walk.png"
+run = "sprites/run.png"
 happy = "sprites/happy.png"
-sleep = "sprites/sleep.png"
+jump = "sprites/jump.png"
 wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
 drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
 music = "sprites/music.png"
 music_hype = "sprites/music_hype.png"
 popcorn = "sprites/popcorn.png"
@@ -33,6 +47,11 @@ wave = ["¡Holaa~!", "¡Ánimo hoy!"]
 happy = ["¡Yaaay!", "¡Qué bonito!"]
 wink = ["¡Con estilo!", "Todo bajo control~"]
 dance = ["¡A bailar!", "¡Vibing~!"]
-pet = ["¡Jeje, cosquillas!", "¡Gracias!"]
+pet = ["¡Jeje, qué pena~!", "¡Aww, gracias!"]
 drag = ["¡Ey, cuidado!", "¡Estoy volando!"]
 wake = ["Mmm... ¡ya desperté!"]
+peek_caught = ["¡Ups, me atrapaste!", "¡Yo no vi nada~!"]
+angry = ["¡Oye, deja de picarme!", "¡Mmmph, ya basta!"]
+pout = ["Hmph... ni me haces caso~", "¡Qué malo eres!"]
+snack = ["¡Mmm, qué rica galleta!", "¡Hora de la merienda~"]
+tea = ["Un tecito caliente~", "¡Qué paz!"]

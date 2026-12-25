@@ -14,12 +14,23 @@ pub enum CompanionState {
     IntroWave,
     OutroWave,
     Idle,
+    SittingIdle,
     Walk,
+    Run,
     Wave,
     Happy,
+    Jump,
     Wink,
+    Shy,
+    Pout,
+    Angry,
+    Surprised,
+    Cry,
     Dance,
     Sleep,
+    Relax,
+    Drinking,
+    Snack,
     Music,
     Watching,
     Peeking,
@@ -143,6 +154,9 @@ pub struct CompanionModel {
     pub last_hover_x: Option<f32>,
     pub pet_accumulator: f32,
     pub pet_cooldown: f32,
+    pub click_spam_count: u32,
+    pub click_spam_timer: f32,
+    pub drag_shake_energy: f32,
 
     pub particles: Vec<Particle>,
     pub particle_spawn_timer: f32,
@@ -204,6 +218,9 @@ impl CompanionModel {
             last_hover_x: None,
             pet_accumulator: 0.0,
             pet_cooldown: 0.0,
+            click_spam_count: 0,
+            click_spam_timer: 0.0,
+            drag_shake_energy: 0.0,
             particles: Vec::new(),
             particle_spawn_timer: 0.0,
             bubble_text: String::new(),
@@ -525,7 +542,7 @@ impl CompanionModel {
             self.manual_gaming_mode = false;
         }
         match next {
-            CompanionState::Walk => {
+            CompanionState::Walk | CompanionState::Run => {
                 let mut rng = rand::thread_rng();
                 self.walk_phase = 0.0;
                 let margin = 16;
@@ -546,7 +563,13 @@ impl CompanionModel {
                     self.walk_target_x = chosen;
                 }
                 self.facing_right = self.walk_target_x >= self.pos_x;
-                self.walk_speed = rng.gen_range(76.0..108.0);
+                let travel = (self.walk_target_x - self.pos_x).abs();
+                if next == CompanionState::Run || (travel > 430.0 && rng.gen::<f32>() < 0.45) {
+                    self.state = CompanionState::Run;
+                    self.walk_speed = rng.gen_range(165.0..205.0);
+                } else {
+                    self.walk_speed = rng.gen_range(76.0..108.0);
+                }
             }
             CompanionState::Dance => {
                 self.dance_phase = 0.0;
@@ -642,6 +665,9 @@ impl CompanionModel {
             CompanionState::Walk => {
                 self.enter_state(CompanionState::Walk, 12.0, area);
             }
+            CompanionState::Run => {
+                self.enter_state(CompanionState::Run, 8.0, area);
+            }
             CompanionState::Wave => {
                 self.enter_state(CompanionState::Wave, 2.8, area);
                 self.trigger_squash(0.92, 1.10);
@@ -658,12 +684,55 @@ impl CompanionModel {
                     self.say(&manifest.phrases.happy, 2.6);
                 }
             }
+            CompanionState::Jump => {
+                self.enter_state(CompanionState::Jump, 2.5, area);
+                self.trigger_squash(0.85, 1.20);
+                self.spawn_burst(ParticleKind::Sparkle, 6);
+                self.spawn_burst(ParticleKind::Heart, 4);
+                if show_phrase {
+                    self.say(&manifest.phrases.happy, 2.6);
+                }
+            }
             CompanionState::Wink => {
                 self.enter_state(CompanionState::Wink, 2.8, area);
                 self.trigger_squash(1.06, 0.94);
                 self.spawn_burst(ParticleKind::Sparkle, 5);
                 if show_phrase {
                     self.say(&manifest.phrases.wink, 2.6);
+                }
+            }
+            CompanionState::Shy => {
+                self.enter_state(CompanionState::Shy, 3.0, area);
+                self.trigger_squash(1.06, 0.94);
+                self.spawn_burst(ParticleKind::Heart, 5);
+                if show_phrase {
+                    self.say(&manifest.phrases.pet, 2.8);
+                }
+            }
+            CompanionState::Pout => {
+                self.enter_state(CompanionState::Pout, 3.4, area);
+                self.trigger_squash(1.10, 0.90);
+                if show_phrase {
+                    self.say(&manifest.phrases.pout, 2.8);
+                }
+            }
+            CompanionState::Angry => {
+                self.enter_state(CompanionState::Angry, 2.8, area);
+                self.trigger_squash(1.14, 0.88);
+                if show_phrase {
+                    self.say(&manifest.phrases.angry, 2.8);
+                }
+            }
+            CompanionState::Surprised => {
+                self.enter_state(CompanionState::Surprised, 2.2, area);
+                self.trigger_squash(0.86, 1.18);
+                self.spawn_burst(ParticleKind::Sparkle, 4);
+            }
+            CompanionState::Cry => {
+                self.enter_state(CompanionState::Cry, 3.6, area);
+                self.trigger_squash(1.06, 0.94);
+                if show_phrase {
+                    self.say_custom("Sniff... ¿por qué eres así?", 3.0);
                 }
             }
             CompanionState::Dance => {
@@ -676,6 +745,29 @@ impl CompanionModel {
             CompanionState::Sleep => {
                 self.enter_state(CompanionState::Sleep, rng.gen_range(10.0..18.0), area);
                 self.trigger_squash(1.08, 0.92);
+            }
+            CompanionState::Relax => {
+                self.enter_state(CompanionState::Relax, rng.gen_range(9.0..15.0), area);
+                self.trigger_squash(1.10, 0.90);
+            }
+            CompanionState::SittingIdle => {
+                self.enter_state(CompanionState::SittingIdle, rng.gen_range(6.0..11.0), area);
+                self.trigger_squash(1.05, 0.95);
+            }
+            CompanionState::Drinking => {
+                self.enter_state(CompanionState::Drinking, rng.gen_range(8.0..13.0), area);
+                self.trigger_squash(1.05, 0.95);
+                if show_phrase {
+                    self.say(&manifest.phrases.tea, 2.6);
+                }
+            }
+            CompanionState::Snack => {
+                self.enter_state(CompanionState::Snack, rng.gen_range(7.0..11.0), area);
+                self.trigger_squash(1.06, 0.94);
+                self.spawn_burst(ParticleKind::Heart, 3);
+                if show_phrase {
+                    self.say(&manifest.phrases.snack, 2.6);
+                }
             }
             _ => {
                 self.enter_state(CompanionState::Idle, rng.gen_range(3.5..6.5), area);
@@ -700,20 +792,31 @@ impl CompanionModel {
             self.trigger_squash(1.08, 0.92);
             self.spawn_burst(ParticleKind::Sparkle, 3);
         } else if self.state == CompanionState::Peeking {
-            self.trigger_squash(0.88, 1.16);
+            self.enter_state(CompanionState::Surprised, 2.2, area);
+            self.trigger_squash(0.86, 1.18);
             self.spawn_burst(ParticleKind::Sparkle, 4);
             self.say(&manifest.phrases.peek_caught, 2.5);
         } else if self.state == CompanionState::Sleep {
             self.trigger_gesture(CompanionState::Wave, false, area, manifest);
             self.say(&manifest.phrases.wake, 2.6);
         } else {
-            let choices = [
-                CompanionState::Happy,
-                CompanionState::Wink,
-                CompanionState::Wave,
-            ];
-            let pick = choices[rand::thread_rng().gen_range(0..choices.len())];
-            self.trigger_gesture(pick, true, area, manifest);
+            self.click_spam_count += 1;
+            self.click_spam_timer = 3.2;
+            if self.click_spam_count >= 5 {
+                self.click_spam_count = 0;
+                self.trigger_gesture(CompanionState::Angry, true, area, manifest);
+            } else if self.click_spam_count == 3 {
+                self.trigger_gesture(CompanionState::Pout, true, area, manifest);
+            } else {
+                let choices = [
+                    CompanionState::Happy,
+                    CompanionState::Jump,
+                    CompanionState::Wink,
+                    CompanionState::Wave,
+                ];
+                let pick = choices[rand::thread_rng().gen_range(0..choices.len())];
+                self.trigger_gesture(pick, true, area, manifest);
+            }
         }
     }
 
@@ -740,6 +843,7 @@ impl CompanionModel {
         if self.closing {
             return;
         }
+        self.drag_shake_energy = 0.0;
         self.enter_state(CompanionState::Drag, 999.0, area);
         if rand::thread_rng().gen::<f32>() < 0.6 {
             self.say(&manifest.phrases.drag, 2.0);
@@ -754,6 +858,10 @@ impl CompanionModel {
         self.pendulum_vel = 0.0;
         if self.settings.gravity && self.pos_y < self.floor_y(area) - 4.0 {
             self.enter_state(CompanionState::Fall, 5.0, area);
+        } else if self.drag_shake_energy > 950.0 {
+            self.drag_shake_energy = 0.0;
+            self.enter_state(CompanionState::Angry, 2.6, area);
+            self.say_custom("¡Ey, me mareaste!", 2.6);
         } else {
             self.trigger_squash(1.14, 0.86);
             if self.study_mode != StudyTimerMode::Off {
@@ -788,9 +896,7 @@ impl CompanionModel {
                             self.trigger_squash(1.12, 0.90);
                             self.spawn_burst(ParticleKind::Heart, 5);
                         } else {
-                            self.trigger_squash(1.12, 0.90);
-                            self.spawn_burst(ParticleKind::Heart, 5);
-                            self.say(&manifest.phrases.pet, 2.6);
+                            self.trigger_gesture(CompanionState::Shy, true, area, manifest);
                         }
                     }
                 }
@@ -838,6 +944,12 @@ impl CompanionModel {
         self.pet_cooldown = (self.pet_cooldown - dt).max(0.0);
         self.pet_accumulator = (self.pet_accumulator - dt * 110.0).max(0.0);
         self.bubble_timer = (self.bubble_timer - dt).max(0.0);
+        if self.click_spam_timer > 0.0 {
+            self.click_spam_timer = (self.click_spam_timer - dt).max(0.0);
+            if self.click_spam_timer == 0.0 {
+                self.click_spam_count = 0;
+            }
+        }
 
         let k_sq = 1.0 - (-12.0 * dt).exp();
         self.squash_x += (self.target_squash_x - self.squash_x) * k_sq;
@@ -855,7 +967,7 @@ impl CompanionModel {
                         self.study_secs = 0.0;
                         self.study_running = false;
                         self.timer_just_finished = true;
-                        self.enter_state(CompanionState::Happy, 3.2, area);
+                        self.enter_state(CompanionState::Jump, 3.2, area);
                         self.spawn_burst(ParticleKind::Heart, 7);
                         self.spawn_burst(ParticleKind::Sparkle, 6);
                         self.say_custom("¡Tiempo terminado!", 4.0);
@@ -868,7 +980,7 @@ impl CompanionModel {
                         self.study_mode = StudyTimerMode::PomodoroBreak;
                         self.study_secs = self.pomodoro_break_secs();
                         self.timer_just_finished = true;
-                        self.enter_state(CompanionState::Happy, 3.0, area);
+                        self.enter_state(CompanionState::Jump, 3.0, area);
                         self.spawn_burst(ParticleKind::Heart, 7);
                         self.spawn_burst(ParticleKind::Sparkle, 5);
                         let bmin = self.settings.pomodoro_break_mins;
@@ -926,8 +1038,12 @@ impl CompanionModel {
                         Some(CompanionState::Studying)
                     }
                     _ => {
-                        if self.study_mode != StudyTimerMode::Off
-                            && self.state != CompanionState::Happy
+                        if self.study_mode == StudyTimerMode::PomodoroBreak
+                            && !matches!(self.state, CompanionState::Happy | CompanionState::Jump)
+                        {
+                            Some(CompanionState::Drinking)
+                        } else if self.study_mode != StudyTimerMode::Off
+                            && !matches!(self.state, CompanionState::Happy | CompanionState::Jump)
                         {
                             Some(CompanionState::Studying)
                         } else {
@@ -1124,6 +1240,8 @@ impl CompanionModel {
             CompanionState::Drag => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
+                self.drag_shake_energy =
+                    (self.drag_shake_energy * (-1.8 * dt).exp()) + self.drag_vel_x.abs() * dt * 0.9;
                 let target_ang = (-self.drag_vel_x * 0.032).clamp(-24.0, 24.0);
                 let spring_acc =
                     (target_ang - self.pendulum_angle) * 65.0 - self.pendulum_vel * 8.5;
@@ -1151,7 +1269,8 @@ impl CompanionModel {
                     }
                 }
             }
-            CompanionState::Walk => {
+            CompanionState::Walk | CompanionState::Run => {
+                let is_run = self.state == CompanionState::Run;
                 let dx = self.walk_target_x - self.pos_x;
                 let dist = dx.abs();
                 if dist <= 4.0 || self.state_timer >= self.state_duration {
@@ -1169,12 +1288,12 @@ impl CompanionModel {
                     self.facing_right = dir > 0.0;
                     let step = dist.min(self.walk_speed * dt);
                     self.pos_x += dir * step;
-                    self.walk_phase += dt * 7.8;
+                    self.walk_phase += dt * if is_run { 11.5 } else { 7.8 };
                     let bounce = self.walk_phase.sin().abs();
-                    self.hop_offset_y = -bounce * 11.0;
-                    self.tilt_deg = self.walk_phase.sin() * 5.2;
-                    self.target_squash_x = 1.0 + (1.0 - bounce) * 0.04;
-                    self.target_squash_y = 1.0 - (1.0 - bounce) * 0.04;
+                    self.hop_offset_y = -bounce * if is_run { 15.0 } else { 11.0 };
+                    self.tilt_deg = self.walk_phase.sin() * if is_run { 7.2 } else { 5.2 };
+                    self.target_squash_x = 1.0 + (1.0 - bounce) * 0.045;
+                    self.target_squash_y = 1.0 - (1.0 - bounce) * 0.045;
                     self.clamp_to_area(area);
                     moved = true;
                 }
@@ -1189,21 +1308,107 @@ impl CompanionModel {
                     self.enter_state(CompanionState::Idle, dur, area);
                 }
             }
-            CompanionState::Happy => {
+            CompanionState::Happy | CompanionState::Jump => {
                 self.target_squash_x = 1.0;
                 self.target_squash_y = 1.0;
+                let amp = if self.state == CompanionState::Jump {
+                    30.0
+                } else {
+                    24.0
+                };
                 let j = (self.state_timer * 6.2).sin().abs();
-                self.hop_offset_y = -j * 24.0;
+                self.hop_offset_y = -j * amp;
                 self.tilt_deg = (self.state_timer * 6.2).sin() * 5.0;
                 if self.state_timer >= self.state_duration {
                     self.hop_offset_y = 0.0;
                     self.trigger_squash(1.14, 0.86);
-                    if self.study_mode != StudyTimerMode::Off {
+                    if self.study_mode == StudyTimerMode::PomodoroBreak {
+                        self.enter_state(CompanionState::Drinking, 9999.0, area);
+                    } else if self.study_mode != StudyTimerMode::Off {
                         self.enter_state(CompanionState::Studying, 9999.0, area);
                     } else {
                         let dur = rand::thread_rng().gen_range(3.0..6.0);
                         self.enter_state(CompanionState::Idle, dur, area);
                     }
+                }
+            }
+            CompanionState::Shy => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.state_timer * 3.8).sin() * 4.5;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Pout => {
+                self.target_squash_x = 1.02;
+                self.target_squash_y = 0.98;
+                self.tilt_deg = -4.0 + (self.state_timer * 2.5).sin() * 1.8;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Angry => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                // Cute angry little tremble + stomp!
+                self.tilt_deg = (self.state_timer * 26.0).sin() * 4.8;
+                self.hop_offset_y = -(self.state_timer * 13.0).sin().abs() * 8.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Pout, 2.5_f32.min(dur), area);
+                }
+            }
+            CompanionState::Surprised => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                let decay = (1.0 - self.state_timer / self.state_duration).max(0.0);
+                self.hop_offset_y = -(self.state_timer * 10.0).sin().abs() * 14.0 * decay;
+                self.tilt_deg = (self.state_timer * 14.0).sin() * 5.0 * decay;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Cry => {
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.state_timer * 7.5).sin() * 3.0;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::SittingIdle | CompanionState::Relax => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                self.tilt_deg = (self.anim_time * 1.1).sin() * 1.5;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    let dur = rand::thread_rng().gen_range(2.5..5.5);
+                    self.enter_state(CompanionState::Idle, dur, area);
+                }
+            }
+            CompanionState::Drinking | CompanionState::Snack => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                let chew = ((self.anim_time * 3.0).sin().max(0.0)).powi(3);
+                self.target_squash_x = 1.0 + chew * 0.025;
+                self.target_squash_y = 1.0 - chew * 0.022;
+                self.tilt_deg = (self.anim_time * 1.4).sin() * 2.0;
+                self.hop_offset_y = 0.0;
+                if self.study_mode != StudyTimerMode::PomodoroBreak
+                    && self.state_timer >= self.state_duration
+                {
+                    let dur = rand::thread_rng().gen_range(3.0..6.0);
+                    self.enter_state(CompanionState::Idle, dur, area);
                 }
             }
             CompanionState::Wink => {
@@ -1280,7 +1485,8 @@ impl CompanionModel {
 
     pub fn current_sprite(&self) -> (SpriteKey, bool) {
         match self.state {
-            CompanionState::Drag | CompanionState::Fall => (SpriteKey::Drag, false),
+            CompanionState::Drag => (SpriteKey::Drag, false),
+            CompanionState::Fall => (SpriteKey::Fall, false),
             CompanionState::IntroWave | CompanionState::OutroWave | CompanionState::Wave => {
                 (SpriteKey::Wave, false)
             }
@@ -1304,13 +1510,24 @@ impl CompanionModel {
             }
             CompanionState::Gaming => (SpriteKey::Gaming, false),
             CompanionState::Walk => (SpriteKey::Walk, !self.facing_right),
+            CompanionState::Run => (SpriteKey::Run, !self.facing_right),
             CompanionState::Happy => (SpriteKey::Happy, false),
+            CompanionState::Jump => (SpriteKey::Jump, false),
             CompanionState::Wink => (SpriteKey::Wink, false),
+            CompanionState::Shy => (SpriteKey::Shy, false),
+            CompanionState::Pout => (SpriteKey::Pout, false),
+            CompanionState::Angry => (SpriteKey::Angry, false),
+            CompanionState::Surprised => (SpriteKey::Surprised, false),
+            CompanionState::Cry => (SpriteKey::Cry, false),
             CompanionState::Sleep => (SpriteKey::Sleep, false),
+            CompanionState::SittingIdle => (SpriteKey::SittingIdle, false),
+            CompanionState::Relax => (SpriteKey::Relax, false),
+            CompanionState::Drinking => (SpriteKey::Drinking, false),
+            CompanionState::Snack => (SpriteKey::Snack, false),
             CompanionState::Dance => {
                 let step = ((self.dance_phase / PI) as i32).rem_euclid(4);
                 let k = if step == 0 || step == 2 {
-                    SpriteKey::Happy
+                    SpriteKey::Jump
                 } else {
                     SpriteKey::Wave
                 };
@@ -1332,21 +1549,27 @@ impl CompanionModel {
         let roll: u32 = rng.gen_range(0..100);
         let choice = if !self.settings.auto_move {
             match roll {
-                0..=41 => CompanionState::Idle,
-                42..=55 => CompanionState::Wave,
-                56..=70 => CompanionState::Wink,
-                71..=80 => CompanionState::Happy,
-                81..=88 => CompanionState::Dance,
+                0..=28 => CompanionState::Idle,
+                29..=40 => CompanionState::SittingIdle,
+                41..=50 => CompanionState::Drinking,
+                51..=60 => CompanionState::Snack,
+                61..=70 => CompanionState::Relax,
+                71..=78 => CompanionState::Wave,
+                79..=86 => CompanionState::Wink,
+                87..=92 => CompanionState::Happy,
                 _ => CompanionState::Sleep,
             }
         } else {
             match roll {
-                0..=23 => CompanionState::Idle,
-                24..=57 => CompanionState::Walk,
-                58..=67 => CompanionState::Wave,
-                68..=78 => CompanionState::Wink,
-                79..=86 => CompanionState::Happy,
-                87..=92 => CompanionState::Dance,
+                0..=16 => CompanionState::Idle,
+                17..=42 => CompanionState::Walk,
+                43..=50 => CompanionState::Run,
+                51..=58 => CompanionState::SittingIdle,
+                59..=66 => CompanionState::Drinking,
+                67..=74 => CompanionState::Snack,
+                75..=81 => CompanionState::Relax,
+                82..=87 => CompanionState::Wink,
+                88..=92 => CompanionState::Dance,
                 _ => CompanionState::Sleep,
             }
         };

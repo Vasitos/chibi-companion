@@ -1,0 +1,52 @@
+name = "Rias"
+author = "Community Pack"
+version = "1.0.0"
+description = "Chibi expresiva de Rias con 27 sprites completos: timidez, puchero, enfado, té, galletas, carrera, caída, música, estudio y modo gamer."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[phrases]
+intro = ["¡Ara ara~ Ya llegué!", "¡Hola! Lista para acompañarte hoy", "¡Qué alegría verte de nuevo!"]
+outro = ["¡Nos vemos pronto! Cuídate mucho~", "¡Hasta luego! No olvides descansar", "¡Bye bye~!"]
+wave = ["¡Holaa~!", "¡Aquí estoy contigo!", "¡Ánimo, tú puedes!"]
+happy = ["¡Qué maravilloso!", "¡Yaaay~!", "¡Me haces muy feliz!"]
+wink = ["¡Con elegancia~!", "Todo bajo control", "¡Fácil~!"]
+dance = ["¡A celebrar!", "¡Qué buen ritmo!", "¡Yaaay!"]
+pet = ["¡Kyaa~ me da penita!", "Mmm... gracias~", "¡Qué cálido~!"]
+drag = ["¡O-oye! ¡No me levantes así!", "¡Cuidado!", "¡Bájame por favor!"]
+wake = ["Mmm... ¿me quedé dormida?", "¡Buenos días~!"]
+peek_caught = ["¡¿Eh?! ¡Solo tenía curiosidad!", "¡Yo no estaba espiando!"]
+angry = ["¡Oye, deja de molestarme!", "¡Ya basta de tantos clics!", "¡Hmph! ¡Qué atrevido!"]
+pout = ["Hmph... me tienes olvidada~", "Podrías hacerme caso, ¿no?", "Mmmph..."]
+snack = ["¡Mmm, deliciosa galleta!", "¡Un pequeño antojo~!", "¡Qué rica merienda!"]
+tea = ["Un té caliente siempre relaja~", "Pausa para el té~", "¡Qué aroma tan rico!"]

@@ -15,21 +15,22 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
-    TrackPopupMenuEx, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_ARROW, MB_ICONASTERISK, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer, SetWindowPos, TrackPopupMenuEx, TranslateMessage,
+    UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    MB_ICONASTERISK, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
+    SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::calendar::{
@@ -42,14 +43,17 @@ use crate::character::{
 use crate::chibi_link::{generate_pairing_code, ChibiLinkClient};
 use crate::config::Settings;
 use crate::dialogs::{
-    prompt_calendar_url, prompt_chibi_link_setup, prompt_chibi_message, prompt_countdown_seconds,
-    prompt_important_date, prompt_pomodoro_times, show_info_dialog,
+    pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message, prompt_countdown_seconds,
+    prompt_google_calendar_wizard, prompt_important_date, prompt_other_calendar_wizard,
+    prompt_pomodoro_times, show_themed_info_dialog,
 };
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
+use crate::theme::ThemeId;
+use crate::themed_menu::{handle_draw_item, handle_measure_item, ThemedMenuBuilder};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
@@ -68,6 +72,15 @@ const CMD_WINK: u32 = 107;
 const CMD_DANCE: u32 = 108;
 const CMD_SLEEP: u32 = 109;
 const CMD_WALK: u32 = 110;
+const CMD_RUN: u32 = 112;
+const CMD_JUMP: u32 = 113;
+const CMD_SHY: u32 = 114;
+const CMD_POUT: u32 = 115;
+const CMD_ANGRY: u32 = 116;
+const CMD_CRY: u32 = 117;
+const CMD_DRINKING: u32 = 118;
+const CMD_SNACK: u32 = 119;
+const CMD_RELAX: u32 = 120;
 
 const CMD_STUDY_POMODORO: u32 = 151;
 const CMD_STUDY_POMODORO_15_3: u32 = 152;
@@ -86,7 +99,9 @@ const CMD_STUDY_STOP: u32 = 174;
 const CMD_TOGGLE_POMO_DND: u32 = 175;
 
 const CMD_CAL_VIEW: u32 = 181;
-const CMD_CAL_ADD_ICS: u32 = 182;
+const CMD_CAL_GOOGLE: u32 = 182;
+const CMD_CAL_OTHER_ICS: u32 = 186;
+const CMD_CAL_LOCAL_ICS: u32 = 187;
 const CMD_CAL_ADD_DATE: u32 = 183;
 const CMD_CAL_CLEAR_ICS: u32 = 184;
 const CMD_CAL_TOGGLE: u32 = 185;
@@ -96,6 +111,9 @@ const CMD_LINK_NEW_CODE: u32 = 192;
 const CMD_LINK_CONNECT: u32 = 193;
 const CMD_LINK_CHECK_PEER: u32 = 194;
 const CMD_LINK_DISCONNECT: u32 = 195;
+const CMD_LINK_SECURITY_INFO: u32 = 196;
+
+const CMD_THEME_BASE: u32 = 500;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -353,6 +371,22 @@ unsafe extern "system" fn wnd_proc(
             show_context_menu(hwnd);
             LRESULT(0)
         }
+        WM_MEASUREITEM => {
+            let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+            if handle_measure_item(mis) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DRAWITEM => {
+            let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            if handle_draw_item(dis) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_TRAYICON => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP {
@@ -600,390 +634,218 @@ unsafe fn show_context_menu(hwnd: HWND) {
             None => return,
         };
 
-    let menu = match CreatePopupMenu() {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    let chars_menu = CreatePopupMenu().expect("chars submenu");
-    let study_menu = CreatePopupMenu().expect("study submenu");
-    let pomo_menu = CreatePopupMenu().expect("pomo submenu");
-    let timer_menu = CreatePopupMenu().expect("timer submenu");
-    let cal_menu = CreatePopupMenu().expect("calendar submenu");
-    let link_menu = CreatePopupMenu().expect("link submenu");
-    let gestures = CreatePopupMenu().expect("gestures submenu");
-    let sizes = CreatePopupMenu().expect("sizes submenu");
+    let palette = settings.theme.palette();
+    let mb = ThemedMenuBuilder::begin(palette);
 
-    let toggle_flag = |v: bool| {
-        if v {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        }
-    };
+    let menu = mb.create_submenu();
+    let chars_menu = mb.create_submenu();
+    let theme_menu = mb.create_submenu();
+    let study_menu = mb.create_submenu();
+    let pomo_menu = mb.create_submenu();
+    let timer_menu = mb.create_submenu();
+    let cal_menu = mb.create_submenu();
+    let link_menu = mb.create_submenu();
+    let gestures = mb.create_submenu();
+    let sizes = mb.create_submenu();
 
     // Custom character switcher
     for (idx, entry) in chars.iter().enumerate() {
-        let wide = to_wide(&entry.name);
-        let _ = AppendMenuW(
+        mb.add_item(
             chars_menu,
-            toggle_flag(entry.id == active_id),
-            (CMD_CHAR_BASE + idx as u32) as usize,
-            PCWSTR(wide.as_ptr()),
+            CMD_CHAR_BASE + idx as u32,
+            &entry.name,
+            entry.id == active_id,
         );
     }
     if !chars.is_empty() {
-        let _ = AppendMenuW(chars_menu, MF_SEPARATOR, 0, PCWSTR::null());
+        mb.add_separator(chars_menu);
     }
-    let _ = AppendMenuW(
-        chars_menu,
-        MF_STRING,
-        CMD_OPEN_CHARS_DIR as usize,
-        w!("📂 Abrir carpeta characters/"),
-    );
-    let _ = AppendMenuW(
-        chars_menu,
-        MF_STRING,
-        CMD_RELOAD_CHARS as usize,
-        w!("🔄 Recargar personajes"),
-    );
+    mb.add_item(chars_menu, CMD_OPEN_CHARS_DIR, "Abrir carpeta characters/", false);
+    mb.add_item(chars_menu, CMD_RELOAD_CHARS, "Recargar personajes", false);
+
+    // Theme & color palette submenu with live color preview swatches!
+    for (idx, theme_id) in ThemeId::ALL.iter().enumerate() {
+        let p = theme_id.palette();
+        mb.add_swatch_item(
+            theme_menu,
+            CMD_THEME_BASE + idx as u32,
+            theme_id.display_name(),
+            settings.theme == *theme_id,
+            p.accent,
+        );
+    }
 
     // Pomodoro submenu
-    let pomo_cur_label = to_wide(&format!(
-        "▶ Iniciar ({} / {} min)",
+    let pomo_cur_label = format!(
+        "Iniciar ({} / {} min)",
         settings.pomodoro_focus_mins, settings.pomodoro_break_mins
-    ));
-    let _ = AppendMenuW(
+    );
+    mb.add_item(
         pomo_menu,
-        toggle_flag(matches!(
+        CMD_STUDY_POMODORO,
+        &pomo_cur_label,
+        matches!(
             study_mode,
             StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak
-        )),
-        CMD_STUDY_POMODORO as usize,
-        PCWSTR(pomo_cur_label.as_ptr()),
+        ),
     );
-    let _ = AppendMenuW(pomo_menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
-        pomo_menu,
-        MF_STRING,
-        CMD_STUDY_POMODORO_15_3 as usize,
-        w!("Corto (15 / 3 min)"),
-    );
-    let _ = AppendMenuW(
-        pomo_menu,
-        MF_STRING,
-        CMD_STUDY_POMODORO_25_5 as usize,
-        w!("Clásico (25 / 5 min)"),
-    );
-    let _ = AppendMenuW(
-        pomo_menu,
-        MF_STRING,
-        CMD_STUDY_POMODORO_50_10 as usize,
-        w!("Intenso (50 / 10 min)"),
-    );
-    let _ = AppendMenuW(pomo_menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
-        pomo_menu,
-        MF_STRING,
-        CMD_STUDY_POMODORO_CUSTOM as usize,
-        w!("⚙ Personalizar tiempos..."),
-    );
+    mb.add_separator(pomo_menu);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_15_3, "Corto (15 / 3 min)", false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_25_5, "Clásico (25 / 5 min)", false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_50_10, "Intenso (50 / 10 min)", false);
+    mb.add_separator(pomo_menu);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_CUSTOM, "Personalizar tiempos...", false);
 
     // Countdown Timer submenu
-    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_5M as usize, w!("5 minutos"));
-    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_10M as usize, w!("10 minutos"));
-    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_15M as usize, w!("15 minutos"));
-    let _ = AppendMenuW(timer_menu, MF_STRING, CMD_TIMER_30M as usize, w!("30 minutos"));
-    let _ = AppendMenuW(timer_menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
-        timer_menu,
-        MF_STRING,
-        CMD_TIMER_CUSTOM as usize,
-        w!("⚙ Tiempo personalizado..."),
-    );
+    mb.add_item(timer_menu, CMD_TIMER_5M, "5 minutos", false);
+    mb.add_item(timer_menu, CMD_TIMER_10M, "10 minutos", false);
+    mb.add_item(timer_menu, CMD_TIMER_15M, "15 minutos", false);
+    mb.add_item(timer_menu, CMD_TIMER_30M, "30 minutos", false);
+    mb.add_separator(timer_menu);
+    mb.add_item(timer_menu, CMD_TIMER_CUSTOM, "Tiempo personalizado...", false);
 
     // Study & Timer Mode main submenu
-    let _ = AppendMenuW(study_menu, MF_POPUP, pomo_menu.0 as usize, w!("🍅 Pomodoro"));
-    let _ = AppendMenuW(
+    mb.add_submenu(study_menu, pomo_menu, "Pomodoro");
+    mb.add_submenu(study_menu, timer_menu, "Temporizador");
+    mb.add_item(
         study_menu,
-        MF_POPUP,
-        timer_menu.0 as usize,
-        w!("⏳ Temporizador"),
-    );
-    let _ = AppendMenuW(
-        study_menu,
-        toggle_flag(study_mode == StudyTimerMode::Stopwatch),
-        CMD_STUDY_STOPWATCH as usize,
-        w!("⏱ Cronómetro (00:00)"),
+        CMD_STUDY_STOPWATCH,
+        "Cronómetro (00:00)",
+        study_mode == StudyTimerMode::Stopwatch,
     );
     if study_mode != StudyTimerMode::Off {
-        let _ = AppendMenuW(study_menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let pause_label = if study_running {
-            w!("⏸ Pausar (o clic en ella)")
-        } else {
-            w!("▶ Reanudar (o clic en ella)")
-        };
-        let _ = AppendMenuW(
+        mb.add_separator(study_menu);
+        mb.add_item(
             study_menu,
-            MF_STRING,
-            CMD_STUDY_PAUSE_RESUME as usize,
-            pause_label,
+            CMD_STUDY_PAUSE_RESUME,
+            if study_running {
+                "Pausar (o clic en el chibi)"
+            } else {
+                "Reanudar (o clic en el chibi)"
+            },
+            false,
         );
-        let _ = AppendMenuW(
-            study_menu,
-            MF_STRING,
-            CMD_STUDY_RESET as usize,
-            w!("↺ Reiniciar"),
-        );
-        let _ = AppendMenuW(
-            study_menu,
-            MF_STRING,
-            CMD_STUDY_STOP as usize,
-            w!("⏹ Cerrar modo estudio"),
-        );
+        mb.add_item(study_menu, CMD_STUDY_RESET, "Reiniciar reloj", false);
+        mb.add_item(study_menu, CMD_STUDY_STOP, "Cerrar modo estudio", false);
     }
-    let _ = AppendMenuW(study_menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
+    mb.add_separator(study_menu);
+    mb.add_item(
         study_menu,
-        toggle_flag(settings.pomodoro_dnd),
-        CMD_TOGGLE_POMO_DND as usize,
-        w!("🔕 Modo No Molestar automático en Pomodoro"),
+        CMD_TOGGLE_POMO_DND,
+        "Modo No Molestar en Pomodoro",
+        settings.pomodoro_dnd,
     );
 
-    // Calendar submenu (universal .ics + custom dates)
-    let _ = AppendMenuW(
-        cal_menu,
-        MF_STRING,
-        CMD_CAL_VIEW as usize,
-        w!("🗓 Ver próximos eventos"),
-    );
-    let _ = AppendMenuW(
-        cal_menu,
-        MF_STRING,
-        CMD_CAL_ADD_ICS as usize,
-        w!("🔗 Agregar calendario .ics (Google / Outlook / otros)..."),
-    );
-    let _ = AppendMenuW(
-        cal_menu,
-        MF_STRING,
-        CMD_CAL_ADD_DATE as usize,
-        w!("➕ Agregar fecha importante..."),
-    );
-    let _ = AppendMenuW(cal_menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
-        cal_menu,
-        toggle_flag(settings.calendar_enabled),
-        CMD_CAL_TOGGLE as usize,
-        w!("🔔 Recordatorios activos"),
-    );
+    // Calendar submenu (friendly Google Calendar assistant + Outlook/iCloud + local .ics + manual dates)
+    mb.add_item(cal_menu, CMD_CAL_VIEW, "Ver próximos eventos", false);
+    mb.add_separator(cal_menu);
+    mb.add_item(cal_menu, CMD_CAL_GOOGLE, "Vincular Google Calendar...", false);
+    mb.add_item(cal_menu, CMD_CAL_OTHER_ICS, "Vincular Outlook / iCloud / otro...", false);
+    mb.add_item(cal_menu, CMD_CAL_LOCAL_ICS, "Importar archivo .ics local...", false);
+    mb.add_item(cal_menu, CMD_CAL_ADD_DATE, "Agregar fecha importante...", false);
+    mb.add_separator(cal_menu);
+    mb.add_item(cal_menu, CMD_CAL_TOGGLE, "Recordatorios activos", settings.calendar_enabled);
     if !settings.calendar_ics_urls.is_empty() {
-        let _ = AppendMenuW(
-            cal_menu,
-            MF_STRING,
-            CMD_CAL_CLEAR_ICS as usize,
-            w!("🗑 Quitar URLs .ics guardadas"),
-        );
+        mb.add_item(cal_menu, CMD_CAL_CLEAR_ICS, "Quitar calendarios vinculados", false);
     }
 
-    // Chibi Link E2EE submenu
-    let status_line = if link_connected {
+    // Chibi Link submenu (clean title + security popup inside!)
+    let (status_line, status_dot) = if link_connected {
         if peer_status.is_online() {
-            format!("🟢 {}: {}", peer_status.name, peer_status.activity_label)
+            (
+                format!("{}: {}", peer_status.name, peer_status.activity_label),
+                [52, 211, 153],
+            )
         } else {
-            "🟡 Conectado (esperando al otro chibi...)".to_string()
+            ("Conectado (esperando amigo...)".to_string(), [251, 191, 36])
         }
     } else {
-        "⚪ Desconectado (0 tráfico de red)".to_string()
+        ("Desconectado (sin tráfico)".to_string(), [130, 125, 148])
     };
-    let status_w = to_wide(&status_line);
-    let _ = AppendMenuW(
-        link_menu,
-        MF_STRING,
-        CMD_LINK_CHECK_PEER as usize,
-        PCWSTR(status_w.as_ptr()),
-    );
-    let _ = AppendMenuW(link_menu, MF_SEPARATOR, 0, PCWSTR::null());
+    mb.add_header(link_menu, CMD_LINK_CHECK_PEER, &status_line, Some(status_dot));
+    mb.add_separator(link_menu);
     if link_connected {
-        let _ = AppendMenuW(
-            link_menu,
-            MF_STRING,
-            CMD_LINK_SEND_MSG as usize,
-            w!("💬 Enviar mensaje al otro chibi..."),
-        );
+        mb.add_item(link_menu, CMD_LINK_SEND_MSG, "Enviar mensaje al otro chibi...", false);
     }
-    let _ = AppendMenuW(
+    mb.add_item(link_menu, CMD_LINK_NEW_CODE, "Generar código de conexión...", false);
+    mb.add_item(link_menu, CMD_LINK_CONNECT, "Conectar con código / apodo...", false);
+    mb.add_separator(link_menu);
+    mb.add_item(
         link_menu,
-        MF_STRING,
-        CMD_LINK_NEW_CODE as usize,
-        w!("🔑 Generar nuevo código secreto E2EE..."),
-    );
-    let _ = AppendMenuW(
-        link_menu,
-        MF_STRING,
-        CMD_LINK_CONNECT as usize,
-        w!("🤝 Conectar con código / cambiar apodo..."),
+        CMD_LINK_SECURITY_INFO,
+        "Acerca de la conexión y seguridad...",
+        false,
     );
     if link_connected {
-        let _ = AppendMenuW(link_menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(
-            link_menu,
-            MF_STRING,
-            CMD_LINK_DISCONNECT as usize,
-            w!("🔌 Desconectar Chibi Link"),
-        );
+        mb.add_item(link_menu, CMD_LINK_DISCONNECT, "Desconectar Chibi Link", false);
     }
 
-    // Gestures submenu
-    let _ = AppendMenuW(gestures, MF_STRING, CMD_WAVE as usize, w!("👋 Saludar"));
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_MUSIC_MANUAL as usize,
-        w!("🎧 Ponerse audífonos (música)"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_POPCORN_MANUAL as usize,
-        w!("🍿 Sentarse con palomitas"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_PEEK_MANUAL as usize,
-        w!("👀 Espiar chat (curiosa)"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_STUDY_POSE_MANUAL as usize,
-        w!("📖 Pose de estudio / curiosidad"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_GAMING_MANUAL as usize,
-        w!("🎮 Modo Gamer (jugando)"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_HAPPY as usize,
-        w!("💖 Saltito feliz"),
-    );
-    let _ = AppendMenuW(gestures, MF_STRING, CMD_WINK as usize, w!("😉 Guiño"));
-    let _ = AppendMenuW(gestures, MF_STRING, CMD_DANCE as usize, w!("🎵 Bailar"));
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_SLEEP as usize,
-        w!("😴 Tomar siestita"),
-    );
-    let _ = AppendMenuW(
-        gestures,
-        MF_STRING,
-        CMD_WALK as usize,
-        w!("🚶 Dar un paseo"),
-    );
+    // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
+    mb.add_item(gestures, CMD_WAVE, "Saludar", false);
+    mb.add_item(gestures, CMD_JUMP, "Saltar de alegría", false);
+    mb.add_item(gestures, CMD_HAPPY, "Muy feliz", false);
+    mb.add_item(gestures, CMD_WINK, "Guiño / pose coqueta", false);
+    mb.add_item(gestures, CMD_SHY, "Sonrojarse (tímida)", false);
+    mb.add_item(gestures, CMD_POUT, "Hacer puchero", false);
+    mb.add_item(gestures, CMD_ANGRY, "Enojarse", false);
+    mb.add_item(gestures, CMD_CRY, "Triste / llorar", false);
+    mb.add_separator(gestures);
+    mb.add_item(gestures, CMD_DRINKING, "Tomar té", false);
+    mb.add_item(gestures, CMD_SNACK, "Comer galleta", false);
+    mb.add_item(gestures, CMD_RELAX, "Acostarse relajada", false);
+    mb.add_item(gestures, CMD_SLEEP, "Tomar siestita", false);
+    mb.add_item(gestures, CMD_DANCE, "Bailar", false);
+    mb.add_item(gestures, CMD_WALK, "Dar un paseo", false);
+    mb.add_item(gestures, CMD_RUN, "Correr rápido", false);
+    mb.add_separator(gestures);
+    mb.add_item(gestures, CMD_MUSIC_MANUAL, "Audífonos (música)", false);
+    mb.add_item(gestures, CMD_POPCORN_MANUAL, "Sentarse con palomitas", false);
+    mb.add_item(gestures, CMD_PEEK_MANUAL, "Espiar chat", false);
+    mb.add_item(gestures, CMD_STUDY_POSE_MANUAL, "Pose de estudio", false);
+    mb.add_item(gestures, CMD_GAMING_MANUAL, "Modo gamer", false);
 
+    // Sizes submenu
     let size_items = [
-        (CMD_SIZE_SM, 145, w!("Pequeña (145 px)")),
-        (CMD_SIZE_MD, 190, w!("Mediana (190 px)")),
-        (CMD_SIZE_LG, 235, w!("Grande (235 px)")),
-        (CMD_SIZE_XL, 285, w!("Extra grande (285 px)")),
+        (CMD_SIZE_SM, 145, "Pequeña (145 px)"),
+        (CMD_SIZE_MD, 190, "Mediana (190 px)"),
+        (CMD_SIZE_LG, 235, "Grande (235 px)"),
+        (CMD_SIZE_XL, 285, "Extra grande (285 px)"),
     ];
     for (id, px, label) in size_items {
-        let _ = AppendMenuW(sizes, toggle_flag(settings.size == px), id as usize, label);
+        mb.add_item(sizes, id, label, settings.size == px);
     }
 
-    let _ = AppendMenuW(
-        menu,
-        MF_POPUP,
-        chars_menu.0 as usize,
-        w!("🎭 Cambiar personaje"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_POPUP,
-        study_menu.0 as usize,
-        w!("📚 Estudio y reloj (Pomodoro / Temporizador)"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_POPUP,
-        cal_menu.0 as usize,
-        w!("📅 Calendario y fechas importantes"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_POPUP,
-        link_menu.0 as usize,
-        w!("🌐 Chibi Link (Conectar otro PC — E2EE)"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_POPUP,
-        gestures.0 as usize,
-        w!("✨ Hacer un gesto"),
-    );
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    // Root menu
+    mb.add_submenu(menu, chars_menu, "Cambiar personaje");
+    mb.add_submenu(menu, theme_menu, "Tema y paleta de color");
+    mb.add_submenu(menu, study_menu, "Estudio y reloj");
+    mb.add_submenu(menu, cal_menu, "Calendario y fechas");
+    mb.add_submenu(menu, link_menu, "Chibi Link (Conectar otro PC)");
+    mb.add_submenu(menu, gestures, "Gestos y acciones");
+    mb.add_separator(menu);
 
-    let _ = AppendMenuW(
+    mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, "Detectar música", settings.auto_music);
+    mb.add_item(
         menu,
-        toggle_flag(settings.auto_music),
-        CMD_TOGGLE_AUTO_MUSIC as usize,
-        w!("🎶 Detectar música automáticamente"),
+        CMD_TOGGLE_AUTO_ACTIVITY,
+        "Detectar juegos, series y estudio",
+        settings.auto_activity,
     );
-    let _ = AppendMenuW(
+    mb.add_item(menu, CMD_TOGGLE_AUTO_MOVE, "Movimiento automático", settings.auto_move);
+    mb.add_item(menu, CMD_TOGGLE_TOP, "Siempre encima", settings.always_on_top);
+    mb.add_item(menu, CMD_TOGGLE_GRAVITY, "Gravedad al borde", settings.gravity);
+    mb.add_item(menu, CMD_TOGGLE_BUBBLES, "Mensajitos bonitos", settings.show_bubbles);
+    mb.add_item(
         menu,
-        toggle_flag(settings.auto_activity),
-        CMD_TOGGLE_AUTO_ACTIVITY as usize,
-        w!("🍿 Detectar series, chats y estudio"),
+        CMD_TOGGLE_AUTOSTART,
+        "Iniciar con Windows",
+        is_autostart_enabled(AUTOSTART_KEY_NAME),
     );
-    let _ = AppendMenuW(
-        menu,
-        toggle_flag(settings.auto_move),
-        CMD_TOGGLE_AUTO_MOVE as usize,
-        w!("🏃 Movimiento automático"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        toggle_flag(settings.always_on_top),
-        CMD_TOGGLE_TOP as usize,
-        w!("📌 Siempre encima"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        toggle_flag(settings.gravity),
-        CMD_TOGGLE_GRAVITY as usize,
-        w!("🧲 Gravedad (bajar al borde)"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        toggle_flag(settings.show_bubbles),
-        CMD_TOGGLE_BUBBLES as usize,
-        w!("💬 Mensajitos bonitos"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        toggle_flag(is_autostart_enabled(AUTOSTART_KEY_NAME)),
-        CMD_TOGGLE_AUTOSTART as usize,
-        w!("🚀 Iniciar con Windows"),
-    );
-    let _ = AppendMenuW(menu, MF_POPUP, sizes.0 as usize, w!("📏 Tamaño"));
+    mb.add_submenu(menu, sizes, "Tamaño");
 
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(
-        menu,
-        MF_STRING,
-        CMD_HOME as usize,
-        w!("📍 Volver a la esquina"),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_STRING,
-        CMD_QUIT as usize,
-        w!("👋 Despedirse y cerrar"),
-    );
+    mb.add_separator(menu);
+    mb.add_item(menu, CMD_HOME, "Volver a la esquina", false);
+    mb.add_item(menu, CMD_QUIT, "Despedirse y cerrar", false);
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -997,6 +859,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         None,
     );
     let _ = DestroyMenu(menu);
+    drop(mb);
 
     if cmd.0 != 0 {
         handle_menu_command(cmd.0 as u32);
@@ -1004,6 +867,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
 }
 
 unsafe fn handle_menu_command(cmd: u32) {
+    let cur_pal = APP.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|rt| rt.model.settings.theme.palette())
+            .unwrap_or_else(|| ThemeId::Dark.palette())
+    });
+
     if cmd == CMD_STUDY_POMODORO_CUSTOM {
         let info = APP.with(|cell| {
             cell.borrow().as_ref().map(|rt| {
@@ -1015,7 +885,7 @@ unsafe fn handle_menu_command(cmd: u32) {
             })
         });
         if let Some((hwnd, fmin, bmin)) = info {
-            if let Some((nf, nb)) = prompt_pomodoro_times(hwnd, fmin, bmin) {
+            if let Some((nf, nb)) = prompt_pomodoro_times(hwnd, cur_pal, fmin, bmin) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
                         let area = current_work_area(&rt.model);
@@ -1033,7 +903,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                 .map(|rt| (rt.hwnd, rt.model.settings.timer_mins))
         });
         if let Some((hwnd, tmin)) = info {
-            if let Some(secs) = prompt_countdown_seconds(hwnd, tmin) {
+            if let Some(secs) = prompt_countdown_seconds(hwnd, cur_pal, tmin) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
                         let area = current_work_area(&rt.model);
@@ -1051,11 +921,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                 .map(|rt| (rt.hwnd, rt.calendar.upcoming_summary(10)))
         });
         if let Some((hwnd, summary)) = info {
-            show_info_dialog(hwnd, "Calendario y fechas importantes", &summary);
+            show_themed_info_dialog(hwnd, cur_pal, "Calendario y fechas importantes", &summary);
         }
         return;
     }
-    if cmd == CMD_CAL_ADD_ICS {
+    if cmd == CMD_CAL_GOOGLE || cmd == CMD_CAL_OTHER_ICS {
         let info = APP.with(|cell| {
             cell.borrow().as_ref().map(|rt| {
                 (
@@ -1070,7 +940,12 @@ unsafe fn handle_menu_command(cmd: u32) {
             })
         });
         if let Some((hwnd, cur)) = info {
-            if let Some(url) = prompt_calendar_url(hwnd, &cur) {
+            let picked = if cmd == CMD_CAL_GOOGLE {
+                prompt_google_calendar_wizard(hwnd, cur_pal, &cur)
+            } else {
+                prompt_other_calendar_wizard(hwnd, cur_pal, &cur)
+            };
+            if let Some(url) = picked {
                 match validate_safe_https_url(&url) {
                     Ok(safe) => {
                         APP.with(|cell| {
@@ -1085,12 +960,43 @@ unsafe fn handle_menu_command(cmd: u32) {
                                     custom_dates: rt.model.settings.calendar_custom_dates.clone(),
                                     enabled: rt.model.settings.calendar_enabled,
                                 });
-                                rt.model.say_custom("¡Calendario conectado!", 3.0);
+                                rt.model.show_important_bubble(
+                                    "¡Calendario vinculado!",
+                                    3.0,
+                                    ParticleKind::Sparkle,
+                                );
                             }
                         });
                     }
-                    Err(msg) => show_info_dialog(hwnd, "URL bloqueada por seguridad", msg),
+                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, "Enlace no válido", msg),
                 }
+            }
+        }
+        return;
+    }
+    if cmd == CMD_CAL_LOCAL_ICS {
+        let hwnd_opt = APP.with(|cell| cell.borrow().as_ref().map(|rt| rt.hwnd));
+        if let Some(hwnd) = hwnd_opt {
+            if let Some(path) = pick_local_ics_file(hwnd) {
+                APP.with(|cell| {
+                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                        if !rt.model.settings.calendar_ics_urls.contains(&path) {
+                            rt.model.settings.calendar_ics_urls.push(path);
+                        }
+                        rt.model.settings.calendar_enabled = true;
+                        rt.model.settings.save();
+                        rt.calendar.update_config(CalendarConfig {
+                            ics_sources: rt.model.settings.calendar_ics_urls.clone(),
+                            custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+                            enabled: rt.model.settings.calendar_enabled,
+                        });
+                        rt.model.show_important_bubble(
+                            "¡Archivo .ics importado!",
+                            3.0,
+                            ParticleKind::Sparkle,
+                        );
+                    }
+                });
             }
         }
         return;
@@ -1098,7 +1004,7 @@ unsafe fn handle_menu_command(cmd: u32) {
     if cmd == CMD_CAL_ADD_DATE {
         let hwnd_opt = APP.with(|cell| cell.borrow().as_ref().map(|rt| rt.hwnd));
         if let Some(hwnd) = hwnd_opt {
-            if let Some((date, title)) = prompt_important_date(hwnd) {
+            if let Some((date, title)) = prompt_important_date(hwnd, cur_pal) {
                 let item = CustomImportantDate {
                     date,
                     title,
@@ -1119,13 +1025,32 @@ unsafe fn handle_menu_command(cmd: u32) {
                         }
                     });
                 } else {
-                    show_info_dialog(
+                    show_themed_info_dialog(
                         hwnd,
+                        cur_pal,
                         "Formato de fecha inválido",
                         "Usa AAAA-MM-DD (ej. 2026-08-15) o MM-DD para fechas anuales (ej. 12-25).",
                     );
                 }
             }
+        }
+        return;
+    }
+    if cmd == CMD_LINK_SECURITY_INFO {
+        let hwnd_opt = APP.with(|cell| cell.borrow().as_ref().map(|rt| rt.hwnd));
+        if let Some(hwnd) = hwnd_opt {
+            let info_text = "Cómo funciona Chibi Link (100% gratis y seguro):\n\n\
+                • Cifrado real de extremo a extremo (ChaCha20-Poly1305): cada mensaje y estado se cifra en tu PC antes de salir usando tu código secreto aleatorio de 160 bits.\n\
+                • Sin cuentas ni puertos abiertos: usa el relay HTTPS TLS 1.3 de código abierto (ntfy.sh) sin exponer jamás tu dirección IP.\n\
+                • Protección anti-replay: cada paquete lleva un nonce único y ventana de tiempo estricta.\n\
+                • Privacidad por diseño: solo comparte estados generales (ej. «Jugando», «En Pomodoro»), nunca títulos de ventanas ni archivos privados.\n\
+                • Eficiencia total: desconectado consume 0 hilos y 0 tráfico de red.";
+            show_themed_info_dialog(
+                hwnd,
+                cur_pal,
+                "Seguridad y privacidad de Chibi Link",
+                info_text,
+            );
         }
         return;
     }
@@ -1147,7 +1072,9 @@ unsafe fn handle_menu_command(cmd: u32) {
             })
         });
         if let Some((hwnd, nick, def_code)) = info {
-            if let Some((new_nick, new_code)) = prompt_chibi_link_setup(hwnd, &nick, &def_code) {
+            if let Some((new_nick, new_code)) =
+                prompt_chibi_link_setup(hwnd, cur_pal, &nick, &def_code)
+            {
                 match crate::chibi_link::derive_topic_and_key(&new_code) {
                     Ok(_) => {
                         APP.with(|cell| {
@@ -1160,14 +1087,14 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 let label = rt.model.current_activity_label();
                                 rt.link.maybe_publish_presence(label);
                                 rt.model.show_important_bubble(
-                                    "¡Chibi Link E2EE conectado!",
+                                    "¡Chibi Link conectado!",
                                     3.2,
                                     ParticleKind::Heart,
                                 );
                             }
                         });
                     }
-                    Err(msg) => show_info_dialog(hwnd, "Código inválido", msg),
+                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, "Código inválido", msg),
                 }
             }
         }
@@ -1186,7 +1113,7 @@ unsafe fn handle_menu_command(cmd: u32) {
             })
         });
         if let Some((hwnd, label)) = info {
-            if let Some(msg) = prompt_chibi_message(hwnd, &label) {
+            if let Some(msg) = prompt_chibi_message(hwnd, cur_pal, &label) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
                         let act = rt.model.current_activity_label();
@@ -1233,6 +1160,20 @@ unsafe fn handle_menu_command(cmd: u32) {
                             &rt.character.manifest,
                         );
                     }
+                }
+                return;
+            }
+
+            if (CMD_THEME_BASE..CMD_THEME_BASE + ThemeId::ALL.len() as u32).contains(&cmd) {
+                let idx = (cmd - CMD_THEME_BASE) as usize;
+                if let Some(&picked) = ThemeId::ALL.get(idx) {
+                    rt.model.settings.theme = picked;
+                    rt.model.settings.save();
+                    rt.model.show_important_bubble(
+                        &format!("Tema: {}", picked.display_name()),
+                        2.6,
+                        ParticleKind::Sparkle,
+                    );
                 }
                 return;
             }
@@ -1353,6 +1294,44 @@ unsafe fn handle_menu_command(cmd: u32) {
                 CMD_WALK => {
                     rt.model
                         .trigger_gesture(CompanionState::Walk, true, area, &rt.character.manifest)
+                }
+                CMD_RUN => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Run, true, area, &rt.character.manifest)
+                }
+                CMD_JUMP => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Jump, true, area, &rt.character.manifest)
+                }
+                CMD_SHY => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Shy, true, area, &rt.character.manifest)
+                }
+                CMD_POUT => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Pout, true, area, &rt.character.manifest)
+                }
+                CMD_ANGRY => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Angry, true, area, &rt.character.manifest)
+                }
+                CMD_CRY => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Cry, true, area, &rt.character.manifest)
+                }
+                CMD_DRINKING => rt.model.trigger_gesture(
+                    CompanionState::Drinking,
+                    true,
+                    area,
+                    &rt.character.manifest,
+                ),
+                CMD_SNACK => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Snack, true, area, &rt.character.manifest)
+                }
+                CMD_RELAX => {
+                    rt.model
+                        .trigger_gesture(CompanionState::Relax, true, area, &rt.character.manifest)
                 }
                 CMD_OPEN_CHARS_DIR => {
                     let _ = std::fs::create_dir_all(&rt.characters_dir);

@@ -17,15 +17,29 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
 pub enum SpriteKey {
     Idle,
     Blink,
+    SittingIdle,
     Wave,
     Walk,
+    Run,
     Happy,
-    Sleep,
+    Jump,
     Wink,
+    Shy,
+    Pout,
+    Angry,
+    Surprised,
+    Cry,
+    Sleep,
+    Relax,
+    Drinking,
+    Snack,
     Drag,
+    Fall,
+    Climb,
     Music,
     MusicHype,
     Popcorn,
@@ -40,12 +54,25 @@ pub enum SpriteKey {
 pub struct CharacterSpritesConfig {
     pub idle: String,
     pub blink: String,
+    pub sitting_idle: String,
     pub wave: String,
     pub walk: String,
+    pub run: String,
     pub happy: String,
-    pub sleep: String,
+    pub jump: String,
     pub wink: String,
+    pub shy: String,
+    pub pout: String,
+    pub angry: String,
+    pub surprised: String,
+    pub cry: String,
+    pub sleep: String,
+    pub relax: String,
+    pub drinking: String,
+    pub snack: String,
     pub drag: String,
+    pub fall: String,
+    pub climb: String,
     pub music: String,
     pub music_hype: String,
     pub popcorn: String,
@@ -60,12 +87,25 @@ impl Default for CharacterSpritesConfig {
         Self {
             idle: "sprites/idle.png".to_string(),
             blink: "sprites/blink.png".to_string(),
+            sitting_idle: "sprites/sitting_idle.png".to_string(),
             wave: "sprites/wave.png".to_string(),
             walk: "sprites/walk.png".to_string(),
+            run: "sprites/run.png".to_string(),
             happy: "sprites/happy.png".to_string(),
-            sleep: "sprites/sleep.png".to_string(),
+            jump: "sprites/jump.png".to_string(),
             wink: "sprites/wink.png".to_string(),
+            shy: "sprites/shy.png".to_string(),
+            pout: "sprites/pout.png".to_string(),
+            angry: "sprites/angry.png".to_string(),
+            surprised: "sprites/surprised.png".to_string(),
+            cry: "sprites/cry.png".to_string(),
+            sleep: "sprites/sleep.png".to_string(),
+            relax: "sprites/relax.png".to_string(),
+            drinking: "sprites/drinking.png".to_string(),
+            snack: "sprites/snack.png".to_string(),
             drag: "sprites/drag.png".to_string(),
+            fall: "sprites/fall.png".to_string(),
+            climb: "sprites/climb.png".to_string(),
             music: "sprites/music.png".to_string(),
             music_hype: "sprites/music_hype.png".to_string(),
             popcorn: "sprites/popcorn.png".to_string(),
@@ -90,6 +130,10 @@ pub struct CharacterPhrases {
     pub drag: Vec<String>,
     pub wake: Vec<String>,
     pub peek_caught: Vec<String>,
+    pub angry: Vec<String>,
+    pub pout: Vec<String>,
+    pub snack: Vec<String>,
+    pub tea: Vec<String>,
 }
 
 impl Default for CharacterPhrases {
@@ -144,6 +188,24 @@ impl Default for CharacterPhrases {
                 "¡Yo no vi nada~!".to_string(),
                 "¡Solo miraba un poquito!".to_string(),
             ],
+            angry: vec![
+                "¡Oye, deja de picarme tanto!".to_string(),
+                "¡Ya basta, qué travieso!".to_string(),
+                "¡Hmph! ¡Me vas a marear!".to_string(),
+            ],
+            pout: vec![
+                "Hmph... no me hagas eso~".to_string(),
+                "Mmmph... ¡qué malo!".to_string(),
+                "¡Hazme caso bien~!".to_string(),
+            ],
+            snack: vec![
+                "¡Mmm, qué rica galleta!".to_string(),
+                "¡Hora de la merienda~!".to_string(),
+            ],
+            tea: vec![
+                "Un tecito caliente~".to_string(),
+                "¡Qué paz y calma~!".to_string(),
+            ],
         }
     }
 }
@@ -197,15 +259,31 @@ pub struct LoadedCharacter {
 impl LoadedCharacter {
     pub fn get_sprite(&self, key: SpriteKey, flip: bool) -> &Pixmap {
         let map = if flip { &self.flipped } else { &self.normal };
-        map.get(&key)
-            .or_else(|| {
-                if key == SpriteKey::MusicHype {
-                    map.get(&SpriteKey::Music)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| map.get(&SpriteKey::Idle))
+        if let Some(pm) = map.get(&key) {
+            return pm;
+        }
+        // Smart semantic fallback chain so partial packs never break
+        let fallback = match key {
+            SpriteKey::Run | SpriteKey::Climb => Some(SpriteKey::Walk),
+            SpriteKey::Jump | SpriteKey::Shy | SpriteKey::Snack | SpriteKey::Wink => {
+                Some(SpriteKey::Happy)
+            }
+            SpriteKey::Angry | SpriteKey::Cry => Some(SpriteKey::Pout),
+            SpriteKey::Surprised | SpriteKey::Fall => Some(SpriteKey::Drag),
+            SpriteKey::Relax | SpriteKey::Drinking => Some(SpriteKey::SittingIdle),
+            SpriteKey::MusicHype => Some(SpriteKey::Music),
+            SpriteKey::Popcorn => Some(SpriteKey::Snack),
+            SpriteKey::Curious => Some(SpriteKey::Study),
+            SpriteKey::Peek => Some(SpriteKey::Curious),
+            SpriteKey::Gaming => Some(SpriteKey::Music),
+            _ => None,
+        };
+        if let Some(fb) = fallback {
+            if let Some(pm) = map.get(&fb) {
+                return pm;
+            }
+        }
+        map.get(&SpriteKey::Idle)
             .expect("Character must have an idle sprite")
     }
 
@@ -323,12 +401,25 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
     let specs: &[(SpriteKey, &str, &str)] = &[
         (SpriteKey::Idle, &manifest.sprites.idle, "idle"),
         (SpriteKey::Blink, &manifest.sprites.blink, "blink"),
+        (SpriteKey::SittingIdle, &manifest.sprites.sitting_idle, "sitting_idle"),
         (SpriteKey::Wave, &manifest.sprites.wave, "wave"),
         (SpriteKey::Walk, &manifest.sprites.walk, "walk"),
+        (SpriteKey::Run, &manifest.sprites.run, "run"),
         (SpriteKey::Happy, &manifest.sprites.happy, "happy"),
-        (SpriteKey::Sleep, &manifest.sprites.sleep, "sleep"),
+        (SpriteKey::Jump, &manifest.sprites.jump, "jump"),
         (SpriteKey::Wink, &manifest.sprites.wink, "wink"),
+        (SpriteKey::Shy, &manifest.sprites.shy, "shy"),
+        (SpriteKey::Pout, &manifest.sprites.pout, "pout"),
+        (SpriteKey::Angry, &manifest.sprites.angry, "angry"),
+        (SpriteKey::Surprised, &manifest.sprites.surprised, "surprised"),
+        (SpriteKey::Cry, &manifest.sprites.cry, "cry"),
+        (SpriteKey::Sleep, &manifest.sprites.sleep, "sleep"),
+        (SpriteKey::Relax, &manifest.sprites.relax, "relax"),
+        (SpriteKey::Drinking, &manifest.sprites.drinking, "drinking"),
+        (SpriteKey::Snack, &manifest.sprites.snack, "snack"),
         (SpriteKey::Drag, &manifest.sprites.drag, "drag"),
+        (SpriteKey::Fall, &manifest.sprites.fall, "fall"),
+        (SpriteKey::Climb, &manifest.sprites.climb, "climb"),
         (SpriteKey::Music, &manifest.sprites.music, "music"),
         (SpriteKey::MusicHype, &manifest.sprites.music_hype, "music_hype"),
         (SpriteKey::Popcorn, &manifest.sprites.popcorn, "popcorn"),

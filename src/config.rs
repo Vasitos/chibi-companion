@@ -4,11 +4,13 @@ use std::path::PathBuf;
 
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
+use crate::theme::ThemeId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub active_character: String,
+    pub theme: ThemeId,
     pub size: i32,
     pub auto_move: bool,
     pub always_on_top: bool,
@@ -30,6 +32,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             active_character: "mochi-cat".to_string(),
+            theme: ThemeId::Dark,
             size: 190,
             auto_move: true,
             always_on_top: true,

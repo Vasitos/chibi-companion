@@ -1,0 +1,41 @@
+{
+  "$schema_version": "1.0",
+  "description": "Plantilla estándar de sprites, etiquetas y eventos para crear personajes compatibles con Chibi Companion v3.6+.",
+  "required_sprites": ["idle"],
+  "canvas_recommendation": {
+    "width": 512,
+    "height": 512,
+    "format": "PNG RGBA",
+    "bottom_margin_px": 12
+  },
+  "states": [
+    { "key": "idle", "file": "sprites/idle.png", "tags": ["idle", "sitting"], "implemented": true, "trigger": "Reposo principal en la barra de tareas", "fallback": null },
+    { "key": "blink", "file": "sprites/blink.png", "tags": ["blink"], "implemented": true, "trigger": "Parpadeo automático natural en Idle", "fallback": "idle" },
+    { "key": "sitting_idle", "file": "sprites/sitting_idle.png", "tags": ["sitting_idle", "waiting"], "implemented": true, "trigger": "Sentada atenta esperando sobre la barra", "fallback": "idle" },
+    { "key": "wave", "file": "sprites/wave.png", "tags": ["wave", "hello", "greeting"], "implemented": true, "trigger": "Saludo al abrir, despedida al cerrar y gesto manual", "fallback": "idle" },
+    { "key": "walk", "file": "sprites/walk.png", "tags": ["walk", "walking", "stroll"], "implemented": true, "trigger": "Caminata autónoma normal por la pantalla", "fallback": "idle" },
+    { "key": "run", "file": "sprites/run.png", "tags": ["run", "running", "dash"], "implemented": true, "trigger": "Carrera rápida en trayectos largos o gesto manual", "fallback": "walk" },
+    { "key": "happy", "file": "sprites/happy.png", "tags": ["happy", "excited"], "implemented": true, "trigger": "Clic positivo, cumplidos, atención", "fallback": "idle" },
+    { "key": "jump", "file": "sprites/jump.png", "tags": ["jump", "celebrate", "cheer"], "implemented": true, "trigger": "Celebración al terminar Pomodoro/Temporizador o baile", "fallback": "happy" },
+    { "key": "wink", "file": "sprites/wink.png", "tags": ["wink", "peace", "greeting"], "implemented": true, "trigger": "Pose coqueta guiñando con señal V", "fallback": "happy" },
+    { "key": "shy", "file": "sprites/shy.png", "tags": ["shy", "blush"], "implemented": true, "trigger": "Acariciar la cabeza (headpat) o halagos", "fallback": "happy" },
+    { "key": "pout", "file": "sprites/pout.png", "tags": ["pout", "tsundere", "sulking"], "implemented": true, "trigger": "Molestarla ligeramente o ignorarla un rato", "fallback": "idle" },
+    { "key": "angry", "file": "sprites/angry.png", "tags": ["angry", "mad", "annoyed"], "implemented": true, "trigger": "Demasiados clics seguidos (spam) o agitarla al arrastrar", "fallback": "pout" },
+    { "key": "surprised", "file": "sprites/surprised.png", "tags": ["surprised", "shock"], "implemented": true, "trigger": "Atraparla espiando, clic repentino o alerta", "fallback": "drag" },
+    { "key": "cry", "file": "sprites/cry.png", "tags": ["cry", "crying", "sad"], "implemented": true, "trigger": "Gesto triste, regaño o estado emotivo", "fallback": "pout" },
+    { "key": "sleep", "file": "sprites/sleep.png", "tags": ["sleep", "sleeping", "nap"], "implemented": true, "trigger": "Siestita autónoma o inactividad prolongada", "fallback": "idle" },
+    { "key": "relax", "file": "sprites/relax.png", "tags": ["relax", "lying_down", "relaxing"], "implemented": true, "trigger": "Acostada relajada en descanso largo", "fallback": "sitting_idle" },
+    { "key": "drinking", "file": "sprites/drinking.png", "tags": ["drinking", "tea"], "implemented": true, "trigger": "Tomando té durante descanso de Pomodoro o pausa", "fallback": "sitting_idle" },
+    { "key": "snack", "file": "sprites/snack.png", "tags": ["snack", "eating"], "implemented": true, "trigger": "Comiendo galleta / merienda en descanso o menú", "fallback": "happy" },
+    { "key": "drag", "file": "sprites/drag.png", "tags": ["drag", "dragged", "hanging", "surrender"], "implemented": true, "trigger": "Arrastrada / levantada con el cursor", "fallback": "surprised" },
+    { "key": "fall", "file": "sprites/fall.png", "tags": ["fall", "falling", "startled"], "implemented": true, "trigger": "Cayendo por gravedad al soltarla en el aire", "fallback": "drag" },
+    { "key": "climb", "file": "sprites/climb.png", "tags": ["climb", "climbing", "pushing"], "implemented": false, "trigger": "Reservado para escalar bordes de pantalla o empujar ventanas", "fallback": "walk" },
+    { "key": "music", "file": "sprites/music.png", "tags": ["music", "headphones"], "implemented": true, "trigger": "Escuchando música en apps dedicadas o navegador", "fallback": "idle" },
+    { "key": "music_hype", "file": "sprites/music_hype.png", "tags": ["music_hype"], "implemented": true, "trigger": "Animación clímax al escuchar música", "fallback": "music" },
+    { "key": "popcorn", "file": "sprites/popcorn.png", "tags": ["popcorn", "watching"], "implemented": true, "trigger": "Viendo series, anime, videos o estados de WhatsApp", "fallback": "snack" },
+    { "key": "study", "file": "sprites/study.png", "tags": ["study", "studying"], "implemented": true, "trigger": "Pomodoro, IDEs, documentos o estudio", "fallback": "idle" },
+    { "key": "curious", "file": "sprites/curious.png", "tags": ["curious", "thinking"], "implemented": true, "trigger": "Pensando / dudando / curiosidad", "fallback": "study" },
+    { "key": "peek", "file": "sprites/peek.png", "tags": ["peek", "peeking"], "implemented": true, "trigger": "Espiando chats (WhatsApp, Discord, Telegram, Slack)", "fallback": "curious" },
+    { "key": "gaming", "file": "sprites/gaming.png", "tags": ["gaming", "gamer"], "implemented": true, "trigger": "Jugando videojuegos (detección pasiva anti-cheat safe)", "fallback": "music" }
+  ]
+}

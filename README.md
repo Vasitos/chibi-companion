@@ -24,13 +24,12 @@ Una compañera de escritorio ligera y nativa para **Windows, macOS y Linux (Ubun
     - **Pomodoro + No Molestar**: al iniciar enfoque se activa automáticamente el **Modo No Molestar** del sistema (sin permisos de admin, restaurando tu configuración exacta al descansar, detener o cerrar la app). Incluye presets (`15/3`, `25/5`, `50/10`) y diálogo **`⚙ Personalizar tiempos...`**.
     - **Temporizador**: cuenta regresiva con presets (`5`, `10`, `15`, `30 min`) o tiempo personalizado (`minutos` o `MM:SS`, con aviso sonoro y celebración al terminar).
     - **Cronómetro**: cuenta progresiva con dial de manecilla animada a 60 FPS.
-- **Calendario universal y fechas importantes (`.ics`) 📅**:
-  - Compatible con **Google Calendar, Outlook, Apple iCloud, Nextcloud, Proton, Canvas** o cualquier calendario estándar iCalendar (`.ics`) vía HTTPS de **solo lectura** (nunca pide contraseñas ni tokens OAuth, valida `https://` y bloquea hosts locales/privados anti-SSRF) + fechas manuales guardadas localmente.
-  - Consulta remota cada 15 min (0% CPU en reposo) y recordatorios animados antes de tus eventos y fechas especiales.
-- **Chibi Link — Conexión entre PCs con cifrado de extremo a extremo (E2EE) 🌐🔐**:
-  - Conecta dos o más computadores de forma **100% gratuita, sin cuentas y sin abrir puertos**, viendo qué está haciendo el otro a través del chibi y enviando mensajes directos que aparecen en su burbuja.
-  - **Seguridad primero**: cifrado real en cliente con **ChaCha20-Poly1305 (AEAD)** y clave de 256 bits derivada de un código secreto aleatorio de 160 bits (`OsRng`), tópico hash unidireccional en `https://ntfy.sh` (o tu propio servidor `ntfy`), protección anti-replay (nonces + ventana de tiempo) y privacidad por diseño (solo comparte estados generales como *"Jugando"* o *"En Pomodoro"*, jamás títulos privados de ventanas). Desconectado por defecto (0 hilos, 0 tráfico).
-- **3 personajes iniciales incluidos**: `mochi-cat`, `sunny-star` y el nuevo personaje **Reizon** (lobo chibi con 9 sprites hechos a medida).
+- **Menús y diálogos modernos con paletas de color 🎨**: 6 temas seleccionables al instante desde **`Tema y paleta de color`** (*Oscuro Midnight, Claro Porcelana, Sakura, Lavanda, Menta Matcha y Océano*), aplicados a menús contextuales, diálogos nativos con esquinas redondeadas y burbujas de texto.
+- **Calendario universal con asistente para Google Calendar y Outlook (`.ics`) 📅**:
+  - Asistente guiado para vincular **Google Calendar**, **Outlook / iCloud / Nextcloud / Proton** (soporta `https://` y `webcal://`), selector nativo de archivos `.ics` locales y fechas importantes manuales. 100% solo lectura, anti-SSRF y ~0% CPU en reposo.
+- **Chibi Link — Conexión entre PCs y mensajes privados 🌐🔐**:
+  - Conecta dos o más computadores gratis, sin cuentas y sin abrir puertos, con popup explicativo de seguridad integrado (*ChaCha20-Poly1305* extremo a extremo, código aleatorio de 160 bits, anti-replay, solo estados generales y 0 tráfico al estar desconectado).
+- **4 personajes incluidos + estándar documentado**: `mochi-cat`, `sunny-star`, **Reizon** y **Rias** (con 27 sprites expresivos: timidez, puchero, enfado, salto, carrera, té, galleta, caída, música, palomitas, estudio, espía y gamer). Consulta [`SPRITE_STANDARD.md`](SPRITE_STANDARD.md) y `characters/_template/sprite_manifest_standard.json` para crear nuevos chibis.
 - **Inicio automático con Windows 🚀**: activa **`🚀 Iniciar con Windows`** desde el menú clic derecho (sin permisos de administrador, vía `HKCU\...\Run`).
 - **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabecita y efecto péndulo con gravedad al arrastrarla.
 - **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512x512` transparentes y alineados con un solo comando.
@@ -102,11 +101,13 @@ Si tus ilustraciones tienen fondo blanco sólido (`#FFFFFF`), puedes limpiarlas 
 chibi-companion/
 ├── .github/workflows/ci.yml           # CI multiplataforma (Windows, macOS, Ubuntu)
 ├── .github/workflows/release.yml      # Tag Release multi-OS (Win/Mac/Ubuntu/Fedora/Arch) con rollback
+├── SPRITE_STANDARD.md                 # Guía estándar de los 28 estados y sprites para creadores
 ├── characters/
 │   ├── mochi-cat/                     # Personaje inicial incluido #1
 │   ├── reizon/                        # Personaje incluido #2 (lobo chibi)
-│   ├── sunny-star/                    # Personaje inicial incluido #3
-│   └── _template/                     # Plantilla lista para crear nuevos personajes
+│   ├── rias/                          # Personaje incluido #3 (27 sprites expresivos)
+│   ├── sunny-star/                    # Personaje inicial incluido #4
+│   └── _template/                     # Plantilla TOML + sprite_manifest_standard.json
 ├── src/
 │   ├── main.rs                        # Punto de entrada + comandos CLI (--prepare-sprites, --test-music)
 │   ├── calendar.rs                    # Monitor universal .ics (Google/Outlook/iCloud) + fechas locales

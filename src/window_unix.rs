@@ -43,6 +43,7 @@ use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
+use crate::theme::ThemeId;
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -381,6 +382,20 @@ impl ApplicationHandler for UnixApp {
                         "c" => self.model.start_stopwatch(area),
                         "r" => self.model.reset_study_timer(),
                         "s" => self.model.stop_study_mode(area),
+                        "m" => {
+                            let idx = ThemeId::ALL
+                                .iter()
+                                .position(|t| *t == self.model.settings.theme)
+                                .unwrap_or(0);
+                            let next = ThemeId::ALL[(idx + 1) % ThemeId::ALL.len()];
+                            self.model.settings.theme = next;
+                            self.model.settings.save();
+                            self.model.show_important_bubble(
+                                &format!("Tema: {}", next.display_name()),
+                                2.4,
+                                ParticleKind::Sparkle,
+                            );
+                        }
                         "n" => self.cycle_character(),
                         "g" => self.model.trigger_gesture(
                             CompanionState::Gaming,

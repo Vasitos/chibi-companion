@@ -1,6 +1,6 @@
 [package]
 name = "chibi-companion"
-version = "3.5.0"
+version = "3.6.0"
 edition = "2021"
 license = "MIT"
 description = "Customizable native Rust desktop companion for Windows, macOS, and Linux with custom character packs, live music/gaming/activity detection, Pomodoro + Do Not Disturb, universal iCal reminders, and E2EE Chibi Link."
@@ -29,6 +29,7 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Media_Control",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
@@ -41,6 +42,7 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

@@ -339,15 +339,21 @@ impl Drop for CalendarMonitor {
     }
 }
 
-/// Validates that a remote calendar URL uses HTTPS and does not target private/loopback hosts.
+/// Validates that a remote calendar URL uses HTTPS (auto-converting `webcal://` -> `https://`)
+/// and does not target private/loopback hosts.
 pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("La URL está vacía.");
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let normalized = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("webcal://") {
+        format!("https://{}", &trimmed[9..])
+    } else {
+        trimmed.to_string()
+    };
+    let lower = normalized.to_ascii_lowercase();
     if !lower.starts_with("https://") {
-        return Err("Por seguridad, las URLs deben empezar con https://");
+        return Err("Por seguridad, las URLs deben empezar con https:// (o webcal://)");
     }
     let rest = &lower["https://".len()..];
     let host_port = rest.split('/').next().unwrap_or("");
@@ -382,7 +388,7 @@ pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
     {
         return Err("Host no permitido por seguridad (red local/privada bloqueada).");
     }
-    Ok(trimmed.to_string())
+    Ok(normalized)
 }
 
 fn load_all_events(cfg: &CalendarConfig) -> Vec<CalendarEvent> {
@@ -694,6 +700,10 @@ mod tests {
     #[test]
     fn blocks_non_https_and_private_ssrf_urls() {
         assert!(validate_safe_https_url("https://calendar.google.com/calendar/ical/test/basic.ics").is_ok());
+        assert_eq!(
+            validate_safe_https_url("webcal://p01-caldav.icloud.com/published/2/test").unwrap(),
+            "https://p01-caldav.icloud.com/published/2/test"
+        );
         assert!(validate_safe_https_url("http://calendar.google.com/basic.ics").is_err());
         assert!(validate_safe_https_url("https://localhost/secret.ics").is_err());
         assert!(validate_safe_https_url("https://127.0.0.1/secret.ics").is_err());
