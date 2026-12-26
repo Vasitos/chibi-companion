@@ -771,13 +771,28 @@ jobs:
           app_icon = pathlib.Path("assets/app-icon.png").read_bytes()
           catalog_entries = []
 
-          # Build official .chibipack extensions for all repo characters except defaults
+          # Build official .chibipack extensions for all non-default characters and
+          # standalone extension-only packs in `extensions/` (not pre-installed).
+          pack_dirs = []
           for char_dir in sorted(pathlib.Path("characters").iterdir()):
               if not char_dir.is_dir():
                   continue
               cid = char_dir.name
               if cid.startswith("_") or cid.startswith(".") or cid in ("mochi-cat", "sunny-star"):
                   continue
+              pack_dirs.append(char_dir)
+          ext_root = pathlib.Path("extensions")
+          if ext_root.is_dir():
+              for ext_dir in sorted(ext_root.iterdir()):
+                  if not ext_dir.is_dir():
+                      continue
+                  cid = ext_dir.name
+                  if cid.startswith("_") or cid.startswith("."):
+                      continue
+                  pack_dirs.append(ext_dir)
+
+          for char_dir in pack_dirs:
+              cid = char_dir.name
               manifest_path = char_dir / "character.toml"
               if not manifest_path.is_file():
                   continue

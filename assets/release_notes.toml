@@ -5,32 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "En Rendimiento puedes comparar los modos y consultar el uso de CPU y RAM de tu mascota y de Studio.",
-  "En Rendimiento puedes activar la liberación de RAM al minimizar. Consulta la versión y los autores en Información.",
-  "Optimizado conserva las animaciones a 224 px. Ultra Eco reduce los sprites a un máximo de 192 px para ahorrar más memoria.",
-  "Tu chibi usa menos memoria al mostrar texto y libera los recursos de Chibi Link cuando tu amigo se va.",
-  "Al cerrar Studio se libera la memoria de la ventana. Puedes volver a abrirlo desde la bandeja o el menú del chibi.",
-  "Studio te pregunta si quieres guardar tus cambios antes de minimizar, cerrar o salir."
+  "Nuevo personaje oficial disponible como extensión descargable: Kiku, la elfa tsundere de Todoroki.",
+  "Kiku incluye las 30 poses completas, animaciones multiframe (caminar, correr, saludar, bailar, dormir y música) y reacción ante caídas altas.",
+  "Incluye la skin alternativa «Casual Tokio» (cárdigan, falda larga, tenis y tote bag) seleccionable desde Studio y el menú del chibi.",
+  "Las skins alternativas ahora respetan su atuendo sin volver al vestido base en poses animadas."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Compare modes in Performance and check how much CPU and RAM your companion and Studio use.",
-  "Enable memory saving on minimize in Performance. Find the version and authors under About.",
-  "Optimized keeps animations at up to 224 px. Ultra Eco limits sprites to 192 px to save more memory.",
-  "Your chibi uses less memory for text and frees Chibi Link resources when your friend leaves.",
-  "Closing Studio frees the memory used by the window. Reopen it from the tray or your chibi’s menu.",
-  "Studio asks whether to save changes before minimizing, closing or quitting."
+  "New official character available as a downloadable extension: Kiku, the tsundere elf from Todoroki.",
+  "Kiku includes all 30 poses, multi-frame animations (walk, run, wave, dance, sleep and music), and a high-drop landing reaction.",
+  "Includes the alternate “Casual Tokio” skin (cardigan, long skirt, sneakers and tote bag), switchable from Studio and the chibi menu.",
+  "Alternate skins now keep their outfit consistently without flashing back to base animation frames."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "「パフォーマンス」で各モードを比較し、ちびキャラとStudioのCPU・メモリ使用量を確認できます。",
-  "「パフォーマンス」で最小化時のメモリ解放を有効にできます。バージョンと作者は「アプリ情報」で確認できます。",
-  "「最適化」では最大224pxでアニメーションを維持します。「超エコ」では最大192pxに抑えてさらにメモリを節約します。",
-  "文字表示のメモリ使用量が減り、友だちが退出するとChibi Linkのリソースを解放します。",
-  "Studioを閉じるとウィンドウのメモリを解放します。トレイやちびキャラのメニューから再び開けます。",
-  "最小化、ウィンドウを閉じるとき、アプリの終了時に、変更を保存するか確認します。"
+  "新しい公式キャラクター「Kiku（キク）」がダウンロード可能な拡張機能として登場しました。",
+  "全30ポーズ、マルチフレームアニメーション（歩行・走行・あいさつ・ダンス・睡眠・音楽）、高所落下リアクションに対応しています。",
+  "Studioやメニューから切り替えられる別スキン「Casual Tokio」（カーディガン・ロングスカート・スニーカー・トートバッグ）を収録しました。",
+  "別スキン適用中にアニメーションポーズで元の衣装に戻る不具合を修正しました。"
 ]
