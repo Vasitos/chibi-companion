@@ -323,6 +323,32 @@ impl CompanionModel {
         }
     }
 
+    /// Compact state pose key shared over Chibi Link so the friend's peer chibi mirrors our pose.
+    pub fn link_state_key(&self) -> &'static str {
+        match self.state {
+            CompanionState::Gaming => "gaming",
+            CompanionState::Music => "music",
+            CompanionState::Watching => "watching",
+            CompanionState::Peeking => "peeking",
+            CompanionState::Studying => "studying",
+            CompanionState::Sleep => "sleep",
+            CompanionState::Drinking => "drinking",
+            CompanionState::Snack => "snack",
+            CompanionState::Relax => "relax",
+            CompanionState::SittingIdle => "sitting_idle",
+            CompanionState::Happy | CompanionState::Dance => "happy",
+            CompanionState::Jump => "jump",
+            CompanionState::Wave | CompanionState::IntroWave | CompanionState::OutroWave => "wave",
+            CompanionState::Wink => "wink",
+            CompanionState::Shy => "shy",
+            CompanionState::Pout => "pout",
+            CompanionState::Angry => "angry",
+            CompanionState::Surprised => "surprised",
+            CompanionState::Cry => "cry",
+            _ => "idle",
+        }
+    }
+
     /// Displays an important notification bubble (Calendar reminder or Chibi Link message)
     /// even if random chatter bubbles are muted.
     pub fn show_important_bubble(&mut self, text: &str, duration: f32, burst: ParticleKind) {

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
+use crate::sound::AlarmSoundPreset;
 use crate::theme::ThemeId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +23,9 @@ pub struct Settings {
     pub pomodoro_break_mins: u32,
     pub timer_mins: u32,
     pub pomodoro_dnd: bool,
+    pub alarm_sound: AlarmSoundPreset,
+    pub custom_alarm_path: String,
+    pub alarm_volume: u8,
     pub calendar_enabled: bool,
     pub calendar_ics_urls: Vec<String>,
     pub calendar_custom_dates: Vec<CustomImportantDate>,
@@ -44,6 +48,9 @@ impl Default for Settings {
             pomodoro_break_mins: 5,
             timer_mins: 10,
             pomodoro_dnd: true,
+            alarm_sound: AlarmSoundPreset::Chime,
+            custom_alarm_path: String::new(),
+            alarm_volume: 75,
             calendar_enabled: true,
             calendar_ics_urls: Vec::new(),
             calendar_custom_dates: Vec::new(),

@@ -72,6 +72,8 @@ impl Default for LinkConfig {
 pub struct PeerStatus {
     pub name: String,
     pub activity_label: String,
+    pub char_id: String,
+    pub state_key: String,
     pub last_seen: Option<Instant>,
 }
 
@@ -90,6 +92,10 @@ pub struct IncomingLinkEvent {
     pub is_chat_message: bool,
     pub text: String,
     pub activity_label: String,
+    #[allow(dead_code)]
+    pub char_id: String,
+    #[allow(dead_code)]
+    pub state_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +113,10 @@ struct WirePayload {
     act: String,
     text: String,
     ts: i64,
+    #[serde(default)]
+    char_id: String,
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,6 +323,8 @@ pub struct ChibiLinkClient {
     rx_handle: Option<JoinHandle<()>>,
     tx_handle: Option<JoinHandle<()>>,
     last_sent_activity: String,
+    last_sent_char_id: String,
+    last_sent_state: String,
     last_presence_sent: Option<Instant>,
     last_chat_sent: Option<Instant>,
     sent_initial_hello: bool,
@@ -337,6 +349,8 @@ impl ChibiLinkClient {
             rx_handle: None,
             tx_handle: None,
             last_sent_activity: String::new(),
+            last_sent_char_id: String::new(),
+            last_sent_state: String::new(),
             last_presence_sent: None,
             last_chat_sent: None,
             sent_initial_hello: false,
@@ -374,6 +388,8 @@ impl ChibiLinkClient {
         self.topic = None;
         self.key = None;
         self.last_sent_activity.clear();
+        self.last_sent_char_id.clear();
+        self.last_sent_state.clear();
         self.last_presence_sent = None;
         self.sent_initial_hello = false;
         self.stream_ready.store(false, Ordering::Relaxed);
@@ -515,6 +531,8 @@ impl ChibiLinkClient {
                             };
                             let act = sanitize_short(&payload.act, 36);
                             let text = sanitize_short(&payload.text, 160);
+                            let char_id = sanitize_short(&payload.char_id, 40);
+                            let state_key = sanitize_short(&payload.state, 24);
 
                             let (was_offline, prev_act) = if let Ok(mut p) = peer_bg.lock() {
                                 let offline = !p.is_online();
@@ -522,6 +540,12 @@ impl ChibiLinkClient {
                                 p.name = display_name.clone();
                                 if !act.is_empty() {
                                     p.activity_label = act.clone();
+                                }
+                                if !char_id.is_empty() {
+                                    p.char_id = char_id.clone();
+                                }
+                                if !state_key.is_empty() {
+                                    p.state_key = state_key.clone();
                                 }
                                 p.last_seen = Some(Instant::now());
                                 (offline, old)
@@ -543,6 +567,8 @@ impl ChibiLinkClient {
                                             is_chat_message: true,
                                             text,
                                             activity_label: act,
+                                            char_id,
+                                            state_key,
                                         });
                                     }
                                 }
@@ -557,6 +583,8 @@ impl ChibiLinkClient {
                                             is_chat_message: false,
                                             text: String::new(),
                                             activity_label: act,
+                                            char_id,
+                                            state_key,
                                         });
                                     }
                                 }
@@ -584,15 +612,22 @@ impl ChibiLinkClient {
             .ok();
     }
 
-    /// Non-blocking publish of current high-level activity when it changes, on initial hello,
-    /// on peer handshake request, or periodic heartbeat.
-    pub fn maybe_publish_presence(&mut self, activity_label: &str) {
+    /// Non-blocking publish of current high-level activity, active character ID, and pose key
+    /// when any of them changes, on initial hello, on peer handshake request, or periodic heartbeat.
+    pub fn maybe_publish_presence(
+        &mut self,
+        activity_label: &str,
+        char_id: &str,
+        state_key: &str,
+    ) {
         if !self.is_connected() {
             return;
         }
         let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
         let initial_hello = !self.sent_initial_hello;
-        let changed = activity_label != self.last_sent_activity;
+        let char_changed = char_id != self.last_sent_char_id;
+        let changed =
+            activity_label != self.last_sent_activity || state_key != self.last_sent_state;
         let due_change = changed
             && self
                 .last_presence_sent
@@ -603,7 +638,7 @@ impl ChibiLinkClient {
             .map(|t| t.elapsed() >= HEARTBEAT_INTERVAL)
             .unwrap_or(true);
 
-        if !initial_hello && !reply_requested && !due_change && !due_heartbeat {
+        if !initial_hello && !reply_requested && !char_changed && !due_change && !due_heartbeat {
             return;
         }
 
@@ -614,13 +649,21 @@ impl ChibiLinkClient {
             "presence"
         };
         self.last_sent_activity = activity_label.to_string();
+        self.last_sent_char_id = char_id.to_string();
+        self.last_sent_state = state_key.to_string();
         self.last_presence_sent = Some(Instant::now());
-        self.enqueue_publish(kind, activity_label, "", false);
+        self.enqueue_publish(kind, activity_label, "", char_id, state_key, false);
     }
 
     /// Sends an E2EE text message over the persistent Keep-Alive TX worker without blocking UI.
     #[allow(dead_code)]
-    pub fn send_chat_message(&mut self, raw_text: &str, current_activity: &str) -> bool {
+    pub fn send_chat_message(
+        &mut self,
+        raw_text: &str,
+        current_activity: &str,
+        char_id: &str,
+        state_key: &str,
+    ) -> bool {
         if !self.is_connected() {
             return false;
         }
@@ -634,7 +677,7 @@ impl ChibiLinkClient {
             return false;
         }
         self.last_chat_sent = Some(Instant::now());
-        self.enqueue_publish("msg", current_activity, &clean, true)
+        self.enqueue_publish("msg", current_activity, &clean, char_id, state_key, true)
     }
 
     fn enqueue_publish(
@@ -642,6 +685,8 @@ impl ChibiLinkClient {
         kind: &str,
         activity_label: &str,
         text: &str,
+        char_id: &str,
+        state_key: &str,
         is_chat: bool,
     ) -> bool {
         let (Some(key), Some(tx)) = (self.key, self.tx_sender.as_ref()) else {
@@ -655,6 +700,8 @@ impl ChibiLinkClient {
             act: sanitize_short(activity_label, 36),
             text: sanitize_short(text, 160),
             ts: unix_now(),
+            char_id: sanitize_short(char_id, 40),
+            state: sanitize_short(state_key, 24),
         };
         let Some(wire) = encrypt_payload(&key, &payload) else {
             return false;
@@ -698,6 +745,8 @@ mod tests {
             act: "Jugando".into(),
             text: "¡Hola desde otro PC!".into(),
             ts: now,
+            char_id: "lenis".into(),
+            state: "gaming".into(),
         };
         let wire = encrypt_payload(&key, &msg).expect("encrypts");
         assert!(!wire.contains("Juan"));
@@ -707,6 +756,8 @@ mod tests {
         let dec = decrypt_payload(&key, &wire, now, &mut seen).expect("decrypts");
         assert_eq!(dec.text, "¡Hola desde otro PC!");
         assert_eq!(dec.act, "Jugando");
+        assert_eq!(dec.char_id, "lenis");
+        assert_eq!(dec.state, "gaming");
 
         // Replay must be rejected
         assert!(decrypt_payload(&key, &wire, now, &mut seen).is_none());
@@ -757,7 +808,7 @@ mod tests {
         for i in 1..=2 {
             let text = format!("Hola instantáneo #{i}!");
             let t0 = Instant::now();
-            assert!(alice.send_chat_message(&text, "Jugando"));
+            assert!(alice.send_chat_message(&text, "Jugando", "rias", "gaming"));
             let mut got = None;
             while t0.elapsed() < Duration::from_secs(5) {
                 if let Some(ev) = bob.pop_event() {

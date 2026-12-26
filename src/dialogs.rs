@@ -214,6 +214,35 @@ pub fn pick_local_ics_file(owner: HWND) -> Option<String> {
     }
 }
 
+pub fn pick_custom_sound_file(owner: HWND) -> Option<String> {
+    unsafe {
+        let mut file_buf = [0u16; 512];
+        let filter: Vec<u16> =
+            "Archivos de audio (*.wav;*.mp3;*.wma)\0*.wav;*.mp3;*.wma\0Todos los archivos (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title = to_wide("Seleccionar sonido personalizado para alarmas");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+            ..Default::default()
+        };
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let path = String::from_utf16_lossy(&file_buf[..end]);
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+        None
+    }
+}
+
 pub fn prompt_important_date(owner: HWND, palette: ThemePalette) -> Option<(String, String)> {
     let (date, title) = run_themed_form_dialog(
         owner,

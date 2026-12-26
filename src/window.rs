@@ -13,7 +13,6 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -25,12 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
     GetCursorPos, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, SetWindowPos, TrackPopupMenuEx, TranslateMessage,
-    UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    MB_ICONASTERISK, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
-    SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MSG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::calendar::{
@@ -43,13 +42,15 @@ use crate::character::{
 use crate::chibi_link::{generate_pairing_code, ChibiLinkClient, TxFeedback};
 use crate::config::Settings;
 use crate::dialogs::{
-    pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message, prompt_countdown_seconds,
-    prompt_google_calendar_wizard, prompt_important_date, prompt_other_calendar_wizard,
-    prompt_pomodoro_times, show_themed_info_dialog,
+    pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
+    prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
+    prompt_other_calendar_wizard, prompt_pomodoro_times, show_themed_info_dialog,
 };
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
+use crate::peer_chibi::PeerChibiModel;
 use crate::renderer::Renderer;
+use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
@@ -114,6 +115,13 @@ const CMD_LINK_DISCONNECT: u32 = 195;
 const CMD_LINK_SECURITY_INFO: u32 = 196;
 
 const CMD_THEME_BASE: u32 = 500;
+const CMD_SOUND_PRESET_BASE: u32 = 600;
+const CMD_SOUND_PICK_CUSTOM: u32 = 610;
+const CMD_SOUND_TEST: u32 = 611;
+const CMD_SOUND_VOL_40: u32 = 612;
+const CMD_SOUND_VOL_75: u32 = 613;
+const CMD_SOUND_VOL_100: u32 = 614;
+const CMD_PEER_COME_HERE: u32 = 620;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -190,12 +198,19 @@ impl Drop for DibBuffer {
 
 struct AppRuntime {
     hwnd: HWND,
+    peer_hwnd: HWND,
     characters_dir: PathBuf,
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
+    peer_character: Option<LoadedCharacter>,
+    peer_loaded_char_id: String,
     model: CompanionModel,
+    peer_model: PeerChibiModel,
     renderer: Renderer,
+    peer_renderer: Renderer,
     dib: DibBuffer,
+    peer_dib: DibBuffer,
+    peer_window_shown: bool,
     activity: WindowsActivityDetector,
     dnd: DndController,
     calendar: CalendarMonitor,
@@ -209,6 +224,12 @@ struct AppRuntime {
     drag_offset_x: i32,
     drag_offset_y: i32,
     last_drag_x: i32,
+
+    peer_dragging: bool,
+    peer_drag_moved: bool,
+    peer_drag_start_pt: POINT,
+    peer_drag_offset_x: i32,
+    peer_drag_offset_y: i32,
 }
 
 thread_local! {
@@ -219,6 +240,7 @@ pub fn run_app() {
     unsafe {
         let hinstance = GetModuleHandleW(None).expect("GetModuleHandleW");
         let class_name = w!("ChibiCompanionCustomWnd");
+        let peer_class_name = w!("ChibiCompanionPeerWnd");
 
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
@@ -229,6 +251,16 @@ pub fn run_app() {
             ..Default::default()
         };
         RegisterClassW(&wc);
+
+        let peer_wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(peer_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: peer_class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&peer_wc);
 
         let mut settings = Settings::load();
         let characters_dir = resolve_characters_dir();
@@ -274,8 +306,29 @@ pub fn run_app() {
             add_or_update_tray_icon(hwnd, hicon, &character.manifest.name, false);
         }
 
+        let peer_model = PeerChibiModel::new(model.settings.size);
+        let pw = peer_model.window_width();
+        let ph = peer_model.window_height();
+        let peer_hwnd = CreateWindowExW(
+            ex_style,
+            peer_class_name,
+            w!("Chibi Link Friend"),
+            WS_POPUP,
+            model.pos_x.round() as i32 - pw,
+            model.pos_y.round() as i32,
+            pw,
+            ph,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("CreateWindowExW peer failed");
+
         let dib = DibBuffer::new(w, h);
         let renderer = Renderer::new(w as u32, h as u32);
+        let peer_dib = DibBuffer::new(pw, ph);
+        let peer_renderer = Renderer::new(pw as u32, ph as u32);
         let activity = WindowsActivityDetector::start(
             Duration::from_millis(1000),
             Duration::from_millis(3000),
@@ -290,12 +343,19 @@ pub fn run_app() {
 
         let runtime = AppRuntime {
             hwnd,
+            peer_hwnd,
             characters_dir,
             available_characters,
             character,
+            peer_character: None,
+            peer_loaded_char_id: String::new(),
             model,
+            peer_model,
             renderer,
+            peer_renderer,
             dib,
+            peer_dib,
+            peer_window_shown: false,
             activity,
             dnd,
             calendar,
@@ -308,6 +368,11 @@ pub fn run_app() {
             drag_offset_x: 0,
             drag_offset_y: 0,
             last_drag_x: 0,
+            peer_dragging: false,
+            peer_drag_moved: false,
+            peer_drag_start_pt: POINT::default(),
+            peer_drag_offset_x: 0,
+            peer_drag_offset_y: 0,
         };
 
         APP.with(|cell| {
@@ -326,6 +391,7 @@ pub fn run_app() {
 
         APP.with(|cell| {
             if let Some(mut rt) = cell.borrow_mut().take() {
+                let _ = DestroyWindow(rt.peer_hwnd);
                 rt.dnd.disable();
                 rt.calendar.stop();
                 rt.activity.stop();
@@ -446,13 +512,21 @@ unsafe fn on_tick() {
             if !rt.model.should_dnd() {
                 if let Some(rem) = rt.calendar.pop_reminder() {
                     rt.model.show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
-                    let _ = MessageBeep(MB_ICONASTERISK);
+                    play_event_sound(
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::CalendarReminder,
+                    );
                 }
             }
 
-            // E2EE Chibi Link: publish high-level activity, process incoming peer events & TX confirmations
+            // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
+            // to the SECOND companion chibi (`peer_model` / `peer_hwnd`)!
             let act_label = rt.model.current_activity_label();
-            rt.link.maybe_publish_presence(act_label);
+            let state_key = rt.model.link_state_key();
+            rt.link
+                .maybe_publish_presence(act_label, &rt.character.id, state_key);
             if let Some(fb) = rt.link.pop_tx_feedback() {
                 match fb {
                     TxFeedback::ChatDelivered => {
@@ -471,22 +545,65 @@ unsafe fn on_tick() {
                     }
                 }
             }
-            if let Some(ev) = rt.link.pop_event() {
-                if ev.is_chat_message {
-                    let text = format!("{}: {}", ev.from, ev.text);
-                    rt.model.show_important_bubble(&text, 7.0, ParticleKind::Heart);
-                    if !rt.model.should_dnd() {
-                        let _ = MessageBeep(MB_ICONASTERISK);
-                    }
-                } else if !rt.model.should_dnd() {
-                    let text = format!("{} ahora: {}", ev.from, ev.activity_label);
-                    rt.model.show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
+
+            let peer_st = rt.link.peer_status();
+            rt.peer_model.sync_peer_status(
+                rt.link.is_connected(),
+                &peer_st,
+                rt.model.pos_x,
+                rt.model.window_width(),
+                area,
+            );
+
+            while let Some(ev) = rt.link.pop_event() {
+                let is_chat = ev.is_chat_message;
+                rt.peer_model.on_incoming_event(
+                    &ev,
+                    rt.model.pos_x,
+                    rt.model.window_width(),
+                    area,
+                    !rt.model.should_dnd(),
+                );
+                if is_chat && !rt.model.should_dnd() {
+                    play_event_sound(
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::LinkMessage,
+                    );
                 }
+            }
+
+            if rt.peer_model.visible {
+                if !rt.peer_window_shown {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        rt.peer_hwnd,
+                        SW_SHOWNOACTIVATE,
+                    );
+                    rt.peer_window_shown = true;
+                }
+                if rt.peer_model.char_id != rt.peer_loaded_char_id {
+                    rt.peer_loaded_char_id = rt.peer_model.char_id.clone();
+                    rt.peer_character = find_peer_character(
+                        &rt.available_characters,
+                        &rt.peer_loaded_char_id,
+                    );
+                }
+                rt.peer_model.tick(dt);
+                present_peer_frame(rt);
+            } else if rt.peer_window_shown {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(rt.peer_hwnd, SW_HIDE);
+                rt.peer_window_shown = false;
             }
 
             if rt.model.timer_just_finished {
                 rt.model.timer_just_finished = false;
-                let _ = MessageBeep(MB_ICONASTERISK);
+                play_event_sound(
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::TimerDone,
+                );
             }
 
             if rt.model.should_exit {
@@ -656,6 +773,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let menu = mb.create_submenu();
     let chars_menu = mb.create_submenu();
     let theme_menu = mb.create_submenu();
+    let sound_menu = mb.create_submenu();
     let study_menu = mb.create_submenu();
     let pomo_menu = mb.create_submenu();
     let timer_menu = mb.create_submenu();
@@ -690,6 +808,43 @@ unsafe fn show_context_menu(hwnd: HWND) {
             p.accent,
         );
     }
+
+    // Alarm & notification sounds submenu
+    for (idx, preset) in AlarmSoundPreset::ALL.iter().enumerate() {
+        let label = if *preset == AlarmSoundPreset::Custom && !settings.custom_alarm_path.is_empty()
+        {
+            let fname = std::path::Path::new(&settings.custom_alarm_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("personalizado");
+            format!("Personalizado ({fname})")
+        } else {
+            preset.display_name().to_string()
+        };
+        mb.add_item(
+            sound_menu,
+            CMD_SOUND_PRESET_BASE + idx as u32,
+            &label,
+            settings.alarm_sound == *preset,
+        );
+    }
+    mb.add_separator(sound_menu);
+    mb.add_item(
+        sound_menu,
+        CMD_SOUND_PICK_CUSTOM,
+        "Elegir archivo (.wav / .mp3)...",
+        false,
+    );
+    mb.add_item(sound_menu, CMD_SOUND_TEST, "Probar sonido actual", false);
+    mb.add_separator(sound_menu);
+    mb.add_item(sound_menu, CMD_SOUND_VOL_40, "Volumen suave (40%)", settings.alarm_volume <= 50);
+    mb.add_item(
+        sound_menu,
+        CMD_SOUND_VOL_75,
+        "Volumen normal (75%)",
+        (51..=85).contains(&settings.alarm_volume),
+    );
+    mb.add_item(sound_menu, CMD_SOUND_VOL_100, "Volumen alto (100%)", settings.alarm_volume > 85);
 
     // Pomodoro submenu
     let pomo_cur_label = format!(
@@ -834,6 +989,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     // Root menu
     mb.add_submenu(menu, chars_menu, "Cambiar personaje");
     mb.add_submenu(menu, theme_menu, "Tema y paleta de color");
+    mb.add_submenu(menu, sound_menu, "Sonidos y alarmas");
     mb.add_submenu(menu, study_menu, "Estudio y reloj");
     mb.add_submenu(menu, cal_menu, "Calendario y fechas");
     mb.add_submenu(menu, link_menu, "Chibi Link (Conectar otro PC)");
@@ -1101,7 +1257,9 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 rt.model.settings.save();
                                 rt.link.reconfigure(rt.model.settings.chibi_link.clone());
                                 let label = rt.model.current_activity_label();
-                                rt.link.maybe_publish_presence(label);
+                                let skey = rt.model.link_state_key();
+                                rt.link
+                                    .maybe_publish_presence(label, &rt.character.id, skey);
                                 rt.model.show_important_bubble(
                                     "¡Chibi Link conectado!",
                                     3.2,
@@ -1133,7 +1291,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
                         let act = rt.model.current_activity_label();
-                        if !rt.link.send_chat_message(&msg, act) {
+                        let skey = rt.model.link_state_key();
+                        if !rt
+                            .link
+                            .send_chat_message(&msg, act, &rt.character.id, skey)
+                        {
                             rt.model.show_important_bubble(
                                 "Espera un momento...",
                                 1.8,
@@ -1177,6 +1339,82 @@ unsafe fn handle_menu_command(cmd: u32) {
                         );
                     }
                 }
+                return;
+            }
+
+            if (CMD_SOUND_PRESET_BASE..CMD_SOUND_PRESET_BASE + AlarmSoundPreset::ALL.len() as u32)
+                .contains(&cmd)
+            {
+                let idx = (cmd - CMD_SOUND_PRESET_BASE) as usize;
+                if let Some(&picked) = AlarmSoundPreset::ALL.get(idx) {
+                    if picked == AlarmSoundPreset::Custom
+                        && rt.model.settings.custom_alarm_path.trim().is_empty()
+                    {
+                        if let Some(path) = pick_custom_sound_file(rt.hwnd) {
+                            rt.model.settings.custom_alarm_path = path;
+                            rt.model.settings.alarm_sound = AlarmSoundPreset::Custom;
+                            rt.model.settings.save();
+                        }
+                    } else {
+                        rt.model.settings.alarm_sound = picked;
+                        rt.model.settings.save();
+                    }
+                    play_event_sound(
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::TimerDone,
+                    );
+                }
+                return;
+            }
+            if cmd == CMD_SOUND_PICK_CUSTOM {
+                if let Some(path) = pick_custom_sound_file(rt.hwnd) {
+                    rt.model.settings.custom_alarm_path = path;
+                    rt.model.settings.alarm_sound = AlarmSoundPreset::Custom;
+                    rt.model.settings.save();
+                    play_event_sound(
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::TimerDone,
+                    );
+                    rt.model.show_important_bubble(
+                        "¡Sonido personalizado guardado!",
+                        2.6,
+                        ParticleKind::Sparkle,
+                    );
+                }
+                return;
+            }
+            if cmd == CMD_SOUND_TEST {
+                play_event_sound(
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::TimerDone,
+                );
+                return;
+            }
+            if matches!(cmd, CMD_SOUND_VOL_40 | CMD_SOUND_VOL_75 | CMD_SOUND_VOL_100) {
+                rt.model.settings.alarm_volume = match cmd {
+                    CMD_SOUND_VOL_40 => 40,
+                    CMD_SOUND_VOL_100 => 100,
+                    _ => 75,
+                };
+                rt.model.settings.save();
+                play_event_sound(
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::TimerDone,
+                );
+                return;
+            }
+            if cmd == CMD_PEER_COME_HERE {
+                rt.peer_model
+                    .place_beside(rt.model.pos_x, rt.model.window_width(), area);
+                rt.peer_model.on_click();
                 return;
             }
 
@@ -1430,6 +1668,15 @@ unsafe fn handle_menu_command(cmd: u32) {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
+                    let _ = SetWindowPos(
+                        rt.peer_hwnd,
+                        z,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                 }
                 CMD_TOGGLE_GRAVITY => {
                     rt.model.settings.gravity = !rt.model.settings.gravity;
@@ -1449,10 +1696,22 @@ unsafe fn handle_menu_command(cmd: u32) {
                     let currently = is_autostart_enabled(AUTOSTART_KEY_NAME);
                     let _ = set_autostart_enabled(AUTOSTART_KEY_NAME, !currently);
                 }
-                CMD_SIZE_SM => rt.model.set_size(145, area),
-                CMD_SIZE_MD => rt.model.set_size(190, area),
-                CMD_SIZE_LG => rt.model.set_size(235, area),
-                CMD_SIZE_XL => rt.model.set_size(285, area),
+                CMD_SIZE_SM => {
+                    rt.model.set_size(145, area);
+                    rt.peer_model.set_size(145, area);
+                }
+                CMD_SIZE_MD => {
+                    rt.model.set_size(190, area);
+                    rt.peer_model.set_size(190, area);
+                }
+                CMD_SIZE_LG => {
+                    rt.model.set_size(235, area);
+                    rt.peer_model.set_size(235, area);
+                }
+                CMD_SIZE_XL => {
+                    rt.model.set_size(285, area);
+                    rt.peer_model.set_size(285, area);
+                }
                 CMD_HOME => {
                     let primary = monitor_work_area(POINT { x: 0, y: 0 });
                     rt.model.place_in_home_corner(primary);
@@ -1532,4 +1791,194 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
         ..Default::default()
     };
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+fn find_peer_character(
+    available: &[CharacterEntry],
+    char_id: &str,
+) -> Option<LoadedCharacter> {
+    if char_id.is_empty() {
+        return None;
+    }
+    let target = char_id.to_lowercase();
+    let entry = available
+        .iter()
+        .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)?;
+    load_character(entry)
+}
+
+unsafe fn present_peer_frame(rt: &mut AppRuntime) {
+    let w = rt.peer_model.window_width();
+    let h = rt.peer_model.window_height();
+    if rt.peer_dib.width != w || rt.peer_dib.height != h {
+        rt.peer_dib = DibBuffer::new(w, h);
+        rt.peer_renderer.resize(w as u32, h as u32);
+    }
+
+    let char_ref = rt.peer_character.as_ref().unwrap_or(&rt.character);
+    let pal = rt.model.settings.theme.palette();
+    rt.peer_renderer
+        .render_peer(&rt.peer_model, char_ref, pal, rt.peer_dib.slice_mut());
+
+    let dst_pt = POINT {
+        x: rt.peer_model.pos_x.round() as i32,
+        y: rt.peer_model.pos_y.round() as i32,
+    };
+    let size = SIZE { cx: w, cy: h };
+    let src_pt = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+
+    let _ = UpdateLayeredWindow(
+        rt.peer_hwnd,
+        None,
+        Some(&dst_pt),
+        Some(&size),
+        rt.peer_dib.hdc,
+        Some(&src_pt),
+        windows::Win32::Foundation::COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
+    );
+}
+
+unsafe extern "system" fn peer_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            SetCapture(hwnd);
+            APP.with(|cell| {
+                if let Some(rt) = cell.borrow_mut().as_mut() {
+                    rt.peer_dragging = true;
+                    rt.peer_drag_moved = false;
+                    rt.peer_drag_start_pt = pt;
+                    rt.peer_drag_offset_x = pt.x - rt.peer_model.pos_x.round() as i32;
+                    rt.peer_drag_offset_y = pt.y - rt.peer_model.pos_y.round() as i32;
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            APP.with(|cell| {
+                if let Some(rt) = cell.borrow_mut().as_mut() {
+                    if rt.peer_dragging {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let dist = (pt.x - rt.peer_drag_start_pt.x).abs()
+                            + (pt.y - rt.peer_drag_start_pt.y).abs();
+                        if !rt.peer_drag_moved && dist > 6 {
+                            rt.peer_drag_moved = true;
+                            rt.peer_model.on_drag_start();
+                        }
+                        if rt.peer_drag_moved {
+                            rt.peer_model.pos_x = (pt.x - rt.peer_drag_offset_x) as f32;
+                            rt.peer_model.pos_y = (pt.y - rt.peer_drag_offset_y) as f32;
+                            present_peer_frame(rt);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            APP.with(|cell| {
+                if let Some(rt) = cell.borrow_mut().as_mut() {
+                    if !rt.peer_dragging {
+                        return;
+                    }
+                    rt.peer_dragging = false;
+                    let area = current_work_area(&rt.model);
+                    if rt.peer_drag_moved {
+                        rt.peer_model.on_drag_release(area);
+                    } else {
+                        rt.peer_model.on_click();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let _ = ReleaseCapture();
+            APP.with(|cell| {
+                if let Some(rt) = cell.borrow_mut().as_mut() {
+                    rt.peer_dragging = false;
+                }
+            });
+            handle_menu_command(CMD_LINK_SEND_MSG);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let snap = APP.with(|cell| {
+                cell.borrow().as_ref().map(|rt| {
+                    (
+                        rt.model.settings.theme.palette(),
+                        rt.peer_model.name.clone(),
+                        rt.peer_model.activity_label.clone(),
+                    )
+                })
+            });
+            if let Some((pal, name, act)) = snap {
+                let mb = ThemedMenuBuilder::begin(pal);
+                let menu = mb.create_submenu();
+                let header = format!("{name}: {act}");
+                mb.add_header(menu, CMD_LINK_CHECK_PEER, &header, Some([52, 211, 153]));
+                mb.add_separator(menu);
+                mb.add_item(
+                    menu,
+                    CMD_LINK_SEND_MSG,
+                    &format!("Responder a {name}..."),
+                    false,
+                );
+                mb.add_item(menu, CMD_PEER_COME_HERE, "Traer junto a mi chibi", false);
+                mb.add_separator(menu);
+                mb.add_item(menu, CMD_LINK_DISCONNECT, "Desconectar Chibi Link", false);
+
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = SetForegroundWindow(hwnd);
+                let cmd = TrackPopupMenuEx(
+                    menu,
+                    (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD).0,
+                    pt.x,
+                    pt.y,
+                    hwnd,
+                    None,
+                );
+                let _ = DestroyMenu(menu);
+                drop(mb);
+                if cmd.0 != 0 {
+                    handle_menu_command(cmd.0 as u32);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MEASUREITEM => {
+            let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+            if handle_measure_item(mis) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DRAWITEM => {
+            let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            if handle_draw_item(dis) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }

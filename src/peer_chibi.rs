@@ -1,0 +1,463 @@
+//! Linked friend chibi companion model (`PeerChibiModel`) for Chibi Link.
+//! Spawns a second live chibi on screen representing the connected peer using
+//! the EXACT character and pose configured on their PC, with its own speech
+//! bubbles, particles, name badge, and top-pivot pendulum drag physics.
+
+use rand::Rng;
+use std::f32::consts::TAU;
+
+use crate::character::SpriteKey;
+use crate::chibi_link::{IncomingLinkEvent, PeerStatus};
+use crate::state::{Particle, ParticleKind, WorkArea};
+
+pub struct PeerChibiModel {
+    pub visible: bool,
+    pub initialized_pos: bool,
+    pub size: i32,
+    pub pad_x: i32,
+    pub pad_top: i32,
+    pub pad_bottom: i32,
+
+    pub name: String,
+    pub char_id: String,
+    pub state_key: String,
+    pub activity_label: String,
+
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub visual_opacity: f32,
+    pub slide_offset_y: f32,
+
+    pub anim_time: f32,
+    pub is_blinking: bool,
+    pub blink_timer: f32,
+    pub next_blink_in: f32,
+    pub wave_boost_timer: f32,
+
+    pub hop_offset_y: f32,
+    pub tilt_deg: f32,
+    pub squash_x: f32,
+    pub squash_y: f32,
+    pub target_squash_x: f32,
+    pub target_squash_y: f32,
+
+    pub dragging: bool,
+    pub prev_drag_pos_x: f32,
+    pub drag_vel_x: f32,
+    pub pendulum_angle: f32,
+    pub pendulum_vel: f32,
+
+    pub bubble_text: String,
+    pub bubble_timer: f32,
+    pub particles: Vec<Particle>,
+    pub particle_spawn_timer: f32,
+}
+
+impl PeerChibiModel {
+    pub fn new(size: i32) -> Self {
+        Self {
+            visible: false,
+            initialized_pos: false,
+            size,
+            pad_x: 76,
+            pad_top: 84,
+            pad_bottom: 34, // Space below feet for the cute online nameplate badge
+            name: String::new(),
+            char_id: String::new(),
+            state_key: "idle".to_string(),
+            activity_label: "Disponible".to_string(),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            visual_opacity: 0.0,
+            slide_offset_y: 36.0,
+            anim_time: 0.0,
+            is_blinking: false,
+            blink_timer: 0.0,
+            next_blink_in: 3.4,
+            wave_boost_timer: 0.0,
+            hop_offset_y: 0.0,
+            tilt_deg: 0.0,
+            squash_x: 1.0,
+            squash_y: 1.0,
+            target_squash_x: 1.0,
+            target_squash_y: 1.0,
+            dragging: false,
+            prev_drag_pos_x: 0.0,
+            drag_vel_x: 0.0,
+            pendulum_angle: 0.0,
+            pendulum_vel: 0.0,
+            bubble_text: String::new(),
+            bubble_timer: 0.0,
+            particles: Vec::new(),
+            particle_spawn_timer: 0.0,
+        }
+    }
+
+    pub fn window_width(&self) -> i32 {
+        self.size + self.pad_x * 2
+    }
+
+    pub fn window_height(&self) -> i32 {
+        self.size + self.pad_top + self.pad_bottom
+    }
+
+    pub fn floor_y(&self, area: WorkArea) -> f32 {
+        (area.bottom - self.window_height() + 8) as f32
+    }
+
+    pub fn set_size(&mut self, new_size: i32, area: WorkArea) {
+        if self.size == new_size {
+            return;
+        }
+        let old_cx = self.pos_x + self.window_width() as f32 * 0.5;
+        self.size = new_size;
+        self.pos_x = old_cx - self.window_width() as f32 * 0.5;
+        if self.initialized_pos && !self.dragging {
+            self.pos_y = self.floor_y(area);
+        }
+        self.clamp_to_area(area);
+    }
+
+    pub fn place_beside(&mut self, my_x: f32, my_win_w: i32, area: WorkArea) {
+        let gap = (self.size as f32 * 0.92).max(140.0);
+        let my_cx = my_x + my_win_w as f32 * 0.5;
+        let left_cx = my_cx - gap;
+        let right_cx = my_cx + gap;
+        let half_w = self.window_width() as f32 * 0.5;
+        let target_cx = if left_cx - half_w >= (area.left - self.pad_x + 8) as f32 {
+            left_cx
+        } else {
+            right_cx
+        };
+        self.pos_x = target_cx - half_w;
+        self.pos_y = self.floor_y(area);
+        self.clamp_to_area(area);
+        self.initialized_pos = true;
+    }
+
+    pub fn clamp_to_area(&mut self, area: WorkArea) {
+        let min_x = (area.left - self.pad_x + 8) as f32;
+        let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
+        self.pos_x = self.pos_x.clamp(min_x, max_x.max(min_x));
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+        self.initialized_pos = false;
+        self.visual_opacity = 0.0;
+        self.bubble_timer = 0.0;
+        self.particles.clear();
+        self.dragging = false;
+    }
+
+    pub fn sync_peer_status(
+        &mut self,
+        link_connected: bool,
+        peer: &PeerStatus,
+        my_x: f32,
+        my_win_w: i32,
+        area: WorkArea,
+    ) {
+        if !link_connected || !peer.is_online() {
+            if self.visible {
+                self.hide();
+            }
+            return;
+        }
+
+        let just_appeared = !self.visible;
+        self.visible = true;
+        if !peer.name.is_empty() {
+            self.name = peer.name.clone();
+        }
+        if !peer.char_id.is_empty() {
+            self.char_id = peer.char_id.clone();
+        }
+        if !peer.state_key.is_empty() {
+            self.state_key = peer.state_key.clone();
+        }
+        if !peer.activity_label.is_empty() {
+            self.activity_label = peer.activity_label.clone();
+        }
+
+        if just_appeared {
+            self.place_beside(my_x, my_win_w, area);
+            self.visual_opacity = 0.0;
+            self.slide_offset_y = 38.0;
+            self.wave_boost_timer = 2.6;
+            self.squash_x = 0.90;
+            self.squash_y = 1.12;
+            self.spawn_burst(ParticleKind::Sparkle, 5);
+        }
+    }
+
+    pub fn on_incoming_event(
+        &mut self,
+        ev: &IncomingLinkEvent,
+        my_x: f32,
+        my_win_w: i32,
+        area: WorkArea,
+        show_presence_bubble: bool,
+    ) {
+        if !self.visible {
+            self.visible = true;
+            self.place_beside(my_x, my_win_w, area);
+            self.visual_opacity = 0.0;
+            self.slide_offset_y = 38.0;
+        }
+        if !ev.from.is_empty() {
+            self.name = ev.from.clone();
+        }
+        if !ev.char_id.is_empty() {
+            self.char_id = ev.char_id.clone();
+        }
+        if !ev.state_key.is_empty() {
+            self.state_key = ev.state_key.clone();
+        }
+        if !ev.activity_label.is_empty() {
+            self.activity_label = ev.activity_label.clone();
+        }
+
+        if ev.is_chat_message {
+            self.bubble_text = ev.text.clone();
+            self.bubble_timer = 8.5;
+            self.wave_boost_timer = 2.8;
+            self.squash_x = 0.88;
+            self.squash_y = 1.15;
+            self.spawn_burst(ParticleKind::Heart, 6);
+        } else if show_presence_bubble && !ev.activity_label.is_empty() {
+            self.bubble_text = ev.activity_label.clone();
+            self.bubble_timer = 4.2;
+            self.squash_x = 0.92;
+            self.squash_y = 1.10;
+            self.spawn_burst(ParticleKind::Sparkle, 4);
+        }
+    }
+
+    pub fn on_click(&mut self) {
+        self.wave_boost_timer = 2.4;
+        self.squash_x = 0.90;
+        self.squash_y = 1.12;
+        self.bubble_text = format!("{} • {}", self.name, self.activity_label);
+        self.bubble_timer = 4.5;
+        self.spawn_burst(ParticleKind::Heart, 4);
+    }
+
+    pub fn on_drag_start(&mut self) {
+        self.dragging = true;
+        self.prev_drag_pos_x = self.pos_x;
+        self.drag_vel_x = 0.0;
+        self.pendulum_angle = 0.0;
+        self.pendulum_vel = 0.0;
+    }
+
+    pub fn on_drag_release(&mut self, area: WorkArea) {
+        self.dragging = false;
+        self.pendulum_angle = 0.0;
+        self.pendulum_vel = 0.0;
+        self.tilt_deg = 0.0;
+        self.squash_x = 1.14;
+        self.squash_y = 0.86;
+        self.clamp_to_area(area);
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        if !self.visible {
+            return;
+        }
+        let dt = dt.min(0.05);
+        self.anim_time += dt;
+        self.bubble_timer = (self.bubble_timer - dt).max(0.0);
+        self.wave_boost_timer = (self.wave_boost_timer - dt).max(0.0);
+
+        // Smooth fade-in and rise
+        let fade_k = 1.0 - (-7.5 * dt).exp();
+        self.visual_opacity += (1.0 - self.visual_opacity) * fade_k;
+        self.slide_offset_y += (0.0 - self.slide_offset_y) * fade_k;
+
+        let k_sq = 1.0 - (-12.0 * dt).exp();
+        self.squash_x += (self.target_squash_x - self.squash_x) * k_sq;
+        self.squash_y += (self.target_squash_y - self.squash_y) * k_sq;
+
+        // Natural blink when idle
+        if self.state_key == "idle" && !self.dragging && self.wave_boost_timer <= 0.0 {
+            self.blink_timer += dt;
+            if !self.is_blinking && self.blink_timer >= self.next_blink_in {
+                self.is_blinking = true;
+                self.blink_timer = 0.0;
+            } else if self.is_blinking && self.blink_timer >= 0.14 {
+                self.is_blinking = false;
+                self.blink_timer = 0.0;
+                self.next_blink_in = rand::thread_rng().gen_range(2.8..5.6);
+            }
+        } else {
+            self.is_blinking = false;
+        }
+
+        if self.dragging {
+            let safe_dt = dt.max(0.001);
+            let inst_vx = ((self.pos_x - self.prev_drag_pos_x) / safe_dt).clamp(-3200.0, 3200.0);
+            self.prev_drag_pos_x = self.pos_x;
+            let prev_vx = self.drag_vel_x;
+            let smooth_k = 1.0 - (-24.0 * dt).exp();
+            self.drag_vel_x += (inst_vx - self.drag_vel_x) * smooth_k;
+            let accel_x = ((self.drag_vel_x - prev_vx) / safe_dt).clamp(-26000.0, 26000.0);
+
+            let ang_rad = self.pendulum_angle.to_radians();
+            let restoring = -78.0 * ang_rad.sin().to_degrees();
+            let damping = -4.0 * self.pendulum_vel;
+            let torque = (accel_x * 0.022 + self.drag_vel_x * 0.145).clamp(-1900.0, 1900.0);
+            self.pendulum_vel = (self.pendulum_vel + (restoring + damping + torque) * dt).clamp(-560.0, 560.0);
+            self.pendulum_angle = (self.pendulum_angle + self.pendulum_vel * dt).clamp(-44.0, 44.0);
+            self.tilt_deg = self.pendulum_angle;
+            self.hop_offset_y = 0.0;
+            self.target_squash_x = 1.0;
+            self.target_squash_y = 1.0;
+        } else if self.wave_boost_timer > 0.0 {
+            self.tilt_deg = (self.anim_time * 9.0).sin() * 8.0;
+            self.hop_offset_y = -(self.anim_time * 5.2).sin().abs() * 11.0;
+            self.target_squash_x = 1.0;
+            self.target_squash_y = 1.0;
+        } else {
+            match self.state_key.as_str() {
+                "music" => {
+                    let beat = (self.anim_time * 6.8).sin().abs();
+                    self.tilt_deg = (self.anim_time * 3.4).sin() * 7.0;
+                    self.hop_offset_y = -beat * 8.0;
+                    self.target_squash_x = 1.0 + (1.0 - beat) * 0.04;
+                    self.target_squash_y = 1.0 - (1.0 - beat) * 0.04;
+                    self.particle_spawn_timer += dt;
+                    if self.particle_spawn_timer >= 1.25 {
+                        self.particle_spawn_timer = 0.0;
+                        self.spawn_burst(ParticleKind::MusicNote, 1);
+                    }
+                }
+                "gaming" => {
+                    let mash = (self.anim_time * 8.5).sin().abs();
+                    self.hop_offset_y = -mash * 3.5;
+                    self.tilt_deg = (self.anim_time * 3.6).sin() * 4.0;
+                    self.target_squash_x = 1.0;
+                    self.target_squash_y = 1.0;
+                }
+                "sleep" => {
+                    self.hop_offset_y = 0.0;
+                    self.tilt_deg = (self.anim_time * 1.1).sin() * 1.5;
+                    self.target_squash_x = 1.0;
+                    self.target_squash_y = 1.0;
+                    self.particle_spawn_timer += dt;
+                    if self.particle_spawn_timer >= 1.8 {
+                        self.particle_spawn_timer = 0.0;
+                        self.spawn_burst(ParticleKind::Zzz, 1);
+                    }
+                }
+                _ => {
+                    self.hop_offset_y = 0.0;
+                    self.tilt_deg = (self.anim_time * 1.5).sin() * 1.6;
+                    self.target_squash_x = 1.0;
+                    self.target_squash_y = 1.0;
+                }
+            }
+        }
+
+        let anim_t = self.anim_time;
+        self.particles.retain_mut(|p| {
+            p.life -= dt;
+            if p.life > 0.0 {
+                p.x += (p.vx + (anim_t * 4.5 + p.wobble_phase).sin() * p.wobble_amp) * dt;
+                p.y += p.vy * dt;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    pub fn current_sprite(&self) -> (SpriteKey, bool) {
+        if self.dragging {
+            return (SpriteKey::Drag, false);
+        }
+        if self.wave_boost_timer > 0.0 {
+            return (SpriteKey::Wave, false);
+        }
+        let key = match self.state_key.as_str() {
+            "music" => SpriteKey::Music,
+            "gaming" => SpriteKey::Gaming,
+            "watching" => SpriteKey::Popcorn,
+            "studying" => SpriteKey::Study,
+            "peeking" => SpriteKey::Peek,
+            "sleep" => SpriteKey::Sleep,
+            "happy" => SpriteKey::Happy,
+            "jump" => SpriteKey::Jump,
+            "wave" => SpriteKey::Wave,
+            "wink" => SpriteKey::Wink,
+            "shy" => SpriteKey::Shy,
+            "pout" => SpriteKey::Pout,
+            "angry" => SpriteKey::Angry,
+            "surprised" => SpriteKey::Surprised,
+            "cry" => SpriteKey::Cry,
+            "drinking" => SpriteKey::Drinking,
+            "snack" => SpriteKey::Snack,
+            "relax" => SpriteKey::Relax,
+            "sitting_idle" => SpriteKey::SittingIdle,
+            "walk" => SpriteKey::Walk,
+            "run" => SpriteKey::Run,
+            "fall" => SpriteKey::Fall,
+            _ => {
+                if self.is_blinking {
+                    SpriteKey::Blink
+                } else {
+                    SpriteKey::Idle
+                }
+            }
+        };
+        (key, false)
+    }
+
+    pub fn spawn_burst(&mut self, kind: ParticleKind, count: usize) {
+        let mut rng = rand::thread_rng();
+        let cx = self.window_width() as f32 * 0.5;
+        let top_y = self.pad_top as f32 + self.size as f32 * 0.22;
+
+        for _ in 0..count {
+            let (rgba, life, size, vy) = match kind {
+                ParticleKind::Heart => (
+                    [255, 115, 155, 255],
+                    rng.gen_range(1.1..1.7),
+                    rng.gen_range(12.0..16.0),
+                    rng.gen_range(-68.0..-40.0),
+                ),
+                ParticleKind::Sparkle => (
+                    [255, 220, 105, 255],
+                    rng.gen_range(0.9..1.4),
+                    rng.gen_range(11.0..15.0),
+                    rng.gen_range(-58.0..-28.0),
+                ),
+                ParticleKind::MusicNote | ParticleKind::MusicBeam => (
+                    [165, 195, 255, 255],
+                    rng.gen_range(1.2..1.9),
+                    rng.gen_range(12.0..16.0),
+                    rng.gen_range(-54.0..-32.0),
+                ),
+                ParticleKind::Zzz => (
+                    [195, 215, 255, 255],
+                    rng.gen_range(1.6..2.2),
+                    rng.gen_range(12.0..16.0),
+                    rng.gen_range(-34.0..-22.0),
+                ),
+            };
+            self.particles.push(Particle {
+                kind,
+                x: cx + rng.gen_range(-self.size as f32 * 0.26..self.size as f32 * 0.26),
+                y: top_y + rng.gen_range(-10.0..16.0),
+                vx: rng.gen_range(-28.0..28.0),
+                vy,
+                life,
+                max_life: life,
+                size,
+                rgba,
+                wobble_phase: rng.gen_range(0.0..TAU),
+                wobble_amp: rng.gen_range(6.0..13.0),
+            });
+        }
+    }
+}
