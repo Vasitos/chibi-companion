@@ -14,16 +14,18 @@ use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, title};
 use crate::studio::{Cx, Purpose, Request};
 
-const CARD_WIDTH: f32 = 250.0;
-const THUMB: f32 = 150.0;
+const CARD_WIDTH: f32 = 270.0;
+const THUMB: f32 = 148.0;
 /// Largest side of a thumbnail texture; the decoded sprites are up to 512.
 const THUMB_PX: u32 = 160;
+const COLLAPSED_TAGS: usize = 2;
 
 struct Card {
     entry: CharacterEntry,
     manifest: CharacterManifest,
     sprites: usize,
     thumb: Option<TextureHandle>,
+    tags_expanded: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +41,7 @@ impl Gallery {
                 manifest: load_manifest(&entry.dir, &entry.id),
                 sprites: count_sprites(&entry.dir),
                 thumb: None,
+                tags_expanded: false,
                 entry,
             })
             .collect();
@@ -90,14 +93,17 @@ impl Gallery {
             .show(ui, |ui| {
                 let gap = 14.0;
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                let available = ui.available_width() - 8.0;
+                let available = (ui.available_width() - 8.0).max(CARD_WIDTH);
                 let columns = (((available + gap) / (CARD_WIDTH + gap)) as usize).max(1);
-                let width = (available - gap * (columns - 1) as f32) / columns as f32;
+                let card_w = ((available - gap * (columns - 1) as f32) / columns as f32)
+                    .floor()
+                    .clamp(220.0, CARD_WIDTH * 1.35);
                 let can_uninstall = self.cards.len() > 1;
                 for row in self.cards.chunks_mut(columns) {
                     ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
                         for c in row {
-                            c.ui(ui, cx, width.min(CARD_WIDTH * 1.5), can_uninstall);
+                            c.ui(ui, cx, card_w, can_uninstall);
                         }
                     });
                 }
@@ -113,14 +119,34 @@ impl Card {
         if active {
             frame = frame.stroke(egui::Stroke::new(1.5_f32, color(p.accent)));
         }
-        frame.show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.set_width(width - 38.0);
-            ui.vertical(|ui| self.contents(ui, cx, active, can_uninstall));
-        });
+        let inner_w = (width - 38.0).max(160.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                frame.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(inner_w);
+                        self.contents(ui, cx, active, can_uninstall, inner_w);
+                    });
+                });
+            },
+        );
     }
 
-    fn contents(&mut self, ui: &mut Ui, cx: &mut Cx, active: bool, can_uninstall: bool) {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        active: bool,
+        can_uninstall: bool,
+        inner_w: f32,
+    ) {
         let p = cx.palette();
         let mut chosen = false;
         ui.vertical_centered(|ui| {
@@ -150,41 +176,92 @@ impl Card {
         ui.add(
             egui::Label::new(RichText::new(author).small().color(color(p.text_muted))).truncate(),
         );
+        let mut tags: Vec<(String, egui::Color32, Option<String>)> = Vec::new();
+        if active {
+            tags.push((tr("Activo").to_string(), success(&p), None));
+        }
+        if !self.manifest.animations.is_empty() {
+            tags.push((tr("Animado").to_string(), color(p.accent), None));
+        }
+        if self.manifest.supports_high_drop_reaction() {
+            tags.push((tr("Caída alta").to_string(), warning(&p), None));
+        }
+        if !self.manifest.skins.is_empty() {
+            tags.push((
+                trf("{0} skins", &[&self.manifest.skins.len()]),
+                color(p.accent),
+                None,
+            ));
+        }
+        if let Some(theme) = &self.manifest.theme {
+            let label = if theme.name.trim().is_empty() {
+                tr("Tema propio").to_string()
+            } else {
+                theme.name.clone()
+            };
+            tags.push((label, color(p.accent_hover), Some(tr("Tema del personaje").to_string())));
+        }
+        if let Some(lic) = &self.manifest.license {
+            let label = if lic.name.trim().is_empty() {
+                lic.id.clone()
+            } else {
+                lic.name.clone()
+            };
+            let tip = (!lic.summary.trim().is_empty()).then(|| lic.summary.clone());
+            tags.push((label, color(p.text_muted), tip));
+        }
+
+        let visible_count = if self.tags_expanded || tags.len() <= COLLAPSED_TAGS {
+            tags.len()
+        } else {
+            COLLAPSED_TAGS
+        };
+        let hidden = tags.len().saturating_sub(visible_count);
+
         ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(inner_w);
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-            if active {
-                badge(ui, tr("Activo"), success(&p));
+            for (label, tint, tip) in &tags[..visible_count] {
+                let resp = badge(ui, label, *tint);
+                if let Some(tip) = tip {
+                    resp.on_hover_text(tip);
+                }
             }
-            if !self.manifest.animations.is_empty() {
-                badge(ui, tr("Animado"), color(p.accent));
-            }
-            if self.manifest.supports_high_drop_reaction() {
-                badge(ui, tr("Caída alta"), warning(&p));
-            }
-            if !self.manifest.skins.is_empty() {
-                badge(
-                    ui,
-                    &trf("{0} skins", &[&self.manifest.skins.len()]),
-                    color(p.accent),
-                );
-            }
-            if let Some(theme) = &self.manifest.theme {
-                let label = if theme.name.trim().is_empty() {
-                    tr("Tema propio").to_string()
-                } else {
-                    trf("Tema: {0}", &[&theme.name])
-                };
-                badge(ui, &label, color(p.accent_hover));
-            }
-            if let Some(lic) = &self.manifest.license {
-                let label = if lic.name.trim().is_empty() {
-                    lic.id.as_str()
-                } else {
-                    lic.name.as_str()
-                };
-                let resp = badge(ui, label, color(p.text_muted));
-                if !lic.summary.trim().is_empty() {
-                    resp.on_hover_text(&lic.summary);
+            if hidden > 0 {
+                let hidden_tip = tags[visible_count..]
+                    .iter()
+                    .map(|(l, _, _)| l.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("+{hidden} …"))
+                                .size(11.5)
+                                .strong()
+                                .color(color(p.text_muted)),
+                        )
+                        .corner_radius(egui::CornerRadius::same(10)),
+                    )
+                    .on_hover_text(hidden_tip)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if btn.clicked() {
+                    self.tags_expanded = true;
+                }
+            } else if self.tags_expanded && tags.len() > COLLAPSED_TAGS {
+                let btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("−")
+                                .size(11.5)
+                                .strong()
+                                .color(color(p.text_muted)),
+                        )
+                        .corner_radius(egui::CornerRadius::same(10)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if btn.clicked() {
+                    self.tags_expanded = false;
                 }
             }
         });
@@ -203,6 +280,7 @@ impl Card {
                 .map(|s| s.name.as_str())
                 .unwrap_or_else(|| tr("Original"));
             egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
+                .width(inner_w.min(220.0))
                 .selected_text(format!("{}: {}", tr("Skin"), current_label))
                 .show_ui(ui, |ui| {
                     if ui
