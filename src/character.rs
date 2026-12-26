@@ -263,7 +263,7 @@ fn default_anim_fps() -> f32 {
 }
 
 fn default_high_drop_threshold_px() -> f32 {
-    180.0
+    120.0
 }
 
 /// Optional multi-frame animation sequence declared in `character.toml` under `[animations]`.

@@ -432,8 +432,9 @@ impl ApplicationHandler for UnixApp {
                 if self.left_down && !self.drag_active {
                     let dist = (self.cursor_local.0 - self.drag_start_local.0).abs()
                         + (self.cursor_local.1 - self.drag_start_local.1).abs();
-                    if dist > 7.0 {
+                    if dist > 4.0 {
                         self.drag_active = true;
+                        self.last_click_time = None;
                         let area = self.current_work_area();
                         self.model.on_drag_start(area, &self.character.manifest);
                         let direct_drag = self
@@ -441,10 +442,24 @@ impl ApplicationHandler for UnixApp {
                             .as_ref()
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
-                        if !direct_drag {
-                            if let Some(win) = &self.window {
-                                let _ = win.drag_window();
+                        if direct_drag {
+                            if let Some(backend) = self.backend.as_mut() {
+                                let dx = self.cursor_local.0 - self.drag_start_local.0;
+                                let dy = self.cursor_local.1 - self.drag_start_local.1;
+                                self.model.pos_x += dx;
+                                self.model.pos_y += dy;
+                                let nx = self.model.pos_x.round() as i32;
+                                let ny = self.model.pos_y.round() as i32;
+                                if (nx, ny) != self.last_outer_pos {
+                                    backend.overlay.set_position(nx, ny);
+                                    self.last_outer_pos = (nx, ny);
+                                }
                             }
+                        } else if let Some(win) = &self.window {
+                            let _ = win.drag_window();
+                        }
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
                         }
                     }
                 } else if self.left_down && self.drag_active {

@@ -921,7 +921,13 @@ impl CompanionModel {
         if self.closing {
             return;
         }
+        // Drag always takes absolute priority over Dance and any other active gesture/activity.
         self.drag_shake_energy = 0.0;
+        self.dance_phase = 0.0;
+        self.hop_offset_y = 0.0;
+        self.vel_y = 0.0;
+        self.target_squash_x = 1.0;
+        self.target_squash_y = 1.0;
         self.enter_state(CompanionState::Drag, 999.0, area);
         if rand::thread_rng().gen::<f32>() < 0.6 {
             self.say(&manifest.phrases.drag, 2.0);
@@ -1097,6 +1103,7 @@ impl CompanionModel {
                     | CompanionState::OutroWave
                     | CompanionState::Drag
                     | CompanionState::Fall
+                    | CompanionState::HardLand
             )
         {
             let target_auto = if self.should_dnd() {
@@ -2092,5 +2099,49 @@ mod tests {
         }
         assert_eq!(akali.state, CompanionState::HardLand);
         assert_eq!(akali.bubble_text, "Aterrizaje limpio.");
+    }
+
+    #[test]
+    fn drag_interrupts_dance_and_preserves_hard_land_against_auto_activity() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let study_act = ActivityStatus {
+            kind: ActivityKind::Studying,
+            ..ActivityStatus::default()
+        };
+        let mut akali_manifest = CharacterManifest::default();
+        akali_manifest.phrases.hard_land = vec!["Aterrizaje limpio.".to_string()];
+
+        let mut model = CompanionModel::new(Settings::default(), area, &akali_manifest);
+        model.trigger_gesture(CompanionState::Dance, true, area, &akali_manifest);
+        assert_eq!(model.state, CompanionState::Dance);
+
+        // Grab mid-dance -> Drag must immediately take priority
+        model.on_drag_start(area, &akali_manifest);
+        assert_eq!(model.state, CompanionState::Drag);
+
+        // Lift 160px above floor (>= 120px threshold) and release
+        model.pos_y = model.floor_y(area) - 160.0;
+        model.on_drag_release(area);
+        assert_eq!(model.state, CompanionState::Fall);
+
+        // Tick until landing with active Studying auto-detection
+        for _ in 0..80 {
+            model.tick(0.016, area, &study_act, &akali_manifest);
+            if model.state != CompanionState::Fall {
+                break;
+            }
+        }
+        assert_eq!(model.state, CompanionState::HardLand);
+
+        // Subsequent ticks must NOT let auto-activity overwrite HardLand early
+        for _ in 0..10 {
+            model.tick(0.016, area, &study_act, &akali_manifest);
+        }
+        assert_eq!(model.state, CompanionState::HardLand);
     }
 }
