@@ -272,6 +272,7 @@ impl Performance {
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                 card(&p).show(ui, |ui| language(ui, cx));
+                card(&p).show(ui, |ui| autostart_card(ui, cx));
                 card(&p).show(ui, |ui| theme_picker(ui, cx));
                 card(&p).show(ui, |ui| action_pace(ui, cx));
                 card(&p).show(ui, |ui| shortcuts_card(ui, cx));
@@ -481,6 +482,36 @@ fn play_alarm(cx: &Cx) {
         &s.custom_alarm_path,
         s.alarm_volume,
         SoundEvent::TimerDone,
+    );
+}
+
+fn autostart_card(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Inicio del sistema"));
+    let mut enabled = crate::startup::is_autostart_enabled("ChibiCompanion");
+    if ui
+        .checkbox(&mut enabled, tr("Iniciar al encender el PC"))
+        .changed()
+    {
+        if crate::startup::set_autostart_enabled("ChibiCompanion", enabled) {
+            cx.update_settings(|s| {
+                s.start_with_os = enabled;
+                s.autostart_initialized = true;
+            });
+            cx.toast(if enabled {
+                tr("Chibi Companion se iniciará automáticamente al encender el PC")
+            } else {
+                tr("Inicio automático desactivado")
+            });
+        } else {
+            cx.error(tr("No se pudo actualizar el inicio automático del sistema"));
+        }
+    }
+    muted(
+        ui,
+        &p,
+        tr("Arranca solo la mascota ultraligera en segundo plano (--companion), sin abrir la ventana de Studio."),
     );
 }
 

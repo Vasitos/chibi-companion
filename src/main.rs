@@ -93,6 +93,13 @@ fn main() {
     i18n::set_language(config::Settings::load().language);
     updater::install::clean_old_version();
     startup::upgrade_autostart("ChibiCompanion");
+    let boot_settings = config::Settings::load();
+    if !boot_settings.autostart_initialized {
+        if boot_settings.start_with_os {
+            let _ = startup::set_autostart_enabled("ChibiCompanion", true);
+        }
+        let _ = config::Settings::update(|s| s.autostart_initialized = true);
+    }
 
     // The desktop pet runs in its own process, so it never loads the Studio's OpenGL.
     if args.iter().any(|a| a == process::COMPANION_FLAG) {
