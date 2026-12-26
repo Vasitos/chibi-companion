@@ -72,3 +72,8 @@ jobs:
 
       - name: Verify release build
         run: cargo build --release
+
+      - name: Measure Windows companion memory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/measure-windows-ram.ps1 -Seconds 10 | Format-Table -AutoSize

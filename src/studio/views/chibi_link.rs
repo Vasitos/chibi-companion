@@ -28,6 +28,10 @@ impl ChibiLink {
         }
     }
 
+    pub fn has_unsaved_changes(&self, saved: &LinkConfig) -> bool {
+        !self.chat_input.is_empty() || !self.draft.same_connection(saved)
+    }
+
     /// Follows changes made by the companion unless there are unsaved edits.
     pub fn sync(&mut self, before: &LinkConfig, after: &LinkConfig) {
         if self.draft.same_connection(before) {
@@ -45,7 +49,7 @@ impl ChibiLink {
                 tr("El chibi de tu amigo aparece en tu pantalla, y el tuyo en la suya"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dirty = !self.draft.same_connection(&cx.settings.chibi_link);
+                let dirty = self.config_changed(&cx.settings.chibi_link);
                 ui.add_enabled_ui(dirty, |ui| {
                     if primary(ui, &p, tr("Guardar cambios")).clicked() {
                         self.save(cx, cx.settings.chibi_link.enabled);
@@ -271,10 +275,21 @@ impl ChibiLink {
         }
     }
 
-    fn save(&mut self, cx: &mut Cx, enabled: bool) {
+    pub fn config_changed(&self, saved: &LinkConfig) -> bool {
+        !self.draft.same_connection(saved)
+    }
+
+    pub fn discard_config(&mut self, saved: &LinkConfig) {
+        self.draft = saved.clone();
+    }
+
+    pub fn save(&mut self, cx: &mut Cx, enabled: bool) -> bool {
         let new = match cleaned(&self.draft, enabled) {
             Ok(new) => new,
-            Err(e) => return cx.error(e),
+            Err(e) => {
+                cx.error(e);
+                return false;
+            }
         };
         if cx.update_settings(|s| apply(&mut s.chibi_link, new)) {
             self.draft = cx.settings.chibi_link.clone();
@@ -283,6 +298,9 @@ impl ChibiLink {
             } else {
                 tr("Cambios guardados")
             });
+            true
+        } else {
+            false
         }
     }
 }
@@ -324,6 +342,23 @@ fn apply(saved: &mut LinkConfig, new: LinkConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_unsent_messages_and_connection_edits_on_minimize() {
+        let saved = link("ABC");
+        let mut view = ChibiLink::new(&saved);
+        assert!(!view.has_unsaved_changes(&saved));
+        view.chat_input.push('a');
+        assert!(view.has_unsaved_changes(&saved));
+        assert!(!view.config_changed(&saved));
+        view.draft.nickname.push('x');
+        view.discard_config(&saved);
+        assert_eq!(view.chat_input, "a");
+        assert!(!view.config_changed(&saved));
+        view.chat_input.clear();
+        view.draft.nickname.push('x');
+        assert!(view.has_unsaved_changes(&saved));
+    }
 
     fn link(code: &str) -> LinkConfig {
         LinkConfig {

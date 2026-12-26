@@ -46,7 +46,11 @@ impl Default for Extensions {
 }
 
 impl Extensions {
-    fn poll_bg(&mut self, cx: &mut Cx) {
+    pub fn has_pending_work(&self) -> bool {
+        self.loading || self.installing_id.is_some() || !self.new_repo_input.is_empty()
+    }
+
+    pub fn poll_bg(&mut self, cx: &mut Cx) {
         let mut finished = false;
         if let Some(rx) = &self.rx {
             while let Ok(msg) = rx.try_recv() {
@@ -116,7 +120,6 @@ impl Extensions {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        self.poll_bg(cx);
         if !self.initialized {
             self.initialized = true;
             self.refresh_catalogs(cx, ui.ctx().clone());

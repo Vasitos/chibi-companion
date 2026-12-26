@@ -453,6 +453,7 @@ struct LoadedAnimation {
 struct SpriteCache {
     target_px: u32,
     tick: u64,
+    idle_since: Option<std::time::Instant>,
     idle: Pixmap,
     entries: HashMap<(SpriteKey, usize), (Pixmap, u64)>,
 }
@@ -482,11 +483,13 @@ pub struct LoadedCharacter {
     sprite_paths: HashMap<SpriteKey, PathBuf>,
     animations: HashMap<SpriteKey, LoadedAnimation>,
     cache: RefCell<SpriteCache>,
-    #[cfg(target_os = "windows")]
-    tray_rgba_64: Option<image::RgbaImage>,
 }
 
 impl LoadedCharacter {
+    pub fn clear_cached_poses(&self) {
+        self.cache.borrow_mut().entries.clear();
+    }
+
     pub fn available_skins(&self) -> &[SkinManifest] {
         &self.manifest.skins
     }
@@ -651,11 +654,18 @@ impl LoadedCharacter {
         } else {
             let effective = self.resolve_key(key);
             if effective == SpriteKey::Idle {
+                if !cache.entries.is_empty() {
+                    let since = cache.idle_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed().as_secs() >= 30 {
+                        cache.entries.clear();
+                    }
+                }
                 return f(&cache.idle);
             }
             ((effective, 0), self.sprite_paths.get(&effective))
         };
 
+        cache.idle_since = None;
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
 
@@ -695,7 +705,9 @@ impl LoadedCharacter {
 
     #[cfg(target_os = "windows")]
     pub fn create_tray_icon(&self) -> Option<HICON> {
-        let resized = self.tray_rgba_64.as_ref()?;
+        static ICON: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
+        let resized = ICON.get_or_init(|| image::load_from_memory(crate::APP_ICON_PNG)
+            .expect("valid app icon").resize_exact(64, 64, FilterType::Lanczos3).into_rgba8());
         unsafe { rgba_to_hicon(resized, 64, 64) }
     }
 }
@@ -832,6 +844,21 @@ pub fn load_character_with(
     entry: &CharacterEntry,
     manifest: CharacterManifest,
 ) -> Option<LoadedCharacter> {
+    let target = LoadedCharacter::target_decode_px(manifest.default_size);
+    load_at_size(entry, manifest, target)
+}
+
+pub fn load_for_settings(entry: &CharacterEntry, settings: &crate::config::Settings) -> Option<LoadedCharacter> {
+    let target = LoadedCharacter::target_decode_px(settings.size).min(settings.performance.sprite_px_cap());
+    load_at_size(entry, load_manifest(&entry.dir, &entry.id), target)
+}
+
+pub fn idle_thumbnail(entry: &CharacterEntry, manifest: &CharacterManifest, px: u32) -> Option<Pixmap> {
+    let path = find_sprite_file(&entry.dir, manifest.sprites.path(SpriteKey::Idle), "idle")?;
+    decode_sprite_pixmap(&path, px)
+}
+
+fn load_at_size(entry: &CharacterEntry, manifest: CharacterManifest, initial_target_px: u32) -> Option<LoadedCharacter> {
     let mut sprite_paths = HashMap::new();
     for &(key, stem) in SpriteKey::ALL {
         if let Some(full) = find_sprite_file(&entry.dir, manifest.sprites.path(key), stem) {
@@ -867,14 +894,7 @@ pub fn load_character_with(
     }
 
     let idle_path = sprite_paths.get(&SpriteKey::Idle)?;
-    let idle_bytes = fs::read(idle_path).ok()?;
-    let idle_dyn = image::load_from_memory(&idle_bytes).ok()?;
-
-    #[cfg(target_os = "windows")]
-    let tray_rgba_64 = Some(build_tray_rgba_64(&idle_dyn.to_rgba8()));
-
-    let initial_target_px = LoadedCharacter::target_decode_px(manifest.default_size);
-    let idle_pm = dyn_image_to_pixmap(idle_dyn, initial_target_px)?;
+    let idle_pm = decode_sprite_pixmap(idle_path, initial_target_px)?;
 
     Some(LoadedCharacter {
         id: entry.id.clone(),
@@ -886,11 +906,10 @@ pub fn load_character_with(
         cache: RefCell::new(SpriteCache {
             target_px: initial_target_px,
             tick: 0,
+            idle_since: None,
             idle: idle_pm,
             entries: HashMap::new(),
         }),
-        #[cfg(target_os = "windows")]
-        tray_rgba_64,
     })
 }
 
@@ -938,11 +957,10 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         cache: RefCell::new(SpriteCache {
             target_px: 256,
             tick: 0,
+            idle_since: None,
             idle: pm,
             entries: HashMap::new(),
         }),
-        #[cfg(target_os = "windows")]
-        tray_rgba_64: None,
     }
 }
 
@@ -990,8 +1008,13 @@ pub fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Op
 }
 
 fn decode_sprite_pixmap(path: &Path, target_px: u32) -> Option<Pixmap> {
-    let bytes = fs::read(path).ok()?;
-    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let dyn_img = reader.decode().ok()?;
     dyn_image_to_pixmap(dyn_img, target_px)
 }
 
@@ -1001,33 +1024,16 @@ fn dyn_image_to_pixmap(dyn_img: image::DynamicImage, target_px: u32) -> Option<P
     } else {
         dyn_img
     };
-    let rgba = resized.to_rgba8();
-    rgba_to_pixmap(&rgba)
-}
-
-#[cfg(target_os = "windows")]
-fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
-    let (w, h) = img.dimensions();
-    let crop_x = (w as f32 * 0.13) as u32;
-    let crop_y = (h as f32 * 0.05) as u32;
-    let crop_s = ((w as f32 * 0.76).min(h as f32 * 0.76) as u32).max(1);
-    let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_s, crop_s).to_image();
-    image::imageops::resize(&cropped, 64, 64, FilterType::Lanczos3)
-}
-
-fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
-    let (w, h) = img.dimensions();
-    let mut pixmap = Pixmap::new(w, h)?;
-    let dst = pixmap.data_mut();
-    for (src_px, dst_px) in img.pixels().zip(dst.chunks_exact_mut(4)) {
-        let [r, g, b, a] = src_px.0;
-        let af = a as u16;
-        dst_px[0] = ((r as u16 * af + 127) / 255) as u8;
-        dst_px[1] = ((g as u16 * af + 127) / 255) as u8;
-        dst_px[2] = ((b as u16 * af + 127) / 255) as u8;
-        dst_px[3] = a;
+    let rgba = resized.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut pixels = rgba.into_raw();
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u16;
+        for channel in &mut pixel[..3] {
+            *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+        }
     }
-    Some(pixmap)
+    Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(w, h)?)
 }
 
 #[cfg(target_os = "windows")]
@@ -1098,6 +1104,27 @@ intro = ["Hello!"]
         assert!(parsed.music_silent);
         assert_eq!(parsed.phrases.intro, vec!["Hello!".to_string()]);
         assert_eq!(parsed.sprites.idle, "sprites/idle.png");
+    }
+
+    #[test]
+    fn ultra_eco_caps_first_decode_and_releases_stale_poses() {
+        let entry = CharacterEntry {
+            id: "rias".into(),
+            name: "Rias".into(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/rias"),
+        };
+        let mut settings = crate::config::Settings::default();
+        settings.performance = settings.performance.with_preset(crate::config::PerformancePreset::UltraEco);
+        let ch = load_for_settings(&entry, &settings).unwrap();
+        assert_eq!(ch.cache.borrow().target_px, 192);
+        assert!(ch.approx_sprite_ram_bytes() <= 192 * 192 * 4);
+        let draw = |key| ch.with_sprite_frame_configured(key, 0.0, settings.size, &settings.performance, |_| ());
+        draw(SpriteKey::Wave);
+        draw(SpriteKey::Idle);
+        assert!(ch.cached_sprite_count() > 1);
+        ch.cache.borrow_mut().idle_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+        draw(SpriteKey::Idle);
+        assert_eq!(ch.cached_sprite_count(), 1);
     }
 
     #[test]

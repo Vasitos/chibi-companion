@@ -1,13 +1,11 @@
-//! High-speed premultiplied 32-bit RGBA renderer using `tiny-skia` + `fontdue`.
+//! High-speed premultiplied 32-bit RGBA renderer using `tiny-skia` + `ab_glyph`.
 //! Draws ground shadow, character sprite, vector particles, Study Mode Pomodoro/Stopwatch
 //! pill HUD, and glyph-safe speech bubbles (zero broken emoji boxes).
 
-use eframe::egui::epaint::text::{FontData, FontDefinitions, Fonts};
-use eframe::egui::{Color32, FontFamily, FontId};
-use fontdue::FontSettings;
+use ab_glyph::{Font, FontArc, ScaleFont};
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
     PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
@@ -19,11 +17,10 @@ use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind, Study
 use crate::theme::ThemePalette;
 
 const MAX_GLYPH_CACHE: usize = 256;
-type GlyphCache = HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>;
+type GlyphCache = HashMap<(char, u32), (GlyphMetrics, Vec<u8>)>;
 
 pub struct Renderer {
     pixmap: Pixmap,
-    font: Option<TextFont>,
     glyph_cache: GlyphCache,
 }
 
@@ -31,7 +28,6 @@ impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap"),
-            font: load_system_font(),
             glyph_cache: HashMap::new(),
         }
     }
@@ -149,7 +145,7 @@ impl Renderer {
         if let Some(hud) = model.study_hud_info() {
             if let Some(top_y) = draw_study_timer_card(
                 &mut self.pixmap,
-                self.font.as_ref(),
+                system_font(),
                 &mut self.glyph_cache,
                 model,
                 &hud,
@@ -163,7 +159,7 @@ impl Renderer {
         if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
             draw_speech_bubble(
                 &mut self.pixmap,
-                self.font.as_ref(),
+                system_font(),
                 &mut self.glyph_cache,
                 model,
                 hud_top_y,
@@ -188,6 +184,7 @@ impl Renderer {
     fn render_peer_scene(
         &mut self,
         peer: &PeerChibiModel,
+        settings: &crate::config::Settings,
         character: &LoadedCharacter,
         palette: ThemePalette,
     ) -> bool {
@@ -239,7 +236,7 @@ impl Renderer {
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        character.with_sprite(key, peer.size, |src| {
+        character.with_sprite_frame_configured(key, peer.anim_time, settings.size, &settings.performance, |src| {
             let scale_src_x = sprite_size / src.width() as f32;
             let scale_src_y = sprite_size / src.height() as f32;
 
@@ -278,7 +275,7 @@ impl Renderer {
                 .min(self.pixmap.height() as f32 - 24.0);
             draw_peer_name_badge(
                 &mut self.pixmap,
-                self.font.as_ref(),
+                system_font(),
                 &mut self.glyph_cache,
                 &peer.nameplate(),
                 badge_y,
@@ -291,7 +288,7 @@ impl Renderer {
         if peer.bubble_timer > 0.0 && !peer.bubble_text.is_empty() {
             draw_bubble_custom(
                 &mut self.pixmap,
-                self.font.as_ref(),
+                system_font(),
                 &mut self.glyph_cache,
                 &peer.bubble_text,
                 peer.bubble_timer,
@@ -310,11 +307,12 @@ impl Renderer {
     pub fn render_peer(
         &mut self,
         peer: &PeerChibiModel,
+        settings: &crate::config::Settings,
         character: &LoadedCharacter,
         palette: ThemePalette,
         bgra_out: &mut [u8],
     ) {
-        if !self.render_peer_scene(peer, character, palette) {
+        if !self.render_peer_scene(peer, settings, character, palette) {
             bgra_out.fill(0);
             return;
         }
@@ -335,11 +333,12 @@ impl Renderer {
     pub fn render_peer_to_argb_u32(
         &mut self,
         peer: &PeerChibiModel,
+        settings: &crate::config::Settings,
         character: &LoadedCharacter,
         palette: ThemePalette,
         argb_out: &mut [u32],
     ) {
-        if !self.render_peer_scene(peer, character, palette) {
+        if !self.render_peer_scene(peer, settings, character, palette) {
             argb_out.fill(0);
             return;
         }
@@ -383,7 +382,7 @@ impl Renderer {
         character: &LoadedCharacter,
         argb_out: &mut [u32],
     ) {
-        self.render_to_argb_u32_with_overlay(model, character, argb_out, |_, _| {});
+        self.render_argb(model, character, argb_out, |_| {});
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -396,8 +395,19 @@ impl Renderer {
     ) where
         F: FnOnce(&mut Pixmap, Option<&TextFont>),
     {
+        self.render_argb(model, character, argb_out, |pm| overlay(pm, system_font()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn render_argb(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        argb_out: &mut [u32],
+        overlay: impl FnOnce(&mut Pixmap),
+    ) {
         let visible = self.render_scene(model, character);
-        overlay(&mut self.pixmap, self.font.as_ref());
+        overlay(&mut self.pixmap);
         if !visible && self.pixmap.data().iter().all(|&b| b == 0) {
             argb_out.fill(0);
             return;
@@ -661,7 +671,7 @@ fn cache_glyph(
     cache: &mut GlyphCache,
     ch: char,
     font_px: f32,
-) -> ((char, u32), fontdue::Metrics) {
+) -> ((char, u32), GlyphMetrics) {
     let key = (ch, font_px.to_bits());
     if let Some((metrics, _)) = cache.get(&key) {
         return (key, *metrics);
@@ -1292,97 +1302,61 @@ fn rounded_rect_with_tail(
 }
 
 /// The companion's font. Japanese characters it lacks come from [`cjk_font`].
-pub struct TextFont(fontdue::Font);
+pub struct TextFont(FontArc);
+
+#[derive(Default, Clone, Copy)]
+pub struct GlyphMetrics {
+    pub width: usize,
+    pub height: usize,
+    pub xmin: i32,
+    pub ymin: i32,
+    pub advance_width: f32,
+}
 
 impl TextFont {
-    pub fn has_glyph(&self, ch: char) -> bool {
-        self.0.lookup_glyph_index(ch) != 0
-            || (is_cjk(ch) && cjk_glyphs().is_some_and(|g| g.lock().unwrap().has_glyph(ch)))
-    }
-
-    pub fn rasterize(&self, ch: char, px: f32) -> (fontdue::Metrics, Vec<u8>) {
-        if self.0.lookup_glyph_index(ch) == 0 && is_cjk(ch) {
-            if let Some(glyphs) = cjk_glyphs() {
-                return glyphs.lock().unwrap().rasterize(ch, px);
+    fn face(&self, ch: char) -> &FontArc {
+        static JAPANESE: OnceLock<Option<FontArc>> = OnceLock::new();
+        if is_cjk(ch) && self.0.glyph_id(ch).0 == 0 {
+            if let Some(font) = JAPANESE.get_or_init(|| FontArc::try_from_slice(cjk_font()?).ok()) {
+                return font;
             }
         }
-        self.0.rasterize(ch, px)
+        &self.0
+    }
+
+    pub fn has_glyph(&self, ch: char) -> bool {
+        self.face(ch).glyph_id(ch).0 != 0
+    }
+
+    pub fn rasterize(&self, ch: char, px: f32) -> (GlyphMetrics, Vec<u8>) {
+        let face = self.face(ch);
+        // ab_glyph scales by ascender-to-descender height. Our sizes are pixels per em.
+        let scale = px * face.height_unscaled() / face.units_per_em().unwrap_or(face.height_unscaled());
+        let scaled = face.as_scaled(scale);
+        let glyph = scaled.scaled_glyph(ch);
+        let mut metrics = GlyphMetrics {
+            advance_width: scaled.h_advance(glyph.id),
+            ..Default::default()
+        };
+        let Some(outline) = face.outline_glyph(glyph) else {
+            return (metrics, Vec::new());
+        };
+        let bounds = outline.px_bounds();
+        metrics.xmin = bounds.min.x as i32;
+        metrics.ymin = -bounds.max.y as i32;
+        metrics.width = bounds.width() as usize;
+        metrics.height = bounds.height() as usize;
+        let mut coverage = vec![0; metrics.width * metrics.height];
+        outline.draw(|x, y, alpha| {
+            coverage[y as usize * metrics.width + x as usize] = (255.0 * alpha).round() as u8;
+        });
+        (metrics, coverage)
     }
 }
 
 /// Kana, kanji, and Japanese punctuation and full-width forms.
-fn is_cjk(ch: char) -> bool {
+pub fn is_cjk(ch: char) -> bool {
     matches!(ch, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
-}
-
-/// Draws one glyph at a time with egui's rasterizer: fontdue would first load all of a
-/// Japanese font's 65,000 glyphs, which takes seconds and hundreds of MB.
-struct CjkGlyphs {
-    fonts: Fonts,
-    cache: GlyphCache,
-}
-
-fn cjk_glyphs() -> Option<&'static Mutex<CjkGlyphs>> {
-    static GLYPHS: OnceLock<Option<Mutex<CjkGlyphs>>> = OnceLock::new();
-    let glyphs = GLYPHS.get_or_init(|| {
-        let mut fonts = FontDefinitions::empty();
-        fonts
-            .font_data
-            .insert("cjk".into(), FontData::from_static(cjk_font()?).into());
-        for names in fonts.families.values_mut() {
-            names.push("cjk".into());
-        }
-        Some(Mutex::new(CjkGlyphs {
-            fonts: Fonts::new(1.0, CjkGlyphs::ATLAS_SIDE, fonts),
-            cache: GlyphCache::new(),
-        }))
-    });
-    glyphs.as_ref()
-}
-
-impl CjkGlyphs {
-    const ATLAS_SIDE: usize = 1024;
-
-    fn has_glyph(&self, ch: char) -> bool {
-        let id = FontId::new(14.0, FontFamily::Proportional);
-        self.fonts.has_glyph(&id, ch)
-    }
-
-    fn rasterize(&mut self, ch: char, px: f32) -> (fontdue::Metrics, Vec<u8>) {
-        let key = (ch, px.to_bits());
-        if let Some(glyph) = self.cache.get(&key) {
-            return glyph.clone();
-        }
-        // Starts a new atlas when this one is almost full.
-        self.fonts.begin_pass(1.0, Self::ATLAS_SIDE);
-        let id = FontId::new(px, FontFamily::Proportional);
-        let galley = self
-            .fonts
-            .layout_no_wrap(ch.to_string(), id, Color32::WHITE);
-        let Some(glyph) = galley.rows.first().and_then(|row| row.glyphs.first()) else {
-            return Default::default();
-        };
-        let uv = glyph.uv_rect;
-        let (left, right) = (usize::from(uv.min[0]), usize::from(uv.max[0]));
-        let atlas = self.fonts.texture_atlas();
-        let atlas = atlas.lock();
-        let image = atlas.image();
-        let coverage: Vec<u8> = (usize::from(uv.min[1])..usize::from(uv.max[1]))
-            .flat_map(|y| &image.pixels[y * image.size[0] + left..y * image.size[0] + right])
-            .map(|c| (c * 255.0).round() as u8)
-            .collect();
-        let metrics = fontdue::Metrics {
-            xmin: uv.offset.x.round() as i32,
-            ymin: -(uv.offset.y + uv.size.y).round() as i32,
-            width: right - left,
-            height: usize::from(uv.max[1] - uv.min[1]),
-            advance_width: glyph.advance_width,
-            ..Default::default()
-        };
-        trim_glyph_cache(&mut self.cache);
-        self.cache.insert(key, (metrics, coverage.clone()));
-        (metrics, coverage)
-    }
 }
 
 /// A Japanese font of this system, read once, when Japanese first has to be shown.
@@ -1443,6 +1417,11 @@ fn read_font(path: &str) -> Option<Vec<u8>> {
     known.contains(&signature).then_some(bytes)
 }
 
+fn system_font() -> Option<&'static TextFont> {
+    static FONT: OnceLock<Option<TextFont>> = OnceLock::new();
+    FONT.get_or_init(load_system_font).as_ref()
+}
+
 fn load_system_font() -> Option<TextFont> {
     #[cfg(target_os = "windows")]
     let candidates: &[&str] = &[
@@ -1477,7 +1456,7 @@ fn load_system_font() -> Option<TextFont> {
 
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = fontdue::Font::from_bytes(bytes, FontSettings::default()) {
+            if let Ok(font) = FontArc::try_from_vec(bytes) {
                 return Some(TextFont(font));
             }
         }
@@ -1564,7 +1543,7 @@ mod tests {
         let mut renderer = Renderer::new(1, 1);
         draw_peer_name_badge(
             &mut pixmap,
-            renderer.font.as_ref(),
+            system_font(),
             &mut renderer.glyph_cache,
             &format!("{} · Jugando", "W".repeat(24)),
             2.0,
@@ -1592,7 +1571,7 @@ mod tests {
     fn glyph_cache_reuses_and_caps_entries() {
         let (ch, dir) = make_temp_asymmetric_character("glyph_cache");
         let mut renderer = Renderer::new(320, 320);
-        if renderer.font.is_none() {
+        if system_font().is_none() {
             // Minimal CI containers may have no system TTF fonts installed.
             let _ = std::fs::remove_dir_all(&dir);
             return;
@@ -1652,7 +1631,7 @@ mod tests {
         // Verify a single long bubble with >256 unique supported glyphs preserves ALL laid-out
         // glyphs without mid-layout eviction, and caps the cache right after blitting.
         let long_bubble: String = unique_chars.iter().collect();
-        let font = renderer.font.as_ref().expect("font loaded");
+        let font = system_font().expect("font loaded");
         let mut scratch_cache = GlyphCache::new();
         let (laid_out, _) = layout_supported_glyphs(font, &mut scratch_cache, &long_bubble, 14.0);
         assert!(

@@ -13,7 +13,6 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::character::CharacterManifest;
-use crate::config::write_atomic;
 use crate::i18n::{tr, trf};
 
 pub const EXTENSION: &str = "chibipack";
@@ -48,11 +47,17 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let mut files = PackFiles::new();
-    let toml = fs::read(char_dir.join(MANIFEST))
-        .map_err(|e| trf("No se pudo leer character.toml: {0}", &[&e]))?;
-    files.insert(MANIFEST.to_string(), toml);
-    files.insert(ICON.to_string(), crate::APP_ICON_PNG.to_vec());
+    validate_id(id)?;
+    let mut paths = BTreeMap::new();
+    paths.insert(MANIFEST.to_owned(), Some(char_dir.join(MANIFEST)));
+    paths.insert(ICON.to_owned(), None);
+    let mut add_path = |name, path| -> Result<(), String> {
+        if paths.len() + 2 > MAX_ENTRIES {
+            return Err(trf("Demasiados archivos (máximo {0})", &[&MAX_ENTRIES]));
+        }
+        paths.insert(name, Some(path));
+        Ok(())
+    };
 
     let dir = fs::read_dir(char_dir.join("sprites"))
         .map_err(|e| trf("No se pudo leer la carpeta sprites/: {0}", &[&e]))?;
@@ -61,8 +66,7 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         let name = format!("sprites/{}", entry.file_name().to_string_lossy());
         let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
         if is_file && is_image_name(&name) {
-            let bytes = fs::read(entry.path()).map_err(|e| format!("{name}: {e}"))?;
-            files.insert(name, bytes);
+            add_path(name, entry.path())?;
         }
     }
 
@@ -83,26 +87,66 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
                     }
                     let name = format!("skins/{skin_id}/{}", f.file_name().to_string_lossy());
                     if is_image_name(&name) {
-                        let bytes = fs::read(f.path()).map_err(|e| format!("{name}: {e}"))?;
-                        files.insert(name, bytes);
+                        add_path(name, f.path())?;
                     }
                 }
             }
         }
     }
 
-    let manifest = validate_files(&files)?;
+    if !paths.contains_key(IDLE) {
+        return Err(tr("Falta el sprite obligatorio sprites/idle.png").to_string());
+    }
+    // Keep the ZIP on the destination filesystem. Only the current input is resident.
+    let target = fs::canonicalize(out_path).unwrap_or_else(|_| out_path.to_owned());
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| trf("No se pudo guardar el .chibipack: {0}", &[&e]))?;
+    let mut zip = ZipWriter::new(temp.as_file_mut());
+    let mut hash = Sha256::new();
+    let mut budget = MAX_TOTAL_BYTES - 64 * 1024;
+    let mut seen = std::collections::HashSet::new();
+    let mut manifest = None;
+    let mut sprite_count = 0;
+    for (name, path) in paths {
+        let bytes = if let Some(path) = path {
+            let mut data = Vec::new();
+            fs::File::open(path)
+                .and_then(|file| file.take(budget + 1).read_to_end(&mut data))
+                .map_err(|e| format!("{name}: {e}"))?;
+            data
+        } else {
+            crate::APP_ICON_PNG.to_vec()
+        };
+        budget = budget
+            .checked_sub(bytes.len() as u64)
+            .ok_or(tr("El pack supera 64 MiB descomprimido"))?;
+        if name == MANIFEST {
+            manifest = Some(validate_manifest(&bytes)?);
+        } else {
+            validate_image(&name, &bytes, &mut seen)?;
+            sprite_count += usize::from(is_image_name(&name));
+        }
+        hash_entry(&mut hash, &name, &bytes);
+        add_to_zip(&mut zip, &name, &bytes)?;
+    }
+    let manifest = manifest.ok_or(tr("Falta character.toml"))?;
     let meta = PackMeta {
         format_version: FORMAT_VERSION,
         id: id.to_string(),
         name: manifest.name,
         author: manifest.author,
         version: manifest.version,
-        sprite_count: count_sprites(&files),
-        sha256: digest(&files),
+        sprite_count,
+        sha256: format!("{:x}", hash.finalize()),
     };
-    validate_id(&meta.id)?;
-    write_atomic(out_path, &build_zip(&meta, &files)?)
+    add_to_zip(
+        &mut zip,
+        META,
+        &serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
+    )?;
+    zip.finish().map_err(|e| e.to_string())?;
+    temp.persist(target)
         .map_err(|e| trf("No se pudo guardar el .chibipack: {0}", &[&e]))?;
     Ok(meta)
 }
@@ -178,21 +222,28 @@ fn write_files(root: &Path, files: &PackFiles) -> std::io::Result<()> {
     Ok(())
 }
 
-fn build_zip(meta: &PackMeta, files: &PackFiles) -> Result<Vec<u8>, String> {
+fn add_to_zip<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .unix_permissions(0o644);
+    zip.start_file(name, options).map_err(|e| e.to_string())?;
+    zip.write_all(bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn build_zip(meta: &PackMeta, files: &PackFiles) -> Result<Vec<u8>, String> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let mut add = |name: &str, bytes: &[u8]| -> Result<(), String> {
-        zip.start_file(name, options).map_err(|e| e.to_string())?;
-        zip.write_all(bytes).map_err(|e| e.to_string())
-    };
-    add(
+    add_to_zip(
+        &mut zip,
         META,
         &serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?,
     )?;
     for (name, bytes) in files {
-        add(name, bytes)?;
+        add_to_zip(&mut zip, name, bytes)?;
     }
     zip.finish()
         .map(Cursor::into_inner)
@@ -230,7 +281,7 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
             .map_err(|e| format!("{name}: {e}"))?;
         budget = budget
             .checked_sub(bytes.len() as u64)
-            .ok_or(tr("El pack supera 32 MiB descomprimido"))?;
+            .ok_or(tr("El pack supera 64 MiB descomprimido"))?;
         if name == META {
             let parsed =
                 serde_json::from_slice(&bytes).map_err(|e| format!("pack_meta.json: {e}"))?;
@@ -267,31 +318,42 @@ fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
     // Leaves room for pack_meta.json inside the total limit.
     let total: u64 = files.values().map(|b| b.len() as u64).sum();
     if total + 64 * 1024 > MAX_TOTAL_BYTES {
-        return Err(tr("El pack supera 32 MiB descomprimido").to_string());
+        return Err(tr("El pack supera 64 MiB descomprimido").to_string());
     }
     if !files.contains_key(IDLE) {
         return Err(tr("Falta el sprite obligatorio sprites/idle.png").to_string());
     }
     let mut seen = std::collections::HashSet::new();
     for (name, bytes) in files.iter().filter(|(n, _)| n.as_str() != MANIFEST) {
-        // Windows and macOS would silently merge names that differ only in case.
-        if !seen.insert(name.to_lowercase()) {
-            return Err(trf("Nombre de sprite repetido: {0}", &[&name]));
-        }
-        let (w, h) = image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?
-            .into_dimensions()
-            .map_err(|e| trf("Imagen no válida {0}: {1}", &[&name, &e]))?;
-        if w > MAX_IMAGE_PX || h > MAX_IMAGE_PX {
-            return Err(trf(
-                "Imagen demasiado grande: {0} ({1}×{2})",
-                &[&name, &w, &h],
-            ));
-        }
+        validate_image(name, bytes, &mut seen)?;
     }
+    validate_manifest(files.get(MANIFEST).ok_or(tr("Falta character.toml"))?)
+}
 
-    let toml = files.get(MANIFEST).ok_or(tr("Falta character.toml"))?;
+fn validate_image(
+    name: &str,
+    bytes: &[u8],
+    seen: &mut std::collections::HashSet<String>,
+) -> Result<(), String> {
+    // Windows and macOS would silently merge names that differ only in case.
+    if !seen.insert(name.to_lowercase()) {
+        return Err(trf("Nombre de sprite repetido: {0}", &[&name]));
+    }
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| trf("Imagen no válida {0}: {1}", &[&name, &e]))?;
+    if w > MAX_IMAGE_PX || h > MAX_IMAGE_PX {
+        return Err(trf(
+            "Imagen demasiado grande: {0} ({1}×{2})",
+            &[&name, &w, &h],
+        ));
+    }
+    Ok(())
+}
+
+fn validate_manifest(toml: &[u8]) -> Result<CharacterManifest, String> {
     let toml = std::str::from_utf8(toml).map_err(|e| format!("character.toml: {e}"))?;
     let manifest: CharacterManifest =
         toml::from_str(toml).map_err(|e| trf("character.toml no válido: {0}", &[&e]))?;
@@ -325,7 +387,10 @@ fn is_allowed_dir_entry(name: &str) -> bool {
     if name == "sprites/" || name == "skins/" {
         return true;
     }
-    if let Some(rest) = name.strip_prefix("skins/").and_then(|s| s.strip_suffix('/')) {
+    if let Some(rest) = name
+        .strip_prefix("skins/")
+        .and_then(|s| s.strip_suffix('/'))
+    {
         return !rest.contains('/') && validate_id(rest).is_ok();
     }
     false
@@ -362,13 +427,17 @@ fn count_sprites(files: &PackFiles) -> usize {
 fn digest(files: &PackFiles) -> String {
     let mut hash = Sha256::new();
     for (name, bytes) in files {
-        // Lengths keep "ab"+"c" and "a"+"bc" from hashing the same.
-        hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name);
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
+        hash_entry(&mut hash, name, bytes);
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", hash.finalize())
+}
+
+fn hash_entry(hash: &mut Sha256, name: &str, bytes: &[u8]) {
+    // Lengths keep "ab"+"c" and "a"+"bc" from hashing the same.
+    hash.update((name.len() as u64).to_le_bytes());
+    hash.update(name);
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
 }
 
 #[cfg(test)]
@@ -433,6 +502,18 @@ mod tests {
         let leftovers = fs::read_dir(dir.characters()).unwrap().count();
         assert_eq!(leftovers, 0, "a rejected pack must not leave files behind");
         err
+    }
+
+    #[test]
+    fn failed_export_preserves_the_previous_archive() {
+        let dir = TempDir::new("atomic_export");
+        let src = dir.0.join("demo");
+        write_files(&src, &valid_files()).unwrap();
+        export_chibipack(&src, &dir.pack()).unwrap();
+        let original = fs::read(dir.pack()).unwrap();
+        fs::write(src.join("sprites/z.png"), b"invalid").unwrap();
+        assert!(export_chibipack(&src, &dir.pack()).is_err());
+        assert_eq!(fs::read(dir.pack()).unwrap(), original);
     }
 
     #[test]
@@ -597,7 +678,7 @@ mod tests {
         files.insert("sprites/bomb.png".into(), vec![0; 65 * 1024 * 1024]);
         write_pack(&dir, &files);
         assert!(fs::metadata(dir.pack()).unwrap().len() < 1024 * 1024);
-        assert!(import_error(&dir).contains("32 MiB"));
+        assert!(import_error(&dir).contains("64 MiB"));
     }
 
     #[test]
@@ -618,7 +699,11 @@ mod tests {
         assert_eq!(meta.sprite_count, 2);
 
         let first = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
-        assert!(dir.characters().join(&first.id).join("skins/gold/idle.png").is_file());
+        assert!(dir
+            .characters()
+            .join(&first.id)
+            .join("skins/gold/idle.png")
+            .is_file());
 
         // Cannot uninstall the last remaining character
         assert!(uninstall_character(&first.id, &dir.characters()).is_err());

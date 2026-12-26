@@ -264,6 +264,19 @@ fn install(root: &Path, id: &str, manifest: &CharacterManifest) -> Result<Charac
 }
 
 impl Creator {
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.saved.is_none()
+            && (!self.images.is_empty()
+                || !self.name.is_empty()
+                || !self.author.is_empty()
+                || !self.description.is_empty()
+                || !self.id.is_empty())
+    }
+
+    pub fn release_preview(&mut self) {
+        self.preview.release();
+    }
+
     fn manifest(&self) -> CharacterManifest {
         let or = |value: &str, default: &str| {
             let value = value.trim();
@@ -373,6 +386,11 @@ impl Creator {
             tr("Crear personaje"),
             tr("Asistente guiado en 3 pasos — sin código ni terminal"),
         );
+        if self.has_unsaved_changes() && !cx.is_busy() {
+            if ui.button(tr("Descartar")).clicked() {
+                *self = Self::default();
+            }
+        }
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -698,6 +716,20 @@ impl Creator {
 mod tests {
     use super::*;
     use chibi_companion::character::load_character;
+
+    #[test]
+    fn only_unfinished_drafts_block_closing() {
+        let mut creator = Creator::default();
+        assert!(!creator.has_unsaved_changes());
+        creator.name = "Mochi".into();
+        assert!(creator.has_unsaved_changes());
+        creator.saved = Some(CharacterEntry {
+            id: "mochi".into(),
+            name: creator.name.clone(),
+            dir: PathBuf::new(),
+        });
+        assert!(!creator.has_unsaved_changes());
+    }
 
     #[test]
     fn slugs_are_valid_ids() {

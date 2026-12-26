@@ -45,14 +45,22 @@ pub fn prepare_folder(input_dir: &Path, output_dir: &Path) -> Result<usize, Stri
 /// Turns one drawing into a 512x512 bottom-aligned sprite. With `clean_white` off,
 /// only the framing is normalized, and images already at 512x512 are kept as they are.
 pub fn prepare_image(path: &Path, stem: &str, clean_white: bool) -> Result<RgbaImage, String> {
-    let img = image::open(path)
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| trf("No se pudo leer la imagen {0}: {1}", &[&path.display(), &e]))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader
+        .decode()
         .map_err(|e| trf("No se pudo leer la imagen {0}: {1}", &[&path.display(), &e]))?
-        .to_rgba8();
+        .into_rgba8();
     if !clean_white && img.dimensions() == (512, 512) {
         return Ok(img);
     }
     let cut = if clean_white {
-        remove_white_background(&img)
+        clean_background(img)
     } else {
         img
     };
@@ -61,59 +69,65 @@ pub fn prepare_image(path: &Path, stem: &str, clean_white: bool) -> Result<RgbaI
 }
 
 pub fn remove_white_background(img: &RgbaImage) -> RgbaImage {
-    let (w, h) = img.dimensions();
-    let (wu, hu) = (w as usize, h as usize);
-    let mut bg_mask = vec![false; wu * hu];
-    let mut bg_cand = vec![false; wu * hu];
-    let mut hole_cand = vec![false; wu * hu];
-    let mut lum = vec![0u16; wu * hu];
-    let mut sat = vec![0u16; wu * hu];
+    clean_background(img.clone())
+}
 
-    for y in 0..hu {
-        for x in 0..wu {
-            let [r, g, b, a] = img.get_pixel(x as u32, y as u32).0;
-            let idx = y * wu + x;
-            if a < 16 {
-                bg_cand[idx] = true;
-                continue;
-            }
-            let max_c = r.max(g).max(b) as u16;
-            let min_c = r.min(g).min(b) as u16;
-            let s = max_c - min_c;
-            let l = ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u16;
-            lum[idx] = l;
-            sat[idx] = s;
-            bg_cand[idx] = min_c >= 232 && s <= 24;
-            hole_cand[idx] = min_c >= 242 && s <= 14;
-        }
+fn clean_background(img: RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img;
     }
+    let (wu, hu) = (w as usize, h as usize);
+    // One byte per pixel. A hole candidate is also a border candidate.
+    const SOLID: u8 = 0;
+    const PALE: u8 = 1;
+    const WHITE: u8 = 2;
+    const BACKGROUND: u8 = 3;
+    let mut mask: Vec<u8> = img
+        .pixels()
+        .map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            let min = r.min(g).min(b);
+            let saturation = r.max(g).max(b) - min;
+            if a < 16 {
+                PALE
+            } else if min >= 242 && saturation <= 14 {
+                WHITE
+            } else if min >= 232 && saturation <= 24 {
+                PALE
+            } else {
+                SOLID
+            }
+        })
+        .collect();
 
     // 1. Border flood-fill
     let mut q = VecDeque::new();
     for x in 0..wu {
         for y in [0usize, hu.saturating_sub(1)] {
             let idx = y * wu + x;
-            if bg_cand[idx] && !bg_mask[idx] {
-                bg_mask[idx] = true;
-                q.push_back((x, y));
+            if matches!(mask[idx], PALE | WHITE) {
+                mask[idx] = BACKGROUND;
+                q.push_back(idx);
             }
         }
     }
     for y in 0..hu {
         for x in [0usize, wu.saturating_sub(1)] {
             let idx = y * wu + x;
-            if bg_cand[idx] && !bg_mask[idx] {
-                bg_mask[idx] = true;
-                q.push_back((x, y));
+            if matches!(mask[idx], PALE | WHITE) {
+                mask[idx] = BACKGROUND;
+                q.push_back(idx);
             }
         }
     }
-    while let Some((cx, cy)) = q.pop_front() {
+    while let Some(index) = q.pop_front() {
+        let (cx, cy) = (index % wu, index / wu);
         for (nx, ny) in neighbors4(cx, cy, wu, hu) {
             let nidx = ny * wu + nx;
-            if !bg_mask[nidx] && bg_cand[nidx] {
-                bg_mask[nidx] = true;
-                q.push_back((nx, ny));
+            if matches!(mask[nidx], PALE | WHITE) {
+                mask[nidx] = BACKGROUND;
+                q.push_back(nidx);
             }
         }
     }
@@ -122,7 +136,7 @@ pub fn remove_white_background(img: &RgbaImage) -> RgbaImage {
     let (mut fx0, mut fy0, mut fx1, mut fy1) = (wu, hu, 0usize, 0usize);
     for y in 0..hu {
         for x in 0..wu {
-            if !bg_mask[y * wu + x] {
+            if mask[y * wu + x] != BACKGROUND {
                 fx0 = fx0.min(x);
                 fy0 = fy0.min(y);
                 fx1 = fx1.max(x);
@@ -133,37 +147,40 @@ pub fn remove_white_background(img: &RgbaImage) -> RgbaImage {
     let fw = (fx1.saturating_sub(fx0)).max(1) as f32;
     let fh = (fy1.saturating_sub(fy0)).max(1) as f32;
 
-    let mut visited = vec![false; wu * hu];
+    drop(q);
+    let mut comp = Vec::new();
     for sy in 0..hu {
         for sx in 0..wu {
             let sidx = sy * wu + sx;
-            if visited[sidx] || bg_mask[sidx] || !hole_cand[sidx] {
+            if mask[sidx] != WHITE {
                 continue;
             }
-            let mut comp = Vec::new();
-            let mut dq = VecDeque::new();
-            visited[sidx] = true;
-            dq.push_back((sx, sy));
-            while let Some((cx, cy)) = dq.pop_front() {
-                comp.push((cx, cy));
-                for (nx, ny) in neighbors4(cx, cy, wu, hu) {
-                    let nidx = ny * wu + nx;
-                    if !visited[nidx] && !bg_mask[nidx] && hole_cand[nidx] {
-                        visited[nidx] = true;
-                        dq.push_back((nx, ny));
+            // Reuse the component as the flood-fill queue and mark visited in place.
+            comp.clear();
+            comp.push(sidx);
+            mask[sidx] = SOLID;
+            let mut cursor = 0;
+            while cursor < comp.len() {
+                let index = comp[cursor];
+                cursor += 1;
+                for (nx, ny) in neighbors4(index % wu, index / wu, wu, hu) {
+                    let next = ny * wu + nx;
+                    if mask[next] == WHITE {
+                        mask[next] = SOLID;
+                        comp.push(next);
                     }
                 }
             }
             if comp.len() >= 80 {
-                let mx = comp.iter().map(|p| p.0 as f32).sum::<f32>() / comp.len() as f32;
-                let my = comp.iter().map(|p| p.1 as f32).sum::<f32>() / comp.len() as f32;
+                let mx = comp.iter().map(|p| (p % wu) as f32).sum::<f32>() / comp.len() as f32;
+                let my = comp.iter().map(|p| (p / wu) as f32).sum::<f32>() / comp.len() as f32;
                 let cx_rel = (mx - fx0 as f32) / fw;
                 let cy_rel = (my - fy0 as f32) / fh;
                 let in_face_zone =
                     (0.18..=0.60).contains(&cy_rel) && (0.20..=0.80).contains(&cx_rel);
                 if !in_face_zone {
-                    for (px, py) in comp {
-                        bg_mask[py * wu + px] = true;
+                    for &index in &comp {
+                        mask[index] = BACKGROUND;
                     }
                 }
             }
@@ -171,17 +188,23 @@ pub fn remove_white_background(img: &RgbaImage) -> RgbaImage {
     }
 
     // 3. Apply alpha + edge anti-aliasing decontamination
-    let mut out = img.clone();
+    let mut out = img;
     for y in 0..hu {
         for x in 0..wu {
             let idx = y * wu + x;
-            if bg_mask[idx] {
+            if mask[idx] == BACKGROUND {
                 out.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
                 continue;
             }
-            let touches_bg = neighbors8(x, y, wu, hu).any(|(nx, ny)| bg_mask[ny * wu + nx]);
-            if touches_bg && lum[idx] >= 110 && sat[idx] <= 45 {
-                let a = ((255.0 - lum[idx] as f32) / (255.0 - 45.0)).clamp(0.0, 1.0);
+            let touches_bg =
+                neighbors8(x, y, wu, hu).any(|(nx, ny)| mask[ny * wu + nx] == BACKGROUND);
+            if !touches_bg {
+                continue;
+            }
+            let [r, g, b, alpha] = out.get_pixel(x as u32, y as u32).0;
+            let lum = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+            if alpha >= 16 && lum >= 110 && r.max(g).max(b) - r.min(g).min(b) <= 45 {
+                let a = ((255.0 - lum as f32) / (255.0 - 45.0)).clamp(0.0, 1.0);
                 let px = out.get_pixel(x as u32, y as u32).0;
                 let outline = [48.0f32, 42.0, 42.0];
                 let mut rgb = [0u8; 3];
@@ -229,12 +252,12 @@ pub fn normalize_sprite(
 
     let cw = x1 - x0 + 1;
     let ch = y1 - y0 + 1;
-    let cropped = image::imageops::crop_imm(img, x0, y0, cw, ch).to_image();
+    let cropped = image::imageops::crop_imm(img, x0, y0, cw, ch);
     let max_w = canvas_size.saturating_sub(32) as f32;
     let scale = (target_height as f32 / ch as f32).min(max_w / cw as f32);
     let nw = ((cw as f32 * scale).round() as u32).max(1);
     let nh = ((ch as f32 * scale).round() as u32).max(1);
-    let resized = image::imageops::resize(&cropped, nw, nh, FilterType::Lanczos3);
+    let resized = image::imageops::resize(&*cropped, nw, nh, FilterType::Lanczos3);
 
     let mut canvas = ImageBuffer::from_pixel(canvas_size, canvas_size, Rgba([0, 0, 0, 0]));
     let px = (canvas_size.saturating_sub(nw)) / 2;
@@ -278,6 +301,19 @@ fn neighbors8(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = (u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enclosed_white_eyes_survive_but_background_holes_are_removed() {
+        let mut img = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 255]));
+        for x in 40..50 {
+            for y in (30..40).chain(80..90) {
+                img.put_pixel(x, y, Rgba([255; 4]));
+            }
+        }
+        let cut = clean_background(img);
+        assert_eq!(cut.get_pixel(44, 34).0, [255; 4]);
+        assert_eq!(cut.get_pixel(44, 84).0, [0; 4]);
+    }
 
     #[test]
     fn strips_white_border_and_normalizes_canvas() {

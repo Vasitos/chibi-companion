@@ -97,6 +97,10 @@ pub fn write_manifest(dir: &Path, manifest: &CharacterManifest) -> Result<(), St
 }
 
 impl Editor {
+    pub fn release_preview(&mut self) {
+        self.preview.release();
+    }
+
     pub fn open(&mut self, entry: CharacterEntry) -> Result<(), String> {
         if let Some(doc) = &self.doc {
             if doc.entry.id == entry.id && doc.manifest != doc.saved {
@@ -120,8 +124,26 @@ impl Editor {
         Ok(())
     }
 
+    pub fn character_id(&self) -> Option<&str> {
+        self.doc.as_ref().map(|doc| doc.entry.id.as_str())
+    }
+
     pub fn has_unsaved_changes(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.manifest != d.saved)
+    }
+
+    pub fn save_changes(&mut self, cx: &mut Cx) -> bool {
+        if let Some(doc) = &mut self.doc {
+            save(doc, cx);
+        }
+        !self.has_unsaved_changes()
+    }
+
+    pub fn discard_changes(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.manifest = doc.saved.clone();
+            self.reload_preview();
+        }
     }
 
     fn reload_preview(&mut self) {
@@ -210,8 +232,7 @@ impl Editor {
             });
         });
         if discard {
-            doc.manifest = doc.saved.clone();
-            self.reload_preview();
+            self.discard_changes();
         }
         ui.add_space(10.0);
 

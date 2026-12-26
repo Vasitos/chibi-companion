@@ -40,6 +40,8 @@ use crate::theme::ThemeId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PerformancePreset {
+    UltraEco,
+    Optimized,
     Eco,
     #[default]
     Balanced,
@@ -83,6 +85,18 @@ impl PerformanceConfig {
     /// Applies `preset`; `Custom` keeps the current values as its starting point.
     pub fn with_preset(&self, preset: PerformancePreset) -> Self {
         match preset {
+            PerformancePreset::Optimized => Self {
+                preset,
+                max_sprite_px: 224,
+                sprite_cache_slots: 4,
+                ..Self::default()
+            },
+            PerformancePreset::UltraEco => Self {
+                preset,
+                max_sprite_px: 192,
+                sprite_cache_slots: 3,
+                ..self.with_preset(PerformancePreset::Eco)
+            },
             PerformancePreset::Balanced => Self::default(),
             PerformancePreset::Eco => Self {
                 preset,
@@ -208,6 +222,7 @@ pub struct Settings {
     pub calendar_custom_dates: Vec<CustomImportantDate>,
     pub chibi_link: LinkConfig,
     pub performance: PerformanceConfig,
+    pub release_studio_on_minimize: bool,
     pub auto_check_updates: bool,
     pub update_check_hours: u32,
     pub dismissed_update_version: String,
@@ -247,6 +262,7 @@ impl Default for Settings {
             calendar_custom_dates: Vec::new(),
             chibi_link: LinkConfig::default(),
             performance: PerformanceConfig::default(),
+            release_studio_on_minimize: false,
             auto_check_updates: true,
             update_check_hours: 6,
             dismissed_update_version: String::new(),
@@ -337,6 +353,7 @@ impl Settings {
     /// companion has to load first.
     pub fn adopt_studio_fields(&mut self, fresh: &Settings) {
         self.performance = fresh.performance.clone();
+        self.release_studio_on_minimize = fresh.release_studio_on_minimize;
         self.theme = fresh.theme;
         self.action_pace = fresh.action_pace;
         self.alarm_sound = fresh.alarm_sound;
@@ -477,6 +494,7 @@ mod tests {
             serde_json::from_str(r#"{"active_character":"rias","size":240}"#).unwrap();
         assert_eq!(cfg.active_character, "rias");
         assert_eq!(cfg.performance, PerformanceConfig::default());
+        assert!(!cfg.release_studio_on_minimize);
         assert!(cfg.auto_check_updates && cfg.update_check_hours == 6);
         assert_eq!(cfg.language, Language::Auto);
         assert!(cfg.last_seen_version.is_empty());

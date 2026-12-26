@@ -49,11 +49,12 @@ Con `--character <id>` eliges el personaje activo en cualquiera de ellos.
 - **Galería**: **Activar** pone al personaje en pantalla al momento, en lugar del que hubiera. También edita, importa y exporta.
 - **Editor**: vista previa animada, datos, frases, imágenes por pose y animaciones de varios cuadros (`[animations]`).
 - **Creador**: convierte una carpeta de dibujos (`idle.png`, `wave.png`, `dance_1.png`…) en un personaje, con limpieza opcional de fondos blancos.
-- **Rendimiento y apariencia**: modo oscuro/claro, las 6 paletas y los límites de consumo.
-- **Bandeja del sistema**: al cerrar la ventana, Studio sigue en la bandeja sin consumir CPU. Usa **Salir completamente** para cerrarlo. Si el escritorio no tiene bandeja, cerrar la ventana termina la app; en Wayland sin XWayland, la ventana se minimiza.
+- **Rendimiento** muestra cada dos segundos la RAM residente y la CPU de la mascota, Studio y el total. Compara los seis modos, ajusta los límites y pulsa **Guardar configuración**.
+- **Ajustes** incluye los idiomas, las seis paletas de color, el ritmo de acciones, los sonidos y las actualizaciones.
+- **Bandeja del sistema**. Al cerrar Studio se libera la memoria de su ventana. La mascota conserva la bandeja en escritorios compatibles y permite reabrir Studio desde su menú. Usa **Salir completamente** para cerrar ambos.
 
 ### Compartir personajes (`.chibipack`)
-Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, opcionalmente, `icon.png` (máximo 64 archivos y 32 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
+Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, opcionalmente, `icon.png` (máximo 192 entradas y 64 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
 
 ### Perfiles de rendimiento
 
@@ -70,7 +71,9 @@ La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desact
 
 ## Optimización de recursos (benchmarks reales `--release`)
 
-Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `fontdue` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
+En Rendimiento, **Optimizado** mantiene las animaciones con sprites de hasta 224 px. **Ultra Eco** limita los sprites a 192 px y conserva hasta tres poses además de la de reposo. Puede perder nitidez con personajes grandes. Consulta [cómo medir la RAM en Windows](docs/WINDOWS_RAM.md).
+
+Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `ab_glyph` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
 
 | Optimización | Antes / Línea base | Después (medido en `--release`) | Impacto |
 | --- | --- | --- | --- |
@@ -193,7 +196,7 @@ chibi-companion/
 │   ├── dnd.rs                         # Modo No Molestar automático y reversible sin admin
 │   ├── http_client.rs                 # Cliente HTTPS (WinHTTP nativo en Windows, rustls en macOS/Linux)
 │   ├── music.rs                       # Detección de música/juegos/actividad (anti-cheat safe)
-│   ├── renderer.rs                    # Renderizado premultiplicado RGBA (tiny-skia + fontdue con caché)
+│   ├── renderer.rs                    # Renderizado premultiplicado RGBA (tiny-skia + ab_glyph con caché)
 │   ├── sprite_prep.rs                 # Eliminación de fondo blanco y normalización de sprites
 │   ├── startup.rs                     # Autostart nativo (Registry, LaunchAgent, XDG .desktop)
 │   ├── state.rs                       # Máquina de estados, física elástica, Pomodoro/Timer y FPS adaptativo

@@ -105,7 +105,10 @@ pub enum Icon {
     Editor,
     Creator,
     Link,
+    Settings,
     Performance,
+    Info,
+    Minimize,
 }
 
 /// Sidebar entry: hand-drawn icon plus label.
@@ -143,6 +146,14 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
     let line = Stroke::new(1.7_f32, tint);
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     match icon {
+        Icon::Info => {
+            painter.circle_stroke(c, 8.0, line);
+            painter.circle_filled(at(0.0, -3.5), 1.2, tint);
+            painter.line_segment([at(0.0, -0.5), at(0.0, 4.0)], line);
+        }
+        Icon::Minimize => {
+            painter.line_segment([at(-7.0, 5.0), at(7.0, 5.0)], line);
+        }
         Icon::Gallery => {
             for (x, y) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5), (4.5, 4.5)] {
                 let r = egui::Rect::from_center_size(at(x, y), Vec2::splat(6.5));
@@ -172,6 +183,20 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             painter.line_segment([at(-1.7, 1.3), at(1.7, -1.3)], line);
         }
         Icon::Performance => {
+            let points = [
+                (-8., 0.),
+                (-4., 0.),
+                (-1., -7.),
+                (2., 7.),
+                (5., 0.),
+                (8., 0.),
+            ];
+            painter.add(egui::Shape::line(
+                points.map(|(x, y)| at(x, y)).to_vec(),
+                line,
+            ));
+        }
+        Icon::Settings => {
             for (y, knob) in [(-5.5, 3.0), (0.0, -3.0), (5.5, 1.0)] {
                 painter.line_segment([at(-8.0, y), at(8.0, y)], line);
                 painter.circle_filled(at(knob, y), 2.6, tint);

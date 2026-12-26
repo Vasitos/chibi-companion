@@ -42,6 +42,14 @@ impl Preview {
         self.shown = None;
     }
 
+    pub fn release(&mut self) {
+        self.texture = None;
+        self.shown = None;
+        if let Some(character) = &self.character {
+            character.clear_cached_poses();
+        }
+    }
+
     pub fn has_own_sprite(&self, key: SpriteKey) -> bool {
         self.character.as_ref().is_some_and(|c| c.has_sprite(key))
     }

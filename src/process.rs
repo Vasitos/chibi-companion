@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use crate::config::Settings;
 use crate::i18n::{tr, trf};
 
+pub mod usage;
+
 /// Runs only the desktop pet.
 pub const COMPANION_FLAG: &str = "--companion";
 /// Opens Chibi Studio, which is also the default.
