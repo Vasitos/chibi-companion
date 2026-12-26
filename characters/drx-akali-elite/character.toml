@@ -1,0 +1,116 @@
+name = "DRX Akali (Elite)"
+author = "Community Pack"
+version = "1.1.0"
+description = "Chibi de DRX Akali (Chroma Elite Worlds 2022): asesina rebelde sin maestro con 26 sprites exclusivos, baile animado multiframe y aterrizaje ninja ante caídas altas."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/pout.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/drag.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/dance_1.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/study.png"
+peek = "sprites/surprised.png"
+gaming = "sprites/gaming.png"
+dance = "sprites/dance_1.png"
+hard_land = "sprites/hard_land.png"
+
+[animations]
+dance = { frames = ["sprites/dance_1.png", "sprites/dance_2.png", "sprites/jump.png", "sprites/wink.png"], fps = 4.5 }
+walk = { frames = ["sprites/walk.png", "sprites/run.png"], fps = 3.5 }
+
+[phrases]
+intro = [
+    "Las reglas son para quien las necesita. A trabajar.",
+    "No te acostumbres, solo paso a vigilar que no la arruines.",
+    "Sin maestro, sin límites. Vamos a terminar esto rápido."
+]
+outro = [
+    "Me voy entre el humo. Más te vale descansar.",
+    "Trabajo hecho. No me busques, ya volveré.",
+    "Deja la filosofía a Shen. Yo me largo, nos vemos."
+]
+wave = [
+    "Ey. Sigue el ritmo si puedes.",
+    "¿Qué miras? Concéntrate en lo tuyo.",
+    "Aquí sigo. No es que te esté cuidando ni nada."
+]
+happy = [
+    "Nada mal. Casi a mi nivel.",
+    "Hmph... ejecución limpia. Te doy crédito esta vez.",
+    "Tsk, bien hecho. Tampoco te creas invencible."
+]
+wink = [
+    "Muy lento. Ni me viste venir.",
+    "Sin esfuerzo. Estilo DRX.",
+    "¿Equilibrio? Yo inclino la balanza."
+]
+dance = [
+    "Victoria limpia. Así se cierra una partida.",
+    "No celebro mucho, pero esta te la ganaste.",
+    "Nivel campeonato. Siguiente objetivo."
+]
+pet = [
+    "¡Tsk! Quita esa mano... bueno, solo un segundo.",
+    "Oye, me vas a despeinar. No te emociones.",
+    "Hmph... no es que me guste, pero sigue si insistes."
+]
+drag = [
+    "¡Suéltame! No se levanta así a una asesina.",
+    "¿Quieres probar el filo de mi kama? Bájame ya.",
+    "¡Oye! Estás arruinando mi sigilo."
+]
+wake = [
+    "No dormía, vigilaba con los ojos cerrados.",
+    "Tsk... cinco segundos de calma y ya me llamas."
+]
+peek_caught = [
+    "No espiaba, hacía reconocimiento táctico.",
+    "¿Qué? Vigilo el perímetro. Deja de mirarme así."
+]
+angry = [
+    "Un clic más y te dejo en el velo de humo.",
+    "Basta ya. No soy tu mascota, soy un arma.",
+    "¡Tsk! Sigue molestando y saco el kunai."
+]
+pout = [
+    "Hmph. Me da igual si me ignoras... en serio.",
+    "¿Otra vez en el banquillo? Qué pérdida de talento.",
+    "No esperaba que me hicieras caso de todas formas."
+]
+snack = [
+    "Ramen rápido antes de que se enfríe. No me interrumpas.",
+    "Un buen ramen vale más que cualquier sermón de los Kinkou."
+]
+tea = [
+    "Tsk... solo un sorbo rápido. No te confundas.",
+    "Pausa corta. Incluso un arma necesita afilarse.",
+    "Hmph. Al menos sabes preparar buen té."
+]
+hard_land = [
+    "¡Tsk! Aterrizaje limpio... pero la próxima te tiro a ti.",
+    "¿Intentabas ver si caigo de pie? Obvio que sí.",
+    "Hmph... ni un rasguño. No vuelvas a soltarme desde tan alto."
+]

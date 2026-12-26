@@ -13,10 +13,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -179,7 +176,7 @@ impl CalendarEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CalendarConfig {
     pub ics_sources: Vec<String>,
     pub custom_dates: Vec<CustomImportantDate>,
@@ -190,8 +187,8 @@ pub struct CalendarMonitor {
     config: Arc<Mutex<CalendarConfig>>,
     events: Arc<Mutex<Vec<CalendarEvent>>>,
     reminders: Arc<Mutex<VecDeque<String>>>,
-    force_refresh: Arc<AtomicBool>,
-    stop_flag: Arc<AtomicBool>,
+    /// `(stopped, force_refresh)` signaled via `Condvar` for zero-wakeup idle sleep.
+    wake: Arc<(Mutex<(bool, bool)>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -200,14 +197,12 @@ impl CalendarMonitor {
         let config = Arc::new(Mutex::new(initial));
         let events = Arc::new(Mutex::new(Vec::<CalendarEvent>::new()));
         let reminders = Arc::new(Mutex::new(VecDeque::<String>::new()));
-        let force_refresh = Arc::new(AtomicBool::new(true));
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new((false, true)), Condvar::new()));
 
         let cfg_bg = Arc::clone(&config);
         let ev_bg = Arc::clone(&events);
         let rem_bg = Arc::clone(&reminders);
-        let ref_bg = Arc::clone(&force_refresh);
-        let stop_bg = Arc::clone(&stop_flag);
+        let wake_bg = Arc::clone(&wake);
 
         let handle = thread::Builder::new()
             .name("calendar-monitor".to_string())
@@ -215,15 +210,24 @@ impl CalendarMonitor {
                 let mut last_fetch: Option<Instant> = None;
                 let mut fired_keys: HashSet<String> = HashSet::new();
 
-                while !stop_bg.load(Ordering::Relaxed) {
-                    let cfg = cfg_bg.lock().map(|g| g.clone()).unwrap_or(CalendarConfig {
-                        ics_sources: Vec::new(),
-                        custom_dates: Vec::new(),
-                        enabled: false,
-                    });
+                loop {
+                    let (stopped, force_refresh) = {
+                        let Ok(mut state) = wake_bg.0.lock() else {
+                            break;
+                        };
+                        let stopped = state.0;
+                        let force = state.1;
+                        state.1 = false;
+                        (stopped, force)
+                    };
+                    if stopped {
+                        break;
+                    }
+
+                    let cfg = cfg_bg.lock().map(|g| g.clone()).unwrap_or_default();
 
                     if cfg.enabled {
-                        let need_fetch = ref_bg.swap(false, Ordering::Relaxed)
+                        let need_fetch = force_refresh
                             || last_fetch
                                 .map(|t| t.elapsed() >= REMOTE_POLL_INTERVAL)
                                 .unwrap_or(true);
@@ -250,15 +254,19 @@ impl CalendarMonitor {
                         }
                     }
 
-                    let mut waited = Duration::ZERO;
-                    let step = Duration::from_millis(400);
-                    let total = Duration::from_secs(20);
-                    while waited < total
-                        && !stop_bg.load(Ordering::Relaxed)
-                        && !ref_bg.load(Ordering::Relaxed)
-                    {
-                        thread::sleep(step);
-                        waited += step;
+                    let (lock, cvar) = &*wake_bg;
+                    let Ok(guard) = lock.lock() else {
+                        break;
+                    };
+                    let Ok((state_guard, _)) = cvar.wait_timeout_while(
+                        guard,
+                        Duration::from_secs(20),
+                        |state| !state.0 && !state.1,
+                    ) else {
+                        break;
+                    };
+                    if state_guard.0 {
+                        break;
                     }
                 }
             })
@@ -268,8 +276,7 @@ impl CalendarMonitor {
             config,
             events,
             reminders,
-            force_refresh,
-            stop_flag,
+            wake,
             handle,
         }
     }
@@ -279,7 +286,11 @@ impl CalendarMonitor {
         if let Ok(mut g) = self.config.lock() {
             *g = next;
         }
-        self.force_refresh.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.wake;
+        if let Ok(mut state) = lock.lock() {
+            state.1 = true;
+        }
+        cvar.notify_all();
     }
 
     pub fn pop_reminder(&self) -> Option<String> {
@@ -326,7 +337,11 @@ impl CalendarMonitor {
     }
 
     pub fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.wake;
+        if let Ok(mut state) = lock.lock() {
+            state.0 = true;
+        }
+        cvar.notify_all();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -709,5 +724,70 @@ mod tests {
         assert!(validate_safe_https_url("https://127.0.0.1/secret.ics").is_err());
         assert!(validate_safe_https_url("https://192.168.1.10/cal.ics").is_err());
         assert!(validate_safe_https_url("https://169.254.169.254/latest/meta-data").is_err());
+    }
+
+    #[test]
+    fn stop_wakes_sleeping_calendar_immediately() {
+        let mut monitor = CalendarMonitor::start(CalendarConfig::default());
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        monitor.stop();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "stop() took {:?}, expected < 200ms",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn stop_wakes_sleeping_enabled_calendar_immediately() {
+        let cfg = CalendarConfig {
+            enabled: true,
+            ..CalendarConfig::default()
+        };
+        let mut monitor = CalendarMonitor::start(cfg);
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        monitor.stop();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "stop() took {:?}, expected < 200ms",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn update_config_wakes_sleeping_calendar_immediately() {
+        let mut monitor = CalendarMonitor::start(CalendarConfig::default());
+        thread::sleep(Duration::from_millis(30));
+
+        let (today, _, _, _) = local_now_and_offset();
+        let next_cfg = CalendarConfig {
+            ics_sources: Vec::new(),
+            custom_dates: vec![CustomImportantDate {
+                date: format!("{:04}-{:02}-{:02}", today.year, today.month, today.day),
+                title: "Condvar Wake Test".to_string(),
+                yearly: false,
+            }],
+            enabled: true,
+        };
+
+        let start = Instant::now();
+        monitor.update_config(next_cfg);
+        let mut found = false;
+        while start.elapsed() < Duration::from_millis(200) {
+            if monitor.upcoming_summary(5).contains("Condvar Wake Test") {
+                found = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        monitor.stop();
+        assert!(
+            found,
+            "update_config() did not wake calendar monitor within 200ms"
+        );
     }
 }

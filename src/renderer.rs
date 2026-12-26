@@ -3,6 +3,7 @@
 //! pill HUD, and glyph-safe speech bubbles (zero broken emoji boxes).
 
 use fontdue::{Font, FontSettings};
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
@@ -14,9 +15,13 @@ use crate::peer_chibi::PeerChibiModel;
 use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind, StudyHudInfo};
 use crate::theme::ThemePalette;
 
+const MAX_GLYPH_CACHE: usize = 256;
+type GlyphCache = HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>;
+
 pub struct Renderer {
     pixmap: Pixmap,
     font: Option<Font>,
+    glyph_cache: GlyphCache,
 }
 
 impl Renderer {
@@ -24,7 +29,13 @@ impl Renderer {
         Self {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap"),
             font: load_system_font(),
+            glyph_cache: HashMap::new(),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn glyph_cache_len(&self) -> usize {
+        self.glyph_cache.len()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -70,7 +81,6 @@ impl Renderer {
 
         // 2. Character sprite
         let (key, flip) = model.current_sprite();
-        let src = character.get_sprite(key, flip);
         let breath_speed = if model.state == CompanionState::Sleep {
             1.6
         } else {
@@ -89,37 +99,42 @@ impl Renderer {
         let anchor_y =
             model.pad_top as f32 + sprite_size + model.slide_offset_y + model.hop_offset_y;
 
-        let scale_src_x = sprite_size / src.width() as f32;
-        let scale_src_y = sprite_size / src.height() as f32;
-
-        // When lifted/dragged, pivot from the top grab point so the body & legs swing
-        // genuinely behind cursor acceleration like a real hanging chibi plushie!
-        let ts = if model.state == CompanionState::Drag {
-            let pivot_y_frac = 0.14f32;
-            let pivot_screen_y = model.pad_top as f32
-                + sprite_size * pivot_y_frac
-                + model.slide_offset_y
-                + model.hop_offset_y;
-            Transform::from_translate(
-                -(src.width() as f32) * 0.5,
-                -(src.height() as f32) * pivot_y_frac,
-            )
-            .post_scale(scale_src_x * sx, scale_src_y * sy)
-            .post_rotate(model.tilt_deg)
-            .post_translate(anchor_x, pivot_screen_y)
-        } else {
-            Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
-                .post_scale(scale_src_x * sx, scale_src_y * sy)
-                .post_rotate(model.tilt_deg)
-                .post_translate(anchor_x, anchor_y)
-        };
-
+        let flip_sign = if flip { -1.0 } else { 1.0 };
         let pm_paint = PixmapPaint {
             opacity,
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        self.pixmap.draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        let perf = &model.settings.performance;
+        character.with_sprite_frame_configured(key, model.anim_time, model.settings.size, perf, |src| {
+            let scale_src_x = sprite_size / src.width() as f32;
+            let scale_src_y = sprite_size / src.height() as f32;
+
+            // When lifted/dragged, pivot from the top grab point so the body & legs swing
+            // genuinely behind cursor acceleration like a real hanging chibi plushie!
+            let ts = if model.state == CompanionState::Drag {
+                let pivot_y_frac = 0.14f32;
+                let pivot_screen_y = model.pad_top as f32
+                    + sprite_size * pivot_y_frac
+                    + model.slide_offset_y
+                    + model.hop_offset_y;
+                Transform::from_translate(
+                    -(src.width() as f32) * 0.5,
+                    -(src.height() as f32) * pivot_y_frac,
+                )
+                .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                .post_rotate(model.tilt_deg)
+                .post_translate(anchor_x, pivot_screen_y)
+            } else {
+                Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                    .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                    .post_rotate(model.tilt_deg)
+                    .post_translate(anchor_x, anchor_y)
+            };
+
+            self.pixmap
+                .draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        });
 
         // 3. Vector particles
         for p in &model.particles {
@@ -132,6 +147,7 @@ impl Renderer {
             if let Some(top_y) = draw_study_timer_card(
                 &mut self.pixmap,
                 self.font.as_ref(),
+                &mut self.glyph_cache,
                 model,
                 &hud,
                 opacity,
@@ -142,10 +158,28 @@ impl Renderer {
 
         // 5. Speech bubble (glyph-safe!)
         if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
-            draw_speech_bubble(&mut self.pixmap, self.font.as_ref(), model, hud_top_y, opacity);
+            draw_speech_bubble(
+                &mut self.pixmap,
+                self.font.as_ref(),
+                &mut self.glyph_cache,
+                model,
+                hud_top_y,
+                opacity,
+            );
         }
 
         true
+    }
+
+    pub fn render_rgba_frame(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+    ) -> Option<&[u8]> {
+        if !self.render_scene(model, character) {
+            return None;
+        }
+        Some(self.pixmap.data())
     }
 
     fn render_peer_scene(
@@ -188,44 +222,47 @@ impl Renderer {
 
         // 2. Peer character sprite (uses the exact character & pose configured on their PC!)
         let (key, flip) = peer.current_sprite();
-        let src = character.get_sprite(key, flip);
         let breath = (peer.anim_time * 2.4).sin() * 0.018;
         let sx = peer.squash_x * (1.0 - breath * 0.65);
         let sy = peer.squash_y * (1.0 + breath);
+        let flip_sign = if flip { -1.0 } else { 1.0 };
 
         let anchor_x = w * 0.5;
         let anchor_y =
             peer.pad_top as f32 + sprite_size + peer.slide_offset_y + peer.hop_offset_y;
-
-        let scale_src_x = sprite_size / src.width() as f32;
-        let scale_src_y = sprite_size / src.height() as f32;
-
-        let ts = if peer.dragging {
-            let pivot_y_frac = 0.14f32;
-            let pivot_screen_y = peer.pad_top as f32
-                + sprite_size * pivot_y_frac
-                + peer.slide_offset_y
-                + peer.hop_offset_y;
-            Transform::from_translate(
-                -(src.width() as f32) * 0.5,
-                -(src.height() as f32) * pivot_y_frac,
-            )
-            .post_scale(scale_src_x * sx, scale_src_y * sy)
-            .post_rotate(peer.tilt_deg)
-            .post_translate(anchor_x, pivot_screen_y)
-        } else {
-            Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
-                .post_scale(scale_src_x * sx, scale_src_y * sy)
-                .post_rotate(peer.tilt_deg)
-                .post_translate(anchor_x, anchor_y)
-        };
 
         let pm_paint = PixmapPaint {
             opacity,
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        self.pixmap.draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        character.with_sprite(key, peer.size, |src| {
+            let scale_src_x = sprite_size / src.width() as f32;
+            let scale_src_y = sprite_size / src.height() as f32;
+
+            let ts = if peer.dragging {
+                let pivot_y_frac = 0.14f32;
+                let pivot_screen_y = peer.pad_top as f32
+                    + sprite_size * pivot_y_frac
+                    + peer.slide_offset_y
+                    + peer.hop_offset_y;
+                Transform::from_translate(
+                    -(src.width() as f32) * 0.5,
+                    -(src.height() as f32) * pivot_y_frac,
+                )
+                .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                .post_rotate(peer.tilt_deg)
+                .post_translate(anchor_x, pivot_screen_y)
+            } else {
+                Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                    .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                    .post_rotate(peer.tilt_deg)
+                    .post_translate(anchor_x, anchor_y)
+            };
+
+            self.pixmap
+                .draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        });
 
         // 3. Vector particles
         for p in &peer.particles {
@@ -239,6 +276,7 @@ impl Renderer {
             draw_peer_name_badge(
                 &mut self.pixmap,
                 self.font.as_ref(),
+                &mut self.glyph_cache,
                 &peer.name,
                 badge_y,
                 palette,
@@ -251,6 +289,7 @@ impl Renderer {
             draw_bubble_custom(
                 &mut self.pixmap,
                 self.font.as_ref(),
+                &mut self.glyph_cache,
                 &peer.bubble_text,
                 peer.bubble_timer,
                 peer.pad_top as f32 - 6.0,
@@ -317,13 +356,12 @@ impl Renderer {
         character: &LoadedCharacter,
         bgra_out: &mut [u8],
     ) {
-        if !self.render_scene(model, character) {
+        let Some(src_bytes) = self.render_rgba_frame(model, character) else {
             bgra_out.fill(0);
             return;
-        }
+        };
 
         // Premultiplied RGBA -> BGRA for Win32 UpdateLayeredWindow
-        let src_bytes = self.pixmap.data();
         for (sp, dp) in src_bytes
             .chunks_exact(4)
             .zip(bgra_out.chunks_exact_mut(4))
@@ -342,14 +380,28 @@ impl Renderer {
         character: &LoadedCharacter,
         argb_out: &mut [u32],
     ) {
-        if !self.render_scene(model, character) {
+        self.render_to_argb_u32_with_overlay(model, character, argb_out, |_, _| {});
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn render_to_argb_u32_with_overlay<F>(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        argb_out: &mut [u32],
+        overlay: F,
+    ) where
+        F: FnOnce(&mut Pixmap, Option<&Font>),
+    {
+        let visible = self.render_scene(model, character);
+        overlay(&mut self.pixmap, self.font.as_ref());
+        if !visible && self.pixmap.data().iter().all(|&b| b == 0) {
             argb_out.fill(0);
             return;
         }
 
-        // Premultiplied RGBA -> ARGB u32 (`0xAARRGGBB`) for softbuffer
-        let src_bytes = self.pixmap.data();
-        for (sp, dp) in src_bytes.chunks_exact(4).zip(argb_out.iter_mut()) {
+        // Premultiplied RGBA -> ARGB u32 (`0xAARRGGBB`) for Wayland/softbuffer
+        for (sp, dp) in self.pixmap.data().chunks_exact(4).zip(argb_out.iter_mut()) {
             *dp = ((sp[3] as u32) << 24)
                 | ((sp[0] as u32) << 16)
                 | ((sp[1] as u32) << 8)
@@ -361,6 +413,7 @@ impl Renderer {
 fn draw_study_timer_card(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
     hud: &StudyHudInfo,
     global_opacity: f32,
@@ -374,8 +427,8 @@ fn draw_study_timer_card(
 
     let sub_px = 9.0f32;
     let time_px = 18.5f32;
-    let (sub_glyphs, sub_w) = layout_tracked_glyphs(font, hud.subtitle, sub_px, 1.45);
-    let (time_glyphs, time_w) = layout_supported_glyphs(font, &hud.time_text, time_px);
+    let (sub_glyphs, sub_w) = layout_tracked_glyphs(font, glyph_cache, hud.subtitle, sub_px, 1.45);
+    let (time_glyphs, time_w) = layout_supported_glyphs(font, glyph_cache, &hud.time_text, time_px);
 
     let dial_size = 28.0f32;
     let pad_l = 12.0f32;
@@ -525,6 +578,7 @@ fn draw_study_timer_card(
     let text_x = bx + pad_l + dial_size + gap;
     blit_glyphs(
         pixmap,
+        glyph_cache,
         &sub_glyphs,
         text_x,
         by + 14.5,
@@ -533,12 +587,14 @@ fn draw_study_timer_card(
     );
     blit_glyphs(
         pixmap,
+        glyph_cache,
         &time_glyphs,
         text_x,
         by + 34.5,
         [255, 249, 253],
         alpha_f,
     );
+    trim_glyph_cache(glyph_cache);
 
     let track_x = bx + 14.0;
     let track_w = bw - 28.0;
@@ -597,12 +653,39 @@ fn draw_arc_stroke(
     }
 }
 
+fn cache_glyph(
+    font: &Font,
+    cache: &mut GlyphCache,
+    ch: char,
+    font_px: f32,
+) -> ((char, u32), fontdue::Metrics) {
+    let key = (ch, font_px.to_bits());
+    if let Some((metrics, _)) = cache.get(&key) {
+        return (key, *metrics);
+    }
+    let (metrics, bitmap) = font.rasterize(ch, font_px);
+    cache.insert(key, (metrics, bitmap));
+    (key, metrics)
+}
+
+fn trim_glyph_cache(cache: &mut GlyphCache) {
+    if cache.len() <= MAX_GLYPH_CACHE {
+        return;
+    }
+    let excess = cache.len() - MAX_GLYPH_CACHE;
+    let keys_to_remove: Vec<(char, u32)> = cache.keys().take(excess).copied().collect();
+    for key in keys_to_remove {
+        cache.remove(&key);
+    }
+}
+
 fn layout_tracked_glyphs(
     font: &Font,
+    cache: &mut GlyphCache,
     text: &str,
     font_px: f32,
     tracking: f32,
-) -> (Vec<(f32, fontdue::Metrics, Vec<u8>)>, f32) {
+) -> (Vec<(f32, (char, u32))>, f32) {
     let mut glyphs = Vec::with_capacity(text.chars().count());
     let mut pen_x = 0.0f32;
     let chars: Vec<char> = text.chars().collect();
@@ -610,8 +693,8 @@ fn layout_tracked_glyphs(
         if font.lookup_glyph_index(*ch) == 0 && !ch.is_whitespace() {
             continue;
         }
-        let (metrics, bitmap) = font.rasterize(*ch, font_px);
-        glyphs.push((pen_x, metrics, bitmap));
+        let (key, metrics) = cache_glyph(font, cache, *ch, font_px);
+        glyphs.push((pen_x, key));
         pen_x += metrics.advance_width;
         if idx + 1 < chars.len() {
             pen_x += tracking;
@@ -785,6 +868,7 @@ fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
 fn draw_speech_bubble(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
     anchor_bottom_y: f32,
     global_opacity: f32,
@@ -792,6 +876,7 @@ fn draw_speech_bubble(
     draw_bubble_custom(
         pixmap,
         font,
+        glyph_cache,
         &model.bubble_text,
         model.bubble_timer,
         anchor_bottom_y,
@@ -806,6 +891,7 @@ fn draw_speech_bubble(
 fn draw_bubble_custom(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
     text: &str,
     bubble_timer: f32,
     anchor_bottom_y: f32,
@@ -825,18 +911,29 @@ fn draw_bubble_custom(
         return;
     }
 
-    let font_px = 14.0f32;
-    let (glyphs, text_w) = layout_supported_glyphs(font, text, font_px);
-    if text_w <= 1.0 {
-        return;
-    }
-    let text_h = font_px * 1.15;
-
+    let font_px = 13.5f32;
     let pad_h = 13.0f32;
     let pad_v = 6.5f32;
     let w = pixmap.width() as f32;
-    let bw = (text_w + pad_h * 2.0).min(w - 10.0);
-    let bh = text_h + pad_v * 2.0;
+    let max_bw = (w - 10.0).max(60.0);
+    let max_text_w = (max_bw - pad_h * 2.0).max(40.0);
+
+    let lines = wrap_bubble_lines(font, glyph_cache, text, font_px, max_text_w, 3);
+    if lines.is_empty() {
+        return;
+    }
+
+    let max_line_w = lines
+        .iter()
+        .map(|(_, lw)| *lw)
+        .fold(0.0f32, f32::max);
+    if max_line_w <= 1.0 {
+        return;
+    }
+
+    let line_h = font_px * 1.24;
+    let bw = (max_line_w + pad_h * 2.0).clamp(76.0_f32.min(max_bw), max_bw);
+    let bh = (lines.len() as f32 * line_h) + pad_v * 2.0;
     let bx = (w - bw) * 0.5;
     let by = (anchor_bottom_y - bh - 7.0 + hop_offset_y * 0.35 + slide_offset_y * 0.45).max(4.0);
 
@@ -867,21 +964,109 @@ fn draw_bubble_custom(
         pixmap.stroke_path(&path, &border, &stroke, Transform::identity(), None);
     }
 
-    let start_x = bx + (bw - text_w) * 0.5;
-    let baseline_y = by + pad_v + font_px * 0.88;
-    blit_glyphs(
-        pixmap,
-        &glyphs,
-        start_x,
-        baseline_y,
-        pal.bubble_text,
-        alpha as f32 / 255.0,
-    );
+    let alpha_scale = alpha as f32 / 255.0;
+    for (idx, (glyphs, line_w)) in lines.iter().enumerate() {
+        let start_x = bx + (bw - *line_w) * 0.5;
+        let baseline_y = by + pad_v + (idx as f32 * line_h) + font_px * 0.88;
+        blit_glyphs(
+            pixmap,
+            glyph_cache,
+            glyphs,
+            start_x,
+            baseline_y,
+            pal.bubble_text,
+            alpha_scale,
+        );
+    }
+    trim_glyph_cache(glyph_cache);
+}
+
+type LaidOutLine = (Vec<(f32, (char, u32))>, f32);
+
+/// Word-wraps speech bubble text into up to `max_lines` lines, each strictly
+/// `<= max_text_w` wide so text never overflows the rounded bubble border.
+fn wrap_bubble_lines(
+    font: &Font,
+    glyph_cache: &mut GlyphCache,
+    text: &str,
+    font_px: f32,
+    max_text_w: f32,
+    max_lines: usize,
+) -> Vec<LaidOutLine> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || max_lines == 0 {
+        return Vec::new();
+    }
+
+    let mut raw_lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+
+    for word in words {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        let (_, cand_w) = layout_supported_glyphs(font, glyph_cache, &candidate, font_px);
+        if cand_w <= max_text_w {
+            current = candidate;
+        } else if !current.is_empty() {
+            raw_lines.push(std::mem::take(&mut current));
+            if raw_lines.len() >= max_lines {
+                break;
+            }
+            let (_, word_w) = layout_supported_glyphs(font, glyph_cache, word, font_px);
+            if word_w <= max_text_w {
+                current = word.to_string();
+            } else {
+                current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
+            }
+        } else {
+            current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
+        }
+    }
+
+    if !current.is_empty() && raw_lines.len() < max_lines {
+        raw_lines.push(current);
+    }
+
+    raw_lines
+        .into_iter()
+        .filter_map(|line| {
+            let (glyphs, lw) = layout_supported_glyphs(font, glyph_cache, &line, font_px);
+            if lw > 0.5 {
+                Some((glyphs, lw))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn truncate_to_width(
+    font: &Font,
+    glyph_cache: &mut GlyphCache,
+    word: &str,
+    font_px: f32,
+    max_w: f32,
+) -> String {
+    let mut out = String::new();
+    for ch in word.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        let (_, w) = layout_supported_glyphs(font, glyph_cache, &next, font_px);
+        if w > max_w && !out.is_empty() {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 fn draw_peer_name_badge(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
     name: &str,
     top_y: f32,
     pal: ThemePalette,
@@ -895,7 +1080,7 @@ fn draw_peer_name_badge(
         return;
     }
     let font_px = 11.5f32;
-    let (glyphs, text_w) = layout_supported_glyphs(font, name, font_px);
+    let (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, name, font_px);
     if text_w <= 1.0 {
         return;
     }
@@ -950,19 +1135,22 @@ fn draw_peer_name_badge(
     let baseline_y = top_y + 13.8;
     blit_glyphs(
         pixmap,
+        glyph_cache,
         &glyphs,
         text_x,
         baseline_y,
         pal.bubble_text,
         alpha as f32 / 255.0,
     );
+    trim_glyph_cache(glyph_cache);
 }
 
 fn layout_supported_glyphs(
     font: &Font,
+    cache: &mut GlyphCache,
     text: &str,
     font_px: f32,
-) -> (Vec<(f32, fontdue::Metrics, Vec<u8>)>, f32) {
+) -> (Vec<(f32, (char, u32))>, f32) {
     let mut glyphs = Vec::with_capacity(text.chars().count());
     let mut pen_x = 0.0f32;
     let mut last_was_space = true;
@@ -970,8 +1158,8 @@ fn layout_supported_glyphs(
     for ch in text.chars() {
         if ch.is_whitespace() {
             if !last_was_space {
-                let (metrics, bitmap) = font.rasterize(' ', font_px);
-                glyphs.push((pen_x, metrics, bitmap));
+                let (key, metrics) = cache_glyph(font, cache, ' ', font_px);
+                glyphs.push((pen_x, key));
                 pen_x += metrics.advance_width;
                 last_was_space = true;
             }
@@ -980,19 +1168,21 @@ fn layout_supported_glyphs(
         if font.lookup_glyph_index(ch) == 0 {
             continue;
         }
-        let (metrics, bitmap) = font.rasterize(ch, font_px);
-        glyphs.push((pen_x, metrics, bitmap));
+        let (key, metrics) = cache_glyph(font, cache, ch, font_px);
+        glyphs.push((pen_x, key));
         pen_x += metrics.advance_width;
         last_was_space = false;
     }
 
-    while let Some((_, m, _)) = glyphs.last() {
-        if m.width == 0 && m.height == 0 {
-            pen_x -= m.advance_width;
-            glyphs.pop();
-        } else {
-            break;
+    while let Some((_, key)) = glyphs.last() {
+        if let Some((m, _)) = cache.get(key) {
+            if m.width == 0 && m.height == 0 {
+                pen_x -= m.advance_width;
+                glyphs.pop();
+                continue;
+            }
         }
+        break;
     }
 
     (glyphs, pen_x.max(0.0))
@@ -1000,7 +1190,8 @@ fn layout_supported_glyphs(
 
 fn blit_glyphs(
     pixmap: &mut Pixmap,
-    glyphs: &[(f32, fontdue::Metrics, Vec<u8>)],
+    cache: &GlyphCache,
+    glyphs: &[(f32, (char, u32))],
     start_x: f32,
     baseline_y: f32,
     rgb: [u8; 3],
@@ -1011,7 +1202,10 @@ fn blit_glyphs(
     let data = pixmap.data_mut();
     let (tr, tg, tb) = (rgb[0] as f32, rgb[1] as f32, rgb[2] as f32);
 
-    for (gx, metrics, bitmap) in glyphs {
+    for (gx, key) in glyphs {
+        let Some((metrics, bitmap)) = cache.get(key) else {
+            continue;
+        };
         let ox = (start_x + *gx + metrics.xmin as f32).round() as i32;
         let oy = (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32;
         for row in 0..metrics.height as i32 {
@@ -1124,4 +1318,257 @@ fn load_system_font() -> Option<Font> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::{load_character, CharacterEntry};
+    use crate::config::Settings;
+    use crate::state::{StudyTimerMode, WorkArea};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn make_temp_asymmetric_character(tag: &str) -> (LoadedCharacter, PathBuf) {
+        let unique = format!(
+            "chibi_renderer_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let sprites_dir = dir.join("sprites");
+        fs::create_dir_all(&sprites_dir).expect("create temp sprites dir");
+
+        let mut img = image::RgbaImage::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                let px = if x < 16 {
+                    image::Rgba([255, 0, 0, 255])
+                } else {
+                    image::Rgba([0, 0, 255, 255])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img.save(sprites_dir.join("idle.png"))
+            .expect("save idle.png");
+        img.save(sprites_dir.join("walk.png"))
+            .expect("save walk.png");
+
+        let entry = CharacterEntry {
+            id: format!("test_{tag}"),
+            name: "Test Asymmetric".to_string(),
+            dir: dir.clone(),
+        };
+        let ch = load_character(&entry).expect("temp character pack should load");
+        (ch, dir)
+    }
+
+    fn make_test_model(ch: &LoadedCharacter) -> CompanionModel {
+        let mut settings = Settings::default();
+        settings.size = 128;
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mut model = CompanionModel::new(settings, area, &ch.manifest);
+        model.state = CompanionState::Walk;
+        model.visual_opacity = 1.0;
+        model.slide_offset_y = 0.0;
+        model.hop_offset_y = 0.0;
+        model.tilt_deg = 0.0;
+        model.squash_x = 1.0;
+        model.squash_y = 1.0;
+        model.anim_time = 0.0;
+        model.study_mode = StudyTimerMode::Off;
+        model.particles.clear();
+        model.bubble_text.clear();
+        model.bubble_timer = 0.0;
+        model
+    }
+
+    #[test]
+    fn glyph_cache_reuses_and_caps_entries() {
+        let (ch, dir) = make_temp_asymmetric_character("glyph_cache");
+        let mut renderer = Renderer::new(320, 320);
+        assert!(
+            renderer.font.is_some(),
+            "system font must be available to test glyph cache"
+        );
+
+        let mut model = make_test_model(&ch);
+        model.bubble_text = "Hello Chibi Companion!".to_string();
+        model.bubble_timer = 2.0;
+
+        assert!(renderer.render_rgba_frame(&model, &ch).is_some());
+        let after_first = renderer.glyph_cache_len();
+        assert!(
+            after_first > 0,
+            "glyph cache should be populated after first speech bubble render"
+        );
+
+        assert!(renderer.render_rgba_frame(&model, &ch).is_some());
+        let after_second = renderer.glyph_cache_len();
+        assert_eq!(
+            after_first, after_second,
+            "glyph cache size should remain identical on repeated render"
+        );
+
+        // Render many distinct strings totaling >300 unique supported glyphs
+        let mut unique_chars: Vec<char> = Vec::new();
+        for range in [
+            0x0021u32..=0x007E, // ASCII printable
+            0x00A1u32..=0x00FF, // Latin-1 Supplement
+            0x0100u32..=0x017F, // Latin Extended-A
+            0x0391u32..=0x03C9, // Greek
+            0x0410u32..=0x044F, // Cyrillic
+        ] {
+            for cp in range {
+                if let Some(c) = char::from_u32(cp) {
+                    if !c.is_whitespace() {
+                        unique_chars.push(c);
+                    }
+                }
+            }
+        }
+        assert!(unique_chars.len() > 350);
+
+        for chunk in unique_chars.chunks(24) {
+            model.bubble_text = chunk.iter().collect();
+            model.bubble_timer = 2.0;
+            assert!(renderer.render_rgba_frame(&model, &ch).is_some());
+            assert!(
+                renderer.glyph_cache_len() <= MAX_GLYPH_CACHE,
+                "glyph cache exceeded cap: {}",
+                renderer.glyph_cache_len()
+            );
+        }
+
+        assert!(renderer.glyph_cache_len() > 0);
+        assert!(renderer.glyph_cache_len() <= MAX_GLYPH_CACHE);
+
+        // Verify a single long bubble with >256 unique supported glyphs preserves ALL laid-out
+        // glyphs without mid-layout eviction, and caps the cache right after blitting.
+        let long_bubble: String = unique_chars.iter().collect();
+        let font = renderer.font.as_ref().expect("font loaded");
+        let mut scratch_cache = GlyphCache::new();
+        let (laid_out, _) = layout_supported_glyphs(font, &mut scratch_cache, &long_bubble, 14.0);
+        assert!(
+            laid_out.len() > MAX_GLYPH_CACHE,
+            "expected >{MAX_GLYPH_CACHE} supported glyphs in long bubble, got {}",
+            laid_out.len()
+        );
+        for (_, key) in &laid_out {
+            assert!(
+                scratch_cache.contains_key(key),
+                "glyph key {key:?} was evicted mid-layout"
+            );
+        }
+
+        model.bubble_text = long_bubble;
+        model.bubble_timer = 2.0;
+        assert!(renderer.render_rgba_frame(&model, &ch).is_some());
+        assert!(
+            renderer.glyph_cache_len() <= MAX_GLYPH_CACHE,
+            "glyph cache must be capped to <={MAX_GLYPH_CACHE} after render, got {}",
+            renderer.glyph_cache_len()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn horizontal_flip_mirrors_sprite_pixels() {
+        let (ch, dir) = make_temp_asymmetric_character("flip");
+        let mut renderer = Renderer::new(320, 320);
+        let mut model = make_test_model(&ch);
+
+        model.facing_right = true;
+        let frame_right = renderer
+            .render_rgba_frame(&model, &ch)
+            .expect("visible frame when facing_right=true")
+            .to_vec();
+
+        model.facing_right = false;
+        let frame_left = renderer
+            .render_rgba_frame(&model, &ch)
+            .expect("visible frame when facing_right=false")
+            .to_vec();
+
+        let non_empty_right = frame_right.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let non_empty_left = frame_left.chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert!(non_empty_right > 1000, "right-facing frame should be non-empty");
+        assert!(non_empty_left > 1000, "left-facing frame should be non-empty");
+
+        let w = 320usize;
+        let sample_y = (model.pad_top + 64) as usize;
+        let px_at = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * w + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+
+        // Unflipped: left of center (x=128) is red, right of center (x=192) is blue
+        let r_left = px_at(&frame_right, 128, sample_y);
+        let r_right = px_at(&frame_right, 192, sample_y);
+        assert!(r_left[0] > 200 && r_left[2] < 50 && r_left[3] > 200, "unflipped left should be red, got {r_left:?}");
+        assert!(r_right[2] > 200 && r_right[0] < 50 && r_right[3] > 200, "unflipped right should be blue, got {r_right:?}");
+
+        // Flipped: left of center (x=128) is blue, right of center (x=192) is red
+        let l_left = px_at(&frame_left, 128, sample_y);
+        let l_right = px_at(&frame_left, 192, sample_y);
+        assert!(l_left[2] > 200 && l_left[0] < 50 && l_left[3] > 200, "flipped left should be blue, got {l_left:?}");
+        assert!(l_right[0] > 200 && l_right[2] < 50 && l_right[3] > 200, "flipped right should be red, got {l_right:?}");
+
+        // Verify horizontal mirroring across the sprite band relative to sprite center (x=160)
+        for y in (model.pad_top as usize + 16)..(model.pad_top as usize + 100) {
+            for k in 4..56usize {
+                let p_right = px_at(&frame_right, 159 - k, y);
+                let p_left = px_at(&frame_left, 160 + k, y);
+                assert_eq!(
+                    p_right, p_left,
+                    "pixel at ({}, {}) in right-facing frame should mirror ({}, {}) in left-facing frame",
+                    159 - k,
+                    y,
+                    160 + k,
+                    y
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speech_bubble_wraps_long_text_without_horizontal_overflow() {
+        let Some(font) = load_system_font() else {
+            return;
+        };
+        let mut cache = GlyphCache::new();
+        let max_text_w = 240.0f32;
+        let lines = wrap_bubble_lines(
+            &font,
+            &mut cache,
+            "¡Suéltame! No se levanta así a una asesina.",
+            13.5,
+            max_text_w,
+            3,
+        );
+        assert!(
+            lines.len() >= 2,
+            "long Spanish line should wrap into >= 2 lines, got {}",
+            lines.len()
+        );
+        for (i, (_, line_w)) in lines.iter().enumerate() {
+            assert!(
+                *line_w <= max_text_w + 0.5,
+                "wrapped line {i} width {line_w} exceeded max_text_w {max_text_w}"
+            );
+        }
+    }
 }

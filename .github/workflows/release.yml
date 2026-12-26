@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release SemVer tag to create & publish (e.g. v3.4.0)"
-        required: true
+        description: "Optional explicit SemVer tag (leave blank to auto-compute from Conventional Commits)"
+        required: false
+        default: ""
         type: string
       prerelease:
         description: "Mark release as pre-release"
@@ -13,6 +14,8 @@ on:
         default: false
         type: boolean
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -25,12 +28,13 @@ concurrency:
 
 jobs:
   # =========================================================================
-  # 1. PREPARE: Validate SemVer, reserve tag & Draft Release (atomic guard)
+  # 1. PREPARE: Semantic Release (Conventional Commits), tag & Draft Release
   # =========================================================================
   prepare:
-    name: Prepare Tag & Draft Release
+    name: Prepare SemVer Tag & Draft Release
     runs-on: ubuntu-latest
     outputs:
+      should_release: ${{ steps.init.outputs.should_release }}
       version: ${{ steps.init.outputs.version }}
       pkg_version: ${{ steps.init.outputs.pkg_version }}
       rpm_version: ${{ steps.init.outputs.rpm_version }}
@@ -40,7 +44,12 @@ jobs:
       can_rollback: ${{ steps.init.outputs.can_rollback }}
 
     steps:
-      - name: Validate version & create tag + draft release
+      - name: Checkout repository history for Semantic Release
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine SemVer (Conventional Commits) & create tag + draft release
         id: init
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,20 +58,67 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            VERSION="${INPUT_VERSION}"
-            PRERELEASE="${INPUT_PRERELEASE:-false}"
-          else
+          CREATE_TAG="false"
+          PRERELEASE="${INPUT_PRERELEASE:-false}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME}"
             if [[ "${VERSION}" == *-* ]]; then
               PRERELEASE="true"
-            else
-              PRERELEASE="false"
             fi
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+            CREATE_TAG="true"
+          else
+            # Semantic Release: compute next SemVer from Conventional Commits since last v* tag
+            LAST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            if [ -z "${LAST_TAG}" ]; then
+              LAST_TAG="v0.0.0"
+              RANGE="HEAD"
+            else
+              RANGE="${LAST_TAG}..HEAD"
+            fi
+
+            COMMITS=$(git log "${RANGE}" --format="%s%n%b%n---END---" || true)
+            if [ -z "${COMMITS}" ]; then
+              echo "No new commits since ${LAST_TAG}; skipping release."
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+
+            BUMP="none"
+            if echo "${COMMITS}" | grep -Eq '(^BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)'; then
+              BUMP="major"
+            elif echo "${COMMITS}" | grep -Eq '^feat(\([^)]+\))?:'; then
+              BUMP="minor"
+            elif echo "${COMMITS}" | grep -Eq '^(fix|perf|refactor)(\([^)]+\))?:'; then
+              BUMP="patch"
+            fi
+
+            if [ "${BUMP}" = "none" ]; then
+              echo "No releasable Conventional Commits (feat/fix/perf/refactor/BREAKING) since ${LAST_TAG}; skipping release."
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+
+            BASE="${LAST_TAG#v}"
+            BASE="${BASE%%-*}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE}"
+            case "${BUMP}" in
+              major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+              minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+              patch) PATCH=$((PATCH + 1)) ;;
+            esac
+            VERSION="v${MAJOR}.${MINOR}.${PATCH}"
+            CREATE_TAG="true"
+            echo "Semantic Release computed ${LAST_TAG} -> ${VERSION} (${BUMP})"
           fi
 
           if ! [[ "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid SemVer tag '${VERSION}'. Expected format like v3.4.0 or v3.4.0-rc.1"
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
             echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
             exit 1
           fi
@@ -71,6 +127,7 @@ jobs:
           RPM_VERSION="${PKG_VERSION//-/\~}"
           ARCH_VERSION="${PKG_VERSION//-/_}"
 
+          echo "should_release=true" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "pkg_version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "rpm_version=${RPM_VERSION}" >> "${GITHUB_OUTPUT}"
@@ -88,8 +145,8 @@ jobs:
             fi
           fi
 
-          # For manual workflow_dispatch, ensure tag does not already exist, then create it
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+          # Create tag for automatic semantic release or manual workflow_dispatch
+          if [ "${CREATE_TAG}" = "true" ]; then
             if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
               echo "::error::Git tag '${VERSION}' already exists! Pick a new version tag."
               echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
@@ -124,17 +181,25 @@ jobs:
           echo "Draft release created (id=${RELEASE_ID}). Proceeding to 5-OS build matrix."
 
   # =========================================================================
-  # 2. WINDOWS (x86_64 portable .zip)
+  # 2. WINDOWS (x86_64 installer, standalone .exe & portable .zip)
   # =========================================================================
   build-windows:
     name: Build Windows (x86_64)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        shell: pwsh
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: |
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$env:PKG_VERSION`"" | Set-Content Cargo.toml
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -148,11 +213,13 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows portable .zip (with characters/)
+      - name: Package Windows installer (.exe) & portable .zip (with characters/)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $stage = "dist/ChibiCompanion"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
@@ -160,28 +227,38 @@ jobs:
           Copy-Item "README.md", "LICENSE" "$stage/"
           $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source ?? "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$env:PKG_VERSION" "/DStage=$PWD\dist\ChibiCompanion" "/O$PWD\dist" "/FChibiCompanion-Setup-$env:VERSION-windows-x86_64" "packaging\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
           Remove-Item -Recurse -Force $stage
-          Get-Item $zip
+          Get-Item $zip, $setup
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: build-windows
-          path: dist/ChibiCompanion-*-windows-x86_64.zip
+          path: dist/ChibiCompanion-*-windows-x86_64.*
           if-no-files-found: error
 
   # =========================================================================
-  # 3. macOS (Universal2 Apple Silicon + Intel .app inside .zip)
+  # 3. macOS (Universal2 Apple Silicon + Intel .app inside .dmg & .zip)
   # =========================================================================
   build-macos:
     name: Build macOS (Universal2)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: macos-15
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i '' "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Install Rust stable (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
@@ -205,16 +282,17 @@ jobs:
             -output dist/bin/ChibiCompanion
           lipo -info dist/bin/ChibiCompanion
 
-      - name: Package macOS .app bundle (.zip)
+      - name: Package macOS .app bundle (.dmg & .zip)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: |
           APP_DIR="dist/ChibiCompanion.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-          install -m 755 dist/bin/ChibiCompanion "${APP_DIR}/Contents/MacOS/ChibiCompanion"
+          install -m 755 dist/bin/ChibiCompanion "${APP_DIR}/Contents/MacOS/"
           cp -R characters "${APP_DIR}/Contents/Resources/characters"
           cp README.md LICENSE "${APP_DIR}/Contents/Resources/"
+          sips -s format icns assets/app-icon.png --out "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
           cat > "${APP_DIR}/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -228,20 +306,38 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${PKG_VERSION}</string>
             <key>CFBundleExecutable</key><string>ChibiCompanion</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>UTExportedTypeDeclarations</key>
+            <array><dict>
+              <key>UTTypeIdentifier</key><string>io.vasitos.chibipack</string>
+              <key>UTTypeDescription</key><string>Chibi Companion character</string>
+              <key>UTTypeIconFile</key><string>AppIcon</string>
+              <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+              <key>UTTypeTagSpecification</key>
+              <dict><key>public.filename-extension</key><array><string>chibipack</string></array></dict>
+            </dict></array>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
 
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
-          rm -rf "${APP_DIR}" dist/bin
-          ls -lh "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
+
+          # The Applications link lets users install by dragging the app onto it.
+          mkdir dist/dmg
+          mv "${APP_DIR}" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Chibi Companion" -srcfolder dist/dmg -ov -format UDZO "dist/ChibiCompanion-${VERSION}-macos-universal.dmg"
+          rm -rf dist/dmg dist/bin
+          ls -lh dist/
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: build-macos
-          path: dist/ChibiCompanion-*-macos-universal.zip
+          path: |
+            dist/ChibiCompanion-*-macos-universal.dmg
+            dist/ChibiCompanion-*-macos-universal.zip
           if-no-files-found: error
 
   # =========================================================================
@@ -250,12 +346,18 @@ jobs:
   build-ubuntu:
     name: Build Linux Ubuntu (.deb + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Install Ubuntu build dependencies
         run: |
@@ -291,7 +393,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
@@ -303,22 +405,15 @@ jobs:
             "${DEB_ROOT}/DEBIAN" \
             "${DEB_ROOT}/usr/bin" \
             "${DEB_ROOT}/usr/share/chibi-companion" \
-            "${DEB_ROOT}/usr/share/applications" \
             "${DEB_ROOT}/usr/share/doc/chibi-companion"
 
           install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
           cp -r characters "${DEB_ROOT}/usr/share/chibi-companion/characters"
           cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
-
-          cat > "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
+          install -Dm644 packaging/linux/chibi-companion.desktop "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop"
+          install -Dm644 packaging/linux/chibipack.xml "${DEB_ROOT}/usr/share/mime/packages/chibipack.xml"
+          install -Dm644 assets/app-icon.png "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+          install -Dm644 assets/app-icon.png "${DEB_ROOT}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
 
           cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
           Package: chibi-companion
@@ -326,8 +421,8 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
-          Depends: libc6, libx11-6, libxext6, libxcb1, libwayland-client0, libxkbcommon0
-          Recommends: playerctl, xdotool
+          Depends: libc6, libx11-6, libxext6, libxcb1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libegl1, libgl1
+          Recommends: playerctl, xdotool, libnotify-bin
           Maintainer: Vasitos <https://github.com/Vasitos/chibi-companion>
           Description: Customizable native Rust desktop companion
            Native desktop companion with custom character packs, Pomodoro/timer HUD,
@@ -353,6 +448,7 @@ jobs:
   build-fedora:
     name: Build Linux Fedora (.rpm + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
@@ -380,6 +476,11 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
 
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
+
       - name: Run unit tests
         run: cargo test
 
@@ -397,7 +498,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-fedora-x86_64"
@@ -408,19 +509,10 @@ jobs:
           mkdir -p "${RPM_TOP}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           SRC_DIR="${RPM_TOP}/SOURCES/stage"
           mkdir -p "${SRC_DIR}"
-          install -m 755 target/release/ChibiCompanion "${SRC_DIR}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion "${SRC_DIR}/"
           cp -r characters "${SRC_DIR}/characters"
           cp LICENSE "${SRC_DIR}/LICENSE"
-
-          cat > "${SRC_DIR}/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
+          cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${SRC_DIR}/"
 
           cat > "${RPM_TOP}/SPECS/chibi-companion.spec" <<EOF
           %define debug_package %{nil}
@@ -433,7 +525,7 @@ jobs:
           License:        MIT
           URL:            https://github.com/${GITHUB_REPOSITORY}
           BuildArch:      x86_64
-          Requires:       libX11, libXext, libxcb, libwayland-client, libxkbcommon
+          Requires:       libX11, libXext, libxcb, libwayland-client, libxkbcommon, libxkbcommon-x11, libXcursor, libXi, libXrandr, libglvnd-egl, libglvnd-glx
 
           %description
           Customizable native Rust desktop companion with custom character packs,
@@ -444,12 +536,18 @@ jobs:
           install -dm755 "%{buildroot}/usr/share/chibi-companion/characters"
           cp -r "${SRC_DIR}/characters/." "%{buildroot}/usr/share/chibi-companion/characters/"
           install -Dm644 "${SRC_DIR}/chibi-companion.desktop" "%{buildroot}/usr/share/applications/chibi-companion.desktop"
+          install -Dm644 "${SRC_DIR}/chibipack.xml" "%{buildroot}/usr/share/mime/packages/chibipack.xml"
+          install -Dm644 "${SRC_DIR}/app-icon.png" "%{buildroot}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+          install -Dm644 "${SRC_DIR}/app-icon.png" "%{buildroot}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
           install -Dm644 "${SRC_DIR}/LICENSE" "%{buildroot}/usr/share/licenses/chibi-companion/LICENSE"
 
           %files
           /usr/bin/chibi-companion
           /usr/share/chibi-companion/characters
           /usr/share/applications/chibi-companion.desktop
+          /usr/share/mime/packages/chibipack.xml
+          /usr/share/icons/hicolor/256x256/apps/chibi-companion.png
+          /usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png
           %license /usr/share/licenses/chibi-companion/LICENSE
           EOF
 
@@ -472,6 +570,7 @@ jobs:
   build-arch:
     name: Build Linux Arch (.pkg.tar.zst + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -497,6 +596,11 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
 
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
+
       - name: Run unit tests
         run: cargo test
 
@@ -514,7 +618,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
@@ -525,19 +629,10 @@ jobs:
           ARCH_BUILD="/tmp/arch-pkg"
           rm -rf "${ARCH_BUILD}"
           mkdir -p "${ARCH_BUILD}/stage"
-          install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/"
           cp -r characters "${ARCH_BUILD}/stage/characters"
           cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
-
-          cat > "${ARCH_BUILD}/stage/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
+          cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${ARCH_BUILD}/stage/"
 
           cat > "${ARCH_BUILD}/PKGBUILD" <<EOF
           pkgname=chibi-companion
@@ -547,7 +642,7 @@ jobs:
           arch=('x86_64')
           url="https://github.com/${GITHUB_REPOSITORY}"
           license=('MIT')
-          depends=('libx11' 'libxext' 'libxcb' 'wayland' 'libxkbcommon')
+          depends=('libx11' 'libxext' 'libxcb' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libglvnd')
           optdepends=('playerctl: automatic music detection' 'xdotool: active window context detection')
           options=('!debug' '!strip')
 
@@ -556,6 +651,9 @@ jobs:
             install -dm755 "\${pkgdir}/usr/share/chibi-companion/characters"
             cp -r "${ARCH_BUILD}/stage/characters/." "\${pkgdir}/usr/share/chibi-companion/characters/"
             install -Dm644 "${ARCH_BUILD}/stage/chibi-companion.desktop" "\${pkgdir}/usr/share/applications/chibi-companion.desktop"
+            install -Dm644 "${ARCH_BUILD}/stage/chibipack.xml" "\${pkgdir}/usr/share/mime/packages/chibipack.xml"
+            install -Dm644 "${ARCH_BUILD}/stage/app-icon.png" "\${pkgdir}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+            install -Dm644 "${ARCH_BUILD}/stage/app-icon.png" "\${pkgdir}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
             install -Dm644 "${ARCH_BUILD}/stage/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
           }
           EOF
@@ -586,6 +684,7 @@ jobs:
       - build-ubuntu
       - build-fedora
       - build-arch
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Download all 5 OS build artifacts
@@ -606,7 +705,9 @@ jobs:
           ls -lh
 
           EXPECTED=(
+            "ChibiCompanion-Setup-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
+            "ChibiCompanion-${VERSION}-macos-universal.dmg"
             "ChibiCompanion-${VERSION}-macos-universal.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"

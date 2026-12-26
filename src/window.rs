@@ -40,7 +40,7 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::{generate_pairing_code, ChibiLinkClient, TxFeedback};
-use crate::config::{ActionPace, Settings};
+use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
     prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
@@ -49,11 +49,13 @@ use crate::dialogs::{
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
+use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
+use crate::updater::UpdateMonitor;
 use crate::themed_menu::{handle_draw_item, handle_measure_item, ThemedMenuBuilder};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
@@ -143,6 +145,7 @@ const CMD_OPEN_CHARS_DIR: u32 = 400;
 const CMD_RELOAD_CHARS: u32 = 401;
 const CMD_HOME: u32 = 402;
 const CMD_QUIT: u32 = 403;
+const CMD_OPEN_STUDIO: u32 = 404;
 
 const CMD_CHAR_BASE: u32 = 1000;
 
@@ -215,11 +218,15 @@ struct AppRuntime {
     peer_dib: DibBuffer,
     peer_window_shown: bool,
     activity: WindowsActivityDetector,
+    settings_watcher: SettingsWatcher,
+    updates: UpdateMonitor,
     dnd: DndController,
     calendar: CalendarMonitor,
     link: ChibiLinkClient,
     tray_icon: Option<HICON>,
     last_tick: Instant,
+    current_timer_ms: u32,
+    last_frame_blank: bool,
 
     dragging: bool,
     drag_moved: bool,
@@ -333,7 +340,7 @@ pub fn run_app() {
         let peer_dib = DibBuffer::new(pw, ph);
         let peer_renderer = Renderer::new(pw as u32, ph as u32);
         let activity = WindowsActivityDetector::start(
-            Duration::from_millis(1000),
+            model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
         );
         let dnd = DndController::new();
@@ -343,6 +350,7 @@ pub fn run_app() {
             enabled: model.settings.calendar_enabled,
         });
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
+        let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
         let runtime = AppRuntime {
             hwnd,
@@ -360,11 +368,15 @@ pub fn run_app() {
             peer_dib,
             peer_window_shown: false,
             activity,
+            settings_watcher: SettingsWatcher::default(),
+            updates,
             dnd,
             calendar,
             link,
             tray_icon,
             last_tick: Instant::now(),
+            current_timer_ms: 16,
+            last_frame_blank: false,
             dragging: false,
             drag_moved: false,
             drag_start_pt: POINT::default(),
@@ -470,6 +482,7 @@ unsafe extern "system" fn wnd_proc(
                             area,
                             &rt.character.manifest,
                         );
+                        sync_timer(rt);
                     }
                 });
             }
@@ -479,6 +492,7 @@ unsafe extern "system" fn wnd_proc(
             APP.with(|cell| {
                 if let Some(rt) = cell.borrow_mut().as_mut() {
                     rt.model.request_graceful_exit(&rt.character.manifest);
+                    sync_timer(rt);
                 }
             });
             LRESULT(0)
@@ -499,6 +513,10 @@ unsafe fn on_tick() {
             let now = Instant::now();
             let dt = (now - rt.last_tick).as_secs_f32();
             rt.last_tick = now;
+
+            if let Some(fresh) = rt.settings_watcher.poll() {
+                apply_studio_changes(rt, fresh);
+            }
 
             let area = current_work_area(&rt.model);
             let act = rt.activity.get_status();
@@ -521,6 +539,8 @@ unsafe fn on_tick() {
                         rt.model.settings.alarm_volume,
                         SoundEvent::CalendarReminder,
                     );
+                } else if let Some(update) = rt.updates.take_announcement() {
+                    rt.model.announce_update(&update.tag);
                 }
             }
 
@@ -626,11 +646,59 @@ unsafe fn on_tick() {
                 should_destroy = Some(rt.hwnd);
                 return;
             }
+            sync_timer(rt);
             present_frame(rt);
         }
     });
     if let Some(hwnd) = should_destroy {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+unsafe fn switch_character(rt: &mut AppRuntime, entry: &CharacterEntry, area: WorkArea) {
+    let Some(loaded) = load_character(entry) else {
+        return;
+    };
+    rt.character = loaded;
+    rt.model.settings.active_character = rt.character.id.clone();
+    rt.model.settings.save();
+    if let Some(new_icon) = rt.character.create_tray_icon() {
+        if let Some(old) = rt.tray_icon.replace(new_icon) {
+            let _ = DestroyIcon(old);
+        }
+        add_or_update_tray_icon(rt.hwnd, new_icon, &rt.character.manifest.name, true);
+    }
+    rt.model
+        .trigger_gesture(CompanionState::Wave, true, area, &rt.character.manifest);
+}
+
+unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
+    let poll = fresh.performance.activity_poll();
+    if poll != rt.model.settings.performance.activity_poll() {
+        rt.activity.stop();
+        rt.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
+    }
+    rt.model.settings.adopt_studio_fields(&fresh);
+    rt.updates.set_config((&fresh).into());
+    if fresh.active_character != rt.character.id {
+        rt.available_characters = discover_characters(&rt.characters_dir);
+        let entry = rt
+            .available_characters
+            .iter()
+            .find(|c| c.id == fresh.active_character)
+            .cloned();
+        if let Some(entry) = entry {
+            let area = current_work_area(&rt.model);
+            switch_character(rt, &entry, area);
+        }
+    }
+}
+
+unsafe fn sync_timer(rt: &mut AppRuntime) {
+    let next_ms = rt.model.recommended_frame_interval_ms();
+    if next_ms != rt.current_timer_ms {
+        SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
+        rt.current_timer_ms = next_ms;
     }
 }
 
@@ -643,6 +711,11 @@ unsafe fn render_current_frame() {
 }
 
 unsafe fn present_frame(rt: &mut AppRuntime) {
+    let hidden = rt.model.is_visually_hidden();
+    if hidden && rt.last_frame_blank {
+        return;
+    }
+
     let w = rt.model.window_width();
     let h = rt.model.window_height();
     if rt.dib.width != w || rt.dib.height != h {
@@ -652,6 +725,7 @@ unsafe fn present_frame(rt: &mut AppRuntime) {
 
     rt.renderer
         .render(&rt.model, &rt.character, rt.dib.slice_mut());
+    rt.last_frame_blank = hidden;
 
     let dst_pt = POINT {
         x: rt.model.pos_x.round() as i32,
@@ -696,6 +770,10 @@ unsafe fn on_lbutton_down(hwnd: HWND) {
             rt.drag_offset_y = pt.y - rt.model.pos_y.round() as i32;
             rt.last_drag_x = pt.x;
             rt.model.drag_vel_x = 0.0;
+            if rt.current_timer_ms != 16 {
+                SetTimer(rt.hwnd, TIMER_ID, 16, None);
+                rt.current_timer_ms = 16;
+            }
         }
     });
 }
@@ -748,6 +826,7 @@ unsafe fn on_lbutton_up() {
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
             }
+            sync_timer(rt);
         }
     });
 }
@@ -759,6 +838,7 @@ unsafe fn on_lbutton_dblclk() {
             rt.dragging = false;
             let area = current_work_area(&rt.model);
             rt.model.on_double_click(area, &rt.character.manifest);
+            sync_timer(rt);
         }
     });
 }
@@ -1065,6 +1145,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_submenu(menu, sizes, "Tamaño");
 
     mb.add_separator(menu);
+    mb.add_item(menu, CMD_OPEN_STUDIO, "Abrir Chibi Studio", false);
     mb.add_item(menu, CMD_HOME, "Volver a la esquina", false);
     mb.add_item(menu, CMD_QUIT, "Despedirse y cerrar", false);
 
@@ -1371,28 +1452,7 @@ unsafe fn handle_menu_command(cmd: u32) {
             if cmd >= CMD_CHAR_BASE {
                 let idx = (cmd - CMD_CHAR_BASE) as usize;
                 if let Some(entry) = rt.available_characters.get(idx).cloned() {
-                    if let Some(loaded) = load_character(&entry) {
-                        rt.character = loaded;
-                        rt.model.settings.active_character = rt.character.id.clone();
-                        rt.model.settings.save();
-                        if let Some(new_icon) = rt.character.create_tray_icon() {
-                            if let Some(old) = rt.tray_icon.replace(new_icon) {
-                                let _ = DestroyIcon(old);
-                            }
-                            add_or_update_tray_icon(
-                                rt.hwnd,
-                                new_icon,
-                                &rt.character.manifest.name,
-                                true,
-                            );
-                        }
-                        rt.model.trigger_gesture(
-                            CompanionState::Wave,
-                            true,
-                            area,
-                            &rt.character.manifest,
-                        );
-                    }
+                    switch_character(rt, &entry, area);
                 }
                 return;
             }
@@ -1817,9 +1877,15 @@ unsafe fn handle_menu_command(cmd: u32) {
                         &rt.character.manifest,
                     );
                 }
+                CMD_OPEN_STUDIO => {
+                    if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
+                        rt.model.say_custom(&msg, 4.0);
+                    }
+                }
                 CMD_QUIT => rt.model.request_graceful_exit(&rt.character.manifest),
                 _ => {}
             }
+            sync_timer(rt);
         }
     });
 }

@@ -1,0 +1,807 @@
+//! Cross-platform themed context menu for Linux & macOS (SRP/OCP).
+//!
+//! Drawn directly onto the existing `tiny-skia` scene pixmap using `fontdue` and
+//! `ThemePalette` (all 6 built-in themes), requiring zero extra OS windows,
+//! zero extra dependencies, and zero changes to the Windows Win32 backend.
+
+use fontdue::Font;
+use tiny_skia::{
+    Color, FillRule, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
+
+use crate::character::CharacterEntry;
+use crate::state::{CompanionState, StudyTimerMode};
+use crate::theme::{ThemeId, ThemePalette};
+
+const MENU_WIDTH: f32 = 236.0;
+const HEADER_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = 26.0;
+const PAD_X: f32 = 10.0;
+const PAD_Y: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuPage {
+    Root,
+    Characters,
+    Study,
+    Themes,
+    Gestures,
+    Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    SelectCharacter(String),
+    ReloadCharacters,
+    StartPomodoro,
+    StartCountdown,
+    StartStopwatch,
+    ToggleStudyPause,
+    ResetStudy,
+    StopStudy,
+    SelectTheme(ThemeId),
+    TriggerGesture(CompanionState, bool),
+    SetSize(i32),
+    ToggleGravity,
+    ToggleAutostart,
+    OpenStudio,
+    GoHome,
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+enum ItemEffect {
+    Navigate(MenuPage),
+    Action(MenuAction),
+}
+
+#[derive(Debug, Clone)]
+struct MenuItem {
+    label: String,
+    active: bool,
+    submenu: bool,
+    danger: bool,
+    effect: ItemEffect,
+}
+
+pub struct MenuSnapshot<'a> {
+    pub characters: &'a [CharacterEntry],
+    pub active_character_id: &'a str,
+    pub active_character_name: &'a str,
+    pub active_theme: ThemeId,
+    pub study_mode: StudyTimerMode,
+    pub study_running: bool,
+    pub size_px: i32,
+    pub gravity: bool,
+    pub autostart: bool,
+}
+
+pub struct UnixContextMenu {
+    open: bool,
+    page: MenuPage,
+    hovered: Option<usize>,
+    canvas_w: f32,
+    canvas_h: f32,
+}
+
+impl Default for UnixContextMenu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UnixContextMenu {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            page: MenuPage::Root,
+            hovered: None,
+            canvas_w: 347.0,
+            canvas_h: 323.0,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn toggle(&mut self, canvas_w: f32, canvas_h: f32) {
+        self.canvas_w = canvas_w.max(160.0);
+        self.canvas_h = canvas_h.max(160.0);
+        if self.open {
+            self.close();
+        } else {
+            self.open = true;
+            self.page = MenuPage::Root;
+            self.hovered = None;
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.page = MenuPage::Root;
+        self.hovered = None;
+    }
+
+    pub fn update_canvas(&mut self, canvas_w: f32, canvas_h: f32) {
+        self.canvas_w = canvas_w.max(160.0);
+        self.canvas_h = canvas_h.max(160.0);
+    }
+
+    fn title(&self) -> &'static str {
+        match self.page {
+            MenuPage::Root => "Chibi Companion",
+            MenuPage::Characters => "Cambiar personaje",
+            MenuPage::Study => "Estudio y reloj",
+            MenuPage::Themes => "Tema y paleta",
+            MenuPage::Gestures => "Gestos y poses",
+            MenuPage::Size => "Tamano del chibi",
+        }
+    }
+
+    fn build_items(&self, snap: &MenuSnapshot<'_>) -> Vec<MenuItem> {
+        match self.page {
+            MenuPage::Root => {
+                let char_label = truncate_label(snap.active_character_name, 14);
+                let theme_label = truncate_label(snap.active_theme.display_name(), 13);
+                vec![
+                    MenuItem {
+                        label: format!("Personaje: {char_label}"),
+                        active: false,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Characters),
+                    },
+                    MenuItem {
+                        label: "Estudio y reloj".to_string(),
+                        active: snap.study_mode != StudyTimerMode::Off,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Study),
+                    },
+                    MenuItem {
+                        label: format!("Tema: {theme_label}"),
+                        active: false,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Themes),
+                    },
+                    MenuItem {
+                        label: "Gestos y poses".to_string(),
+                        active: false,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Gestures),
+                    },
+                    MenuItem {
+                        label: format!("Tamano: {} px", snap.size_px),
+                        active: false,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Size),
+                    },
+                    MenuItem {
+                        label: format!("Gravedad: {}", if snap.gravity { "Si" } else { "No" }),
+                        active: snap.gravity,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::ToggleGravity),
+                    },
+                    MenuItem {
+                        label: format!(
+                            "Auto-inicio: {}",
+                            if snap.autostart { "Si" } else { "No" }
+                        ),
+                        active: snap.autostart,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::ToggleAutostart),
+                    },
+                    MenuItem {
+                        label: "Abrir Chibi Studio".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::OpenStudio),
+                    },
+                    MenuItem {
+                        label: "Volver a la esquina".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::GoHome),
+                    },
+                    MenuItem {
+                        label: "Salir".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: true,
+                        effect: ItemEffect::Action(MenuAction::Quit),
+                    },
+                ]
+            }
+            MenuPage::Characters => {
+                let mut items = vec![back_item()];
+                for ch in snap.characters.iter().take(7) {
+                    items.push(MenuItem {
+                        label: truncate_label(&ch.name, 22),
+                        active: ch.id == snap.active_character_id,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::SelectCharacter(ch.id.clone())),
+                    });
+                }
+                items.push(MenuItem {
+                    label: "Recargar personajes".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::ReloadCharacters),
+                });
+                items
+            }
+            MenuPage::Study => {
+                let mut items = vec![
+                    back_item(),
+                    MenuItem {
+                        label: "Pomodoro (Enfoque + DND)".to_string(),
+                        active: matches!(
+                            snap.study_mode,
+                            StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak
+                        ),
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::StartPomodoro),
+                    },
+                    MenuItem {
+                        label: "Temporizador".to_string(),
+                        active: snap.study_mode == StudyTimerMode::Countdown,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::StartCountdown),
+                    },
+                    MenuItem {
+                        label: "Cronometro".to_string(),
+                        active: snap.study_mode == StudyTimerMode::Stopwatch,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::StartStopwatch),
+                    },
+                ];
+                if snap.study_mode != StudyTimerMode::Off {
+                    items.push(MenuItem {
+                        label: if snap.study_running {
+                            "Pausar".to_string()
+                        } else {
+                            "Reanudar".to_string()
+                        },
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::ToggleStudyPause),
+                    });
+                    items.push(MenuItem {
+                        label: "Reiniciar".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::ResetStudy),
+                    });
+                    items.push(MenuItem {
+                        label: "Detener estudio".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: true,
+                        effect: ItemEffect::Action(MenuAction::StopStudy),
+                    });
+                }
+                items
+            }
+            MenuPage::Themes => {
+                let mut items = vec![back_item()];
+                for &theme in ThemeId::ALL {
+                    items.push(MenuItem {
+                        label: truncate_label(theme.display_name(), 22),
+                        active: theme == snap.active_theme,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::SelectTheme(theme)),
+                    });
+                }
+                items
+            }
+            MenuPage::Gestures => vec![
+                back_item(),
+                MenuItem {
+                    label: "Saludar".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Wave,
+                        true,
+                    )),
+                },
+                MenuItem {
+                    label: "Bailar".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Dance,
+                        true,
+                    )),
+                },
+                MenuItem {
+                    label: "Feliz".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Happy,
+                        true,
+                    )),
+                },
+                MenuItem {
+                    label: "Guino".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Wink,
+                        true,
+                    )),
+                },
+                MenuItem {
+                    label: "Modo Gamer".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Gaming,
+                        false,
+                    )),
+                },
+                MenuItem {
+                    label: "Siesta".to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::TriggerGesture(
+                        CompanionState::Sleep,
+                        false,
+                    )),
+                },
+            ],
+            MenuPage::Size => {
+                let mut items = vec![back_item()];
+                for (label, px) in [
+                    ("Pequeno (150 px)", 150),
+                    ("Normal (195 px)", 195),
+                    ("Grande (240 px)", 240),
+                    ("Extra grande (280 px)", 280),
+                ] {
+                    items.push(MenuItem {
+                        label: label.to_string(),
+                        active: (snap.size_px - px).abs() <= 10,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::SetSize(px)),
+                    });
+                }
+                items
+            }
+        }
+    }
+
+    fn layout_rect(&self, item_count: usize) -> (f32, f32, f32, f32) {
+        let w = MENU_WIDTH.min(self.canvas_w - 12.0).max(150.0);
+        let max_h = (self.canvas_h - 12.0).max(80.0);
+        let content_h = HEADER_HEIGHT + PAD_Y * 2.0 + (item_count as f32) * ROW_HEIGHT;
+        let h = content_h.min(max_h);
+        let x = ((self.canvas_w - w) * 0.5).max(6.0);
+        let y = ((self.canvas_h - h) * 0.5).max(6.0);
+        (x, y, w, h)
+    }
+
+    /// Rows shrink on small companions so the last entries ("Salir") stay reachable.
+    fn row_height(menu_h: f32, item_count: usize) -> f32 {
+        ((menu_h - HEADER_HEIGHT - PAD_Y * 2.0) / item_count.max(1) as f32).min(ROW_HEIGHT)
+    }
+
+    fn hit_test_row(&self, mx: f32, my: f32, item_count: usize) -> Option<usize> {
+        let (x, y, w, h) = self.layout_rect(item_count);
+        if mx < x || mx > x + w || my < y || my > y + h {
+            return None;
+        }
+        let rows_top = y + HEADER_HEIGHT + PAD_Y;
+        if my < rows_top {
+            return None;
+        }
+        let idx = ((my - rows_top) / Self::row_height(h, item_count)).floor() as isize;
+        if idx >= 0 && (idx as usize) < item_count {
+            Some(idx as usize)
+        } else {
+            None
+        }
+    }
+
+    pub fn on_cursor_moved(&mut self, mx: f32, my: f32, snap: &MenuSnapshot<'_>) -> bool {
+        if !self.open {
+            return false;
+        }
+        let count = self.build_items(snap).len();
+        let next = self.hit_test_row(mx, my, count);
+        if next != self.hovered {
+            self.hovered = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn on_left_click(&mut self, mx: f32, my: f32, snap: &MenuSnapshot<'_>) -> Option<MenuAction> {
+        if !self.open {
+            return None;
+        }
+        let items = self.build_items(snap);
+        let (x, y, w, h) = self.layout_rect(items.len());
+        if mx < x || mx > x + w || my < y || my > y + h {
+            self.close();
+            return None;
+        }
+        let idx = self.hit_test_row(mx, my, items.len())?;
+        match &items[idx].effect {
+            ItemEffect::Navigate(page) => {
+                self.page = *page;
+                self.hovered = None;
+                None
+            }
+            ItemEffect::Action(action) => {
+                let act = action.clone();
+                self.close();
+                Some(act)
+            }
+        }
+    }
+
+    pub fn draw(
+        &self,
+        pixmap: &mut Pixmap,
+        font: Option<&Font>,
+        snap: &MenuSnapshot<'_>,
+        pal: &ThemePalette,
+    ) {
+        if !self.open {
+            return;
+        }
+        let items = self.build_items(snap);
+        let (x, y, w, h) = self.layout_rect(items.len());
+
+        // Drop shadow
+        if let Some(shadow) = rounded_rect(x + 2.0, y + 4.0, w, h, 12.0) {
+            let mut sp = Paint::default();
+            sp.anti_alias = true;
+            sp.set_color(Color::from_rgba8(6, 4, 12, 125));
+            pixmap.fill_path(&shadow, &sp, FillRule::Winding, Transform::identity(), None);
+        }
+
+        // Card background + border
+        if let Some(card) = rounded_rect(x, y, w, h, 12.0) {
+            let mut bg = Paint::default();
+            bg.anti_alias = true;
+            bg.set_color(Color::from_rgba8(pal.bg[0], pal.bg[1], pal.bg[2], 246));
+            pixmap.fill_path(&card, &bg, FillRule::Winding, Transform::identity(), None);
+
+            let mut border = Paint::default();
+            border.anti_alias = true;
+            border.set_color(Color::from_rgba8(
+                pal.border[0],
+                pal.border[1],
+                pal.border[2],
+                245,
+            ));
+            let stroke = Stroke {
+                width: 1.5,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            };
+            pixmap.stroke_path(&card, &border, &stroke, Transform::identity(), None);
+        }
+
+        // Header bar tint & divider
+        if let Some(hdr) = rounded_rect(x + 1.5, y + 1.5, w - 3.0, HEADER_HEIGHT - 1.5, 10.0) {
+            let mut hp = Paint::default();
+            hp.anti_alias = true;
+            hp.set_color(Color::from_rgba8(
+                pal.surface[0],
+                pal.surface[1],
+                pal.surface[2],
+                235,
+            ));
+            pixmap.fill_path(&hdr, &hp, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(rect) = Rect::from_xywh(x + 8.0, y + HEADER_HEIGHT, w - 16.0, 1.0) {
+            let mut dp = Paint::default();
+            dp.set_color(Color::from_rgba8(pal.border[0], pal.border[1], pal.border[2], 190));
+            pixmap.fill_rect(rect, &dp, Transform::identity(), None);
+        }
+
+        if let Some(font) = font {
+            draw_text_simple(
+                pixmap,
+                font,
+                self.title(),
+                x + PAD_X + 2.0,
+                y + 20.0,
+                12.5,
+                pal.accent,
+            );
+        }
+
+        // Rows
+        let row_h = Self::row_height(h, items.len());
+        let rows_top = y + HEADER_HEIGHT + PAD_Y;
+        for (i, item) in items.iter().enumerate() {
+            let ry = rows_top + (i as f32) * row_h;
+            let is_hovered = self.hovered == Some(i);
+            if is_hovered {
+                if let Some(hl) = rounded_rect(x + 5.0, ry + 1.0, w - 10.0, row_h - 2.0, 7.0) {
+                    let mut hp = Paint::default();
+                    hp.anti_alias = true;
+                    hp.set_color(Color::from_rgba8(
+                        pal.hover[0],
+                        pal.hover[1],
+                        pal.hover[2],
+                        245,
+                    ));
+                    pixmap.fill_path(&hl, &hp, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+
+            // Active accent dot
+            if item.active {
+                if let Some(dot_r) = Rect::from_xywh(x + 11.0, ry + row_h * 0.5 - 3.0, 6.0, 6.0)
+                {
+                    if let Some(dot) = PathBuilder::from_oval(dot_r) {
+                        let mut ap = Paint::default();
+                        ap.anti_alias = true;
+                        ap.set_color(Color::from_rgba8(
+                            pal.accent[0],
+                            pal.accent[1],
+                            pal.accent[2],
+                            255,
+                        ));
+                        pixmap.fill_path(&dot, &ap, FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+            }
+
+            if let Some(font) = font {
+                let text_rgb = if item.danger {
+                    [245, 105, 120]
+                } else if item.active {
+                    pal.accent
+                } else {
+                    pal.text
+                };
+                let text_x = if item.active { x + 22.0 } else { x + PAD_X + 2.0 };
+                draw_text_simple(pixmap, font, &item.label, text_x, ry + row_h * 0.5 + 4.5, 12.0, text_rgb);
+
+                if item.submenu {
+                    draw_text_simple(
+                        pixmap,
+                        font,
+                        ">",
+                        x + w - 18.0,
+                        ry + row_h * 0.5 + 4.5,
+                        12.0,
+                        pal.text_muted,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn back_item() -> MenuItem {
+    MenuItem {
+        label: "< Volver".to_string(),
+        active: false,
+        submenu: false,
+        danger: false,
+        effect: ItemEffect::Navigate(MenuPage::Root),
+    }
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('.');
+        out
+    }
+}
+
+fn draw_text_simple(
+    pixmap: &mut Pixmap,
+    font: &Font,
+    text: &str,
+    start_x: f32,
+    baseline_y: f32,
+    font_px: f32,
+    rgb: [u8; 3],
+) {
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let data = pixmap.data_mut();
+    let (tr, tg, tb) = (rgb[0] as f32, rgb[1] as f32, rgb[2] as f32);
+    let mut pen_x = start_x;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            let (m, _) = font.rasterize(' ', font_px);
+            pen_x += m.advance_width;
+            continue;
+        }
+        if font.lookup_glyph_index(ch) == 0 {
+            continue;
+        }
+        let (metrics, bitmap) = font.rasterize(ch, font_px);
+        let ox = (pen_x + metrics.xmin as f32).round() as i32;
+        let oy = (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32;
+        for row in 0..metrics.height as i32 {
+            let py = oy + row;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            for col in 0..metrics.width as i32 {
+                let px = ox + col;
+                if px < 0 || px >= pw {
+                    continue;
+                }
+                let cov = bitmap[(row as usize) * metrics.width + (col as usize)];
+                if cov == 0 {
+                    continue;
+                }
+                let sa = cov as f32 / 255.0;
+                let inv = 1.0 - sa;
+                let idx = ((py as usize) * (pw as usize) + (px as usize)) * 4;
+                data[idx] = (tr * sa + data[idx] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 1] = (tg * sa + data[idx + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 2] = (tb * sa + data[idx + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                data[idx + 3] =
+                    ((sa * 255.0) + data[idx + 3] as f32 * inv).clamp(0.0, 255.0) as u8;
+            }
+        }
+        pen_x += metrics.advance_width;
+    }
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w * 0.45).min(h * 0.45);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sample_chars() -> Vec<CharacterEntry> {
+        vec![
+            CharacterEntry {
+                id: "drx-akali-elite".to_string(),
+                name: "DRX Akali (Elite)".to_string(),
+                dir: PathBuf::from("characters/drx-akali-elite"),
+            },
+            CharacterEntry {
+                id: "rias".to_string(),
+                name: "Rias".to_string(),
+                dir: PathBuf::from("characters/rias"),
+            },
+        ]
+    }
+
+    #[test]
+    fn menu_navigates_to_characters_and_selects_akali() {
+        let chars = sample_chars();
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "rias",
+            active_character_name: "Rias",
+            active_theme: ThemeId::Dark,
+            study_mode: StudyTimerMode::Off,
+            study_running: false,
+            size_px: 195,
+            gravity: true,
+            autostart: false,
+        };
+        let mut menu = UnixContextMenu::new();
+        menu.toggle(347.0, 323.0);
+        assert!(menu.is_open());
+
+        // Click row 0 ("Personaje: ...") -> navigates to Characters submenu
+        let (x, y, _, _) = menu.layout_rect(menu.build_items(&snap).len());
+        let act = menu.on_left_click(x + 40.0, y + HEADER_HEIGHT + PAD_Y + 10.0, &snap);
+        assert!(act.is_none());
+        assert_eq!(menu.page, MenuPage::Characters);
+
+        // Row 0 is "< Volver", row 1 is "DRX Akali (Elite)"
+        let (cx, cy, _, _) = menu.layout_rect(menu.build_items(&snap).len());
+        let selected = menu.on_left_click(
+            cx + 40.0,
+            cy + HEADER_HEIGHT + PAD_Y + ROW_HEIGHT + 10.0,
+            &snap,
+        );
+        assert_eq!(
+            selected,
+            Some(MenuAction::SelectCharacter("drx-akali-elite".to_string()))
+        );
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn studio_and_quit_stay_reachable_on_the_smallest_companion() {
+        let chars = sample_chars();
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "rias",
+            active_character_name: "Rias",
+            active_theme: ThemeId::Dark,
+            study_mode: StudyTimerMode::Off,
+            study_running: false,
+            size_px: 120,
+            gravity: true,
+            autostart: false,
+        };
+        for (from_end, expected) in [(3, MenuAction::OpenStudio), (1, MenuAction::Quit)] {
+            let mut menu = UnixContextMenu::new();
+            menu.toggle(272.0, 248.0);
+            let count = menu.build_items(&snap).len();
+            let (x, y, _, h) = menu.layout_rect(count);
+            let row = UnixContextMenu::row_height(h, count);
+            let my = y + HEADER_HEIGHT + PAD_Y + row * ((count - from_end) as f32 + 0.5);
+            assert_eq!(menu.on_left_click(x + 40.0, my, &snap), Some(expected));
+        }
+    }
+
+    #[test]
+    fn menu_closes_on_outside_click_and_draws_cleanly() {
+        let chars = sample_chars();
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "drx-akali-elite",
+            active_character_name: "DRX Akali (Elite)",
+            active_theme: ThemeId::Ocean,
+            study_mode: StudyTimerMode::PomodoroFocus,
+            study_running: true,
+            size_px: 195,
+            gravity: true,
+            autostart: false,
+        };
+        let mut menu = UnixContextMenu::new();
+        menu.toggle(347.0, 323.0);
+
+        let mut pm = Pixmap::new(347, 323).expect("valid pixmap");
+        menu.draw(&mut pm, None, &snap, &ThemeId::Ocean.palette());
+        assert!(pm.data().iter().any(|&b| b != 0));
+
+        let act = menu.on_left_click(2.0, 2.0, &snap);
+        assert!(act.is_none());
+        assert!(!menu.is_open());
+    }
+}

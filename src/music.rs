@@ -5,10 +5,7 @@
 //!  3. `ActivityKind::Chatting` — WhatsApp, Discord, Telegram, Slack, Teams -> Clumsy cute peeking!
 //!  4. `ActivityKind::Studying` — Coding IDEs, Office/PDF/Notes, or browser study/work tabs -> Study/Curiosity mode!
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -360,17 +357,17 @@ const STUDY_TITLE_KEYWORDS: &[&str] = &[
 
 pub struct WindowsActivityDetector {
     status: Arc<Mutex<ActivityStatus>>,
-    stop_flag: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl WindowsActivityDetector {
     pub fn start(poll_interval: Duration, stop_grace: Duration) -> Self {
         let status = Arc::new(Mutex::new(ActivityStatus::default()));
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
 
         let status_bg = Arc::clone(&status);
-        let stop_bg = Arc::clone(&stop_flag);
+        let wake_bg = Arc::clone(&wake);
 
         let handle = thread::Builder::new()
             .name("activity-detector".to_string())
@@ -383,7 +380,7 @@ impl WindowsActivityDetector {
                 let mut last_media_kind: ActivityKind = ActivityKind::None;
                 let mut last_media_ts: Option<Instant> = None;
 
-                while !stop_bg.load(Ordering::Relaxed) {
+                while !wake_bg.0.lock().map(|g| *g).unwrap_or(true) {
                     let (playing_sessions, sessions_found) = probe_media_sessions();
                     let peak = probe_audio_peak();
                     let (fg_app, fg_title) = probe_foreground_window();
@@ -446,11 +443,17 @@ impl WindowsActivityDetector {
                         *guard = next;
                     }
 
-                    let mut waited = Duration::ZERO;
-                    let step = Duration::from_millis(120);
-                    while waited < poll_interval && !stop_bg.load(Ordering::Relaxed) {
-                        thread::sleep(step.min(poll_interval - waited));
-                        waited += step;
+                    let (lock, cvar) = &*wake_bg;
+                    let Ok(guard) = lock.lock() else {
+                        break;
+                    };
+                    let Ok((stopped_guard, _)) =
+                        cvar.wait_timeout_while(guard, poll_interval, |stopped| !*stopped)
+                    else {
+                        break;
+                    };
+                    if *stopped_guard {
+                        break;
                     }
                 }
 
@@ -463,7 +466,7 @@ impl WindowsActivityDetector {
 
         Self {
             status,
-            stop_flag,
+            wake,
             handle,
         }
     }
@@ -476,7 +479,11 @@ impl WindowsActivityDetector {
     }
 
     pub fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.wake;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+        }
+        cvar.notify_all();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -1087,5 +1094,20 @@ mod tests {
         // Watching a Minecraft video on Chrome must NOT trigger Gaming
         let (k4, _, _) = classify_activity(&[], 0.1, "chrome.exe", "Minecraft Let's Play - YouTube");
         assert_ne!(k4, ActivityKind::Gaming);
+    }
+
+    #[test]
+    fn stop_wakes_sleeping_detector_immediately() {
+        let mut detector =
+            WindowsActivityDetector::start(Duration::from_secs(30), Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        detector.stop();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "stop() took {:?}, expected < 200ms",
+            elapsed
+        );
     }
 }

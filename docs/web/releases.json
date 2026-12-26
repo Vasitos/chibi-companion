@@ -1,0 +1,15 @@
+{
+  "version": null,
+  "published_at": null,
+  "notes": "",
+  "assets": {
+    "windows_installer": null,
+    "windows_exe": null,
+    "macos_dmg": null,
+    "macos_zip": null,
+    "linux_deb": null,
+    "linux_rpm": null,
+    "linux_arch": null,
+    "sha256sums": null
+  }
+}

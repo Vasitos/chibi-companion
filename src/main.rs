@@ -1,23 +1,21 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-mod calendar;
-mod character;
-mod chibi_link;
-mod config;
+use chibi_companion::{
+    calendar, character, chibi_link, config, music, peer_chibi, process, renderer, sound,
+    sprite_prep, state, theme, updater,
+};
 #[cfg(target_os = "windows")]
 mod dialogs;
 mod dnd;
-mod http_client;
-mod music;
-mod peer_chibi;
-mod renderer;
-mod sound;
-mod sprite_prep;
 mod startup;
-mod state;
-mod theme;
+mod studio;
 #[cfg(target_os = "windows")]
 mod themed_menu;
+
+#[cfg(not(target_os = "windows"))]
+mod platform;
+#[cfg(not(target_os = "windows"))]
+mod unix_menu;
 
 #[cfg(target_os = "windows")]
 mod window;
@@ -84,5 +82,24 @@ fn main() {
         return;
     }
 
-    window::run_app();
+    if let Some(pos) = args.iter().position(|a| a == "--character") {
+        if let Some(id) = args.get(pos + 1) {
+            let mut settings = config::Settings::load();
+            settings.active_character = id.clone();
+            settings.save();
+        }
+    }
+
+    updater::install::clean_old_version();
+    startup::upgrade_autostart("ChibiCompanion");
+
+    // The desktop pet runs in its own process, so it never loads the Studio's OpenGL.
+    if args.iter().any(|a| a == process::COMPANION_FLAG) {
+        // Held until exit so Chibi Studio can tell that the companion is running.
+        let _presence = process::mark_companion_running();
+        window::run_app();
+    } else if let Err(e) = studio::run() {
+        eprintln!("Chibi Studio: {e}");
+        std::process::exit(1);
+    }
 }

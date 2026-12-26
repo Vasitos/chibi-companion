@@ -3,11 +3,15 @@
 //! (or simply drop an `idle.png` inside `characters/<id>/` or `characters/<id>/sprites/`).
 //! Missing gesture sprites automatically fall back cleanly to `idle.png`.
 
+use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
+
+use crate::config::PerformanceConfig;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -47,9 +51,55 @@ pub enum SpriteKey {
     Curious,
     Peek,
     Gaming,
+    Dance,
+    HardLand,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl SpriteKey {
+    /// Every pose with its file stem / `character.toml` key.
+    pub const ALL: &'static [(SpriteKey, &'static str)] = &[
+        (Self::Idle, "idle"),
+        (Self::Blink, "blink"),
+        (Self::SittingIdle, "sitting_idle"),
+        (Self::Wave, "wave"),
+        (Self::Walk, "walk"),
+        (Self::Run, "run"),
+        (Self::Happy, "happy"),
+        (Self::Jump, "jump"),
+        (Self::Wink, "wink"),
+        (Self::Shy, "shy"),
+        (Self::Pout, "pout"),
+        (Self::Angry, "angry"),
+        (Self::Surprised, "surprised"),
+        (Self::Cry, "cry"),
+        (Self::Sleep, "sleep"),
+        (Self::Relax, "relax"),
+        (Self::Drinking, "drinking"),
+        (Self::Snack, "snack"),
+        (Self::Drag, "drag"),
+        (Self::Fall, "fall"),
+        (Self::Climb, "climb"),
+        (Self::Music, "music"),
+        (Self::MusicHype, "music_hype"),
+        (Self::Popcorn, "popcorn"),
+        (Self::Study, "study"),
+        (Self::Curious, "curious"),
+        (Self::Peek, "peek"),
+        (Self::Gaming, "gaming"),
+        (Self::Dance, "dance"),
+        (Self::HardLand, "hard_land"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL
+            .iter()
+            .find(|(_, stem)| stem.eq_ignore_ascii_case(name))
+            .map(|(key, _)| *key)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterSpritesConfig {
     pub idle: String,
@@ -80,6 +130,81 @@ pub struct CharacterSpritesConfig {
     pub curious: String,
     pub peek: String,
     pub gaming: String,
+    pub dance: String,
+    pub hard_land: String,
+}
+
+impl CharacterSpritesConfig {
+    /// Configured relative path for `key`.
+    pub fn path(&self, key: SpriteKey) -> &str {
+        match key {
+            SpriteKey::Idle => &self.idle,
+            SpriteKey::Blink => &self.blink,
+            SpriteKey::SittingIdle => &self.sitting_idle,
+            SpriteKey::Wave => &self.wave,
+            SpriteKey::Walk => &self.walk,
+            SpriteKey::Run => &self.run,
+            SpriteKey::Happy => &self.happy,
+            SpriteKey::Jump => &self.jump,
+            SpriteKey::Wink => &self.wink,
+            SpriteKey::Shy => &self.shy,
+            SpriteKey::Pout => &self.pout,
+            SpriteKey::Angry => &self.angry,
+            SpriteKey::Surprised => &self.surprised,
+            SpriteKey::Cry => &self.cry,
+            SpriteKey::Sleep => &self.sleep,
+            SpriteKey::Relax => &self.relax,
+            SpriteKey::Drinking => &self.drinking,
+            SpriteKey::Snack => &self.snack,
+            SpriteKey::Drag => &self.drag,
+            SpriteKey::Fall => &self.fall,
+            SpriteKey::Climb => &self.climb,
+            SpriteKey::Music => &self.music,
+            SpriteKey::MusicHype => &self.music_hype,
+            SpriteKey::Popcorn => &self.popcorn,
+            SpriteKey::Study => &self.study,
+            SpriteKey::Curious => &self.curious,
+            SpriteKey::Peek => &self.peek,
+            SpriteKey::Gaming => &self.gaming,
+            SpriteKey::Dance => &self.dance,
+            SpriteKey::HardLand => &self.hard_land,
+        }
+    }
+
+    pub fn path_mut(&mut self, key: SpriteKey) -> &mut String {
+        match key {
+            SpriteKey::Idle => &mut self.idle,
+            SpriteKey::Blink => &mut self.blink,
+            SpriteKey::SittingIdle => &mut self.sitting_idle,
+            SpriteKey::Wave => &mut self.wave,
+            SpriteKey::Walk => &mut self.walk,
+            SpriteKey::Run => &mut self.run,
+            SpriteKey::Happy => &mut self.happy,
+            SpriteKey::Jump => &mut self.jump,
+            SpriteKey::Wink => &mut self.wink,
+            SpriteKey::Shy => &mut self.shy,
+            SpriteKey::Pout => &mut self.pout,
+            SpriteKey::Angry => &mut self.angry,
+            SpriteKey::Surprised => &mut self.surprised,
+            SpriteKey::Cry => &mut self.cry,
+            SpriteKey::Sleep => &mut self.sleep,
+            SpriteKey::Relax => &mut self.relax,
+            SpriteKey::Drinking => &mut self.drinking,
+            SpriteKey::Snack => &mut self.snack,
+            SpriteKey::Drag => &mut self.drag,
+            SpriteKey::Fall => &mut self.fall,
+            SpriteKey::Climb => &mut self.climb,
+            SpriteKey::Music => &mut self.music,
+            SpriteKey::MusicHype => &mut self.music_hype,
+            SpriteKey::Popcorn => &mut self.popcorn,
+            SpriteKey::Study => &mut self.study,
+            SpriteKey::Curious => &mut self.curious,
+            SpriteKey::Peek => &mut self.peek,
+            SpriteKey::Gaming => &mut self.gaming,
+            SpriteKey::Dance => &mut self.dance,
+            SpriteKey::HardLand => &mut self.hard_land,
+        }
+    }
 }
 
 impl Default for CharacterSpritesConfig {
@@ -113,11 +238,13 @@ impl Default for CharacterSpritesConfig {
             curious: "sprites/curious.png".to_string(),
             peek: "sprites/peek.png".to_string(),
             gaming: "sprites/gaming.png".to_string(),
+            dance: "sprites/dance.png".to_string(),
+            hard_land: "sprites/hard_land.png".to_string(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterPhrases {
     pub intro: Vec<String>,
@@ -134,6 +261,7 @@ pub struct CharacterPhrases {
     pub pout: Vec<String>,
     pub snack: Vec<String>,
     pub tea: Vec<String>,
+    pub hard_land: Vec<String>,
 }
 
 impl Default for CharacterPhrases {
@@ -206,11 +334,37 @@ impl Default for CharacterPhrases {
                 "Un tecito caliente~".to_string(),
                 "¡Qué paz y calma~!".to_string(),
             ],
+            hard_land: Vec::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_anim_fps() -> f32 {
+    4.0
+}
+
+fn default_high_drop_threshold_px() -> f32 {
+    120.0
+}
+
+/// Optional multi-frame animation sequence declared in `character.toml` under `[animations]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpriteAnimationSpec {
+    pub frames: Vec<String>,
+    #[serde(default = "default_anim_fps")]
+    pub fps: f32,
+}
+
+/// Optional character capability (ISP): characters that implement this interface
+/// react specially when dropped from a high elevation. Legacy packs that omit it
+/// automatically fall back to normal landing with zero breakage.
+pub trait HighDropReaction {
+    fn supports_high_drop_reaction(&self) -> bool;
+    fn high_drop_threshold_px(&self) -> f32;
+    fn high_drop_phrases(&self) -> &[String];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
     pub name: String,
@@ -219,8 +373,25 @@ pub struct CharacterManifest {
     pub description: String,
     pub default_size: i32,
     pub music_silent: bool,
+    #[serde(default = "default_high_drop_threshold_px")]
+    pub high_drop_threshold_px: f32,
     pub sprites: CharacterSpritesConfig,
+    pub animations: HashMap<String, SpriteAnimationSpec>,
     pub phrases: CharacterPhrases,
+}
+
+impl HighDropReaction for CharacterManifest {
+    fn supports_high_drop_reaction(&self) -> bool {
+        !self.phrases.hard_land.is_empty() || self.animations.contains_key("hard_land")
+    }
+
+    fn high_drop_threshold_px(&self) -> f32 {
+        self.high_drop_threshold_px.max(60.0)
+    }
+
+    fn high_drop_phrases(&self) -> &[String] {
+        &self.phrases.hard_land
+    }
 }
 
 impl Default for CharacterManifest {
@@ -232,7 +403,9 @@ impl Default for CharacterManifest {
             description: String::new(),
             default_size: 190,
             music_silent: true,
+            high_drop_threshold_px: default_high_drop_threshold_px(),
             sprites: CharacterSpritesConfig::default(),
+            animations: HashMap::new(),
             phrases: CharacterPhrases::default(),
         }
     }
@@ -245,29 +418,63 @@ pub struct CharacterEntry {
     pub dir: PathBuf,
 }
 
+struct LoadedAnimation {
+    frames: Vec<PathBuf>,
+    fps: f32,
+}
+
+struct SpriteCache {
+    target_px: u32,
+    tick: u64,
+    idle: Pixmap,
+    entries: HashMap<(SpriteKey, usize), (Pixmap, u64)>,
+}
+
+impl SpriteCache {
+    /// Evicts least-recently-used sprites until at most `max` remain.
+    fn shrink_to(&mut self, max: usize) {
+        while self.entries.len() > max {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| *k);
+            if let Some(k) = victim {
+                self.entries.remove(&k);
+            }
+        }
+    }
+}
+
 pub struct LoadedCharacter {
     pub id: String,
     pub manifest: CharacterManifest,
     #[allow(dead_code)]
     pub dir: PathBuf,
-    normal: HashMap<SpriteKey, Pixmap>,
-    flipped: HashMap<SpriteKey, Pixmap>,
-    #[allow(dead_code)]
-    idle_rgba_cache: Option<image::RgbaImage>,
+    sprite_paths: HashMap<SpriteKey, PathBuf>,
+    animations: HashMap<SpriteKey, LoadedAnimation>,
+    cache: RefCell<SpriteCache>,
+    #[cfg(target_os = "windows")]
+    tray_rgba_64: Option<image::RgbaImage>,
 }
 
 impl LoadedCharacter {
-    pub fn get_sprite(&self, key: SpriteKey, flip: bool) -> &Pixmap {
-        let map = if flip { &self.flipped } else { &self.normal };
-        if let Some(pm) = map.get(&key) {
-            return pm;
+    pub fn target_decode_px(display_size: i32) -> u32 {
+        ((display_size.max(64) as u32) * 3 / 2).clamp(256, 512)
+    }
+
+    fn resolve_key(&self, key: SpriteKey) -> SpriteKey {
+        if self.sprite_paths.contains_key(&key) {
+            return key;
         }
         // Smart semantic fallback chain so partial packs never break
         let fallback = match key {
             SpriteKey::Run | SpriteKey::Climb => Some(SpriteKey::Walk),
+            SpriteKey::Dance => Some(SpriteKey::Jump),
             SpriteKey::Jump | SpriteKey::Shy | SpriteKey::Snack | SpriteKey::Wink => {
                 Some(SpriteKey::Happy)
             }
+            SpriteKey::HardLand => Some(SpriteKey::Surprised),
             SpriteKey::Angry | SpriteKey::Cry => Some(SpriteKey::Pout),
             SpriteKey::Surprised | SpriteKey::Fall => Some(SpriteKey::Drag),
             SpriteKey::Relax | SpriteKey::Drinking => Some(SpriteKey::SittingIdle),
@@ -279,25 +486,138 @@ impl LoadedCharacter {
             _ => None,
         };
         if let Some(fb) = fallback {
-            if let Some(pm) = map.get(&fb) {
-                return pm;
+            if self.sprite_paths.contains_key(&fb) {
+                return fb;
             }
         }
-        map.get(&SpriteKey::Idle)
-            .expect("Character must have an idle sprite")
+        SpriteKey::Idle
+    }
+
+    /// True when the pack ships its own image for `key` instead of a fallback.
+    pub fn has_sprite(&self, key: SpriteKey) -> bool {
+        self.sprite_paths.contains_key(&key)
+    }
+
+    /// Frame of `key`'s animation shown at `anim_time` (always 0 for single images).
+    pub fn frame_index(&self, key: SpriteKey, anim_time: f32) -> usize {
+        self.animations
+            .get(&key)
+            .filter(|a| !a.frames.is_empty())
+            .map(|a| (anim_time.max(0.0) * a.fps) as usize % a.frames.len())
+            .unwrap_or(0)
+    }
+
+    pub fn with_sprite<R>(
+        &self,
+        key: SpriteKey,
+        display_size: i32,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
+        self.with_sprite_frame(key, 0.0, display_size, f)
+    }
+
+    /// Resolves either a multi-frame animation frame (when declared under `[animations]`
+    /// in `character.toml`) or a single-frame sprite with semantic fallback, using the
+    /// same bounded lazy LRU cache.
+    pub fn with_sprite_frame<R>(
+        &self,
+        key: SpriteKey,
+        anim_time: f32,
+        display_size: i32,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
+        self.with_sprite_frame_configured(
+            key,
+            anim_time,
+            display_size,
+            &PerformanceConfig::default(),
+            f,
+        )
+    }
+
+    /// Same as [`Self::with_sprite_frame`], honouring the user's sprite resolution cap,
+    /// cache size and animation toggle (disabled animations stay on their first frame).
+    pub fn with_sprite_frame_configured<R>(
+        &self,
+        key: SpriteKey,
+        anim_time: f32,
+        display_size: i32,
+        perf: &PerformanceConfig,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
+        let desired = Self::target_decode_px(display_size).min(perf.sprite_px_cap());
+        let slots = perf.cache_slots();
+        let anim_time = if perf.animations_enabled { anim_time } else { 0.0 };
+        let mut cache = self.cache.borrow_mut();
+        cache.shrink_to(slots);
+
+        if cache.target_px != desired {
+            cache.entries.clear();
+            cache.target_px = desired;
+            if let Some(idle_path) = self.sprite_paths.get(&SpriteKey::Idle) {
+                if let Some(pm) = decode_sprite_pixmap(idle_path, desired) {
+                    cache.idle = pm;
+                }
+            }
+        }
+
+        let (cache_key, path_opt) = if let Some(anim) = self.animations.get(&key) {
+            if !anim.frames.is_empty() {
+                let idx = self.frame_index(key, anim_time);
+                ((key, idx), Some(&anim.frames[idx]))
+            } else {
+                let effective = self.resolve_key(key);
+                ((effective, 0), self.sprite_paths.get(&effective))
+            }
+        } else {
+            let effective = self.resolve_key(key);
+            if effective == SpriteKey::Idle {
+                return f(&cache.idle);
+            }
+            ((effective, 0), self.sprite_paths.get(&effective))
+        };
+
+        cache.tick = cache.tick.wrapping_add(1);
+        let now = cache.tick;
+
+        if let Some(entry) = cache.entries.get_mut(&cache_key) {
+            entry.1 = now;
+            return f(&entry.0);
+        }
+
+        if let Some(path) = path_opt {
+            if let Some(pm) = decode_sprite_pixmap(path, desired) {
+                cache.shrink_to(slots - 1);
+                cache.entries.insert(cache_key, (pm, now));
+                if let Some((pm_ref, _)) = cache.entries.get(&cache_key) {
+                    return f(pm_ref);
+                }
+            }
+        }
+
+        f(&cache.idle)
+    }
+
+    #[allow(dead_code)]
+    pub fn approx_sprite_ram_bytes(&self) -> usize {
+        let cache = self.cache.borrow();
+        cache.idle.data().len()
+            + cache
+                .entries
+                .values()
+                .map(|(pm, _)| pm.data().len())
+                .sum::<usize>()
+    }
+
+    #[allow(dead_code)]
+    pub fn cached_sprite_count(&self) -> usize {
+        1 + self.cache.borrow().entries.len()
     }
 
     #[cfg(target_os = "windows")]
     pub fn create_tray_icon(&self) -> Option<HICON> {
-        let img = self.idle_rgba_cache.as_ref()?;
-        let (w, h) = img.dimensions();
-        let crop_x = (w as f32 * 0.13) as u32;
-        let crop_y = (h as f32 * 0.05) as u32;
-        let crop_s = (w as f32 * 0.76).min(h as f32 * 0.76) as u32;
-        let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_s, crop_s).to_image();
-        let resized =
-            image::imageops::resize(&cropped, 64, 64, image::imageops::FilterType::Lanczos3);
-        unsafe { rgba_to_hicon(&resized, 64, 64) }
+        let resized = self.tray_rgba_64.as_ref()?;
+        unsafe { rgba_to_hicon(resized, 64, 64) }
     }
 }
 
@@ -397,71 +717,72 @@ pub fn load_manifest(char_dir: &Path, fallback_id: &str) -> CharacterManifest {
 }
 
 pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
-    let manifest = load_manifest(&entry.dir, &entry.id);
-    let specs: &[(SpriteKey, &str, &str)] = &[
-        (SpriteKey::Idle, &manifest.sprites.idle, "idle"),
-        (SpriteKey::Blink, &manifest.sprites.blink, "blink"),
-        (SpriteKey::SittingIdle, &manifest.sprites.sitting_idle, "sitting_idle"),
-        (SpriteKey::Wave, &manifest.sprites.wave, "wave"),
-        (SpriteKey::Walk, &manifest.sprites.walk, "walk"),
-        (SpriteKey::Run, &manifest.sprites.run, "run"),
-        (SpriteKey::Happy, &manifest.sprites.happy, "happy"),
-        (SpriteKey::Jump, &manifest.sprites.jump, "jump"),
-        (SpriteKey::Wink, &manifest.sprites.wink, "wink"),
-        (SpriteKey::Shy, &manifest.sprites.shy, "shy"),
-        (SpriteKey::Pout, &manifest.sprites.pout, "pout"),
-        (SpriteKey::Angry, &manifest.sprites.angry, "angry"),
-        (SpriteKey::Surprised, &manifest.sprites.surprised, "surprised"),
-        (SpriteKey::Cry, &manifest.sprites.cry, "cry"),
-        (SpriteKey::Sleep, &manifest.sprites.sleep, "sleep"),
-        (SpriteKey::Relax, &manifest.sprites.relax, "relax"),
-        (SpriteKey::Drinking, &manifest.sprites.drinking, "drinking"),
-        (SpriteKey::Snack, &manifest.sprites.snack, "snack"),
-        (SpriteKey::Drag, &manifest.sprites.drag, "drag"),
-        (SpriteKey::Fall, &manifest.sprites.fall, "fall"),
-        (SpriteKey::Climb, &manifest.sprites.climb, "climb"),
-        (SpriteKey::Music, &manifest.sprites.music, "music"),
-        (SpriteKey::MusicHype, &manifest.sprites.music_hype, "music_hype"),
-        (SpriteKey::Popcorn, &manifest.sprites.popcorn, "popcorn"),
-        (SpriteKey::Study, &manifest.sprites.study, "study"),
-        (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
-        (SpriteKey::Peek, &manifest.sprites.peek, "peek"),
-        (SpriteKey::Gaming, &manifest.sprites.gaming, "gaming"),
-    ];
+    load_character_with(entry, load_manifest(&entry.dir, &entry.id))
+}
 
-    let mut normal = HashMap::new();
-    let mut flipped = HashMap::new();
-    let mut idle_rgba_cache = None;
+/// Loads a pack using `manifest` instead of the one on disk (live editor previews).
+pub fn load_character_with(
+    entry: &CharacterEntry,
+    manifest: CharacterManifest,
+) -> Option<LoadedCharacter> {
+    let mut sprite_paths = HashMap::new();
+    for &(key, stem) in SpriteKey::ALL {
+        if let Some(full) = find_sprite_file(&entry.dir, manifest.sprites.path(key), stem) {
+            sprite_paths.insert(key, full);
+        }
+    }
 
-    for (key, rel_path, stem) in specs {
-        if let Some(full) = find_sprite_file(&entry.dir, rel_path, stem) {
-            if let Ok(bytes) = fs::read(&full) {
-                if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                    let rgba = dyn_img.to_rgba8();
-                    if *key == SpriteKey::Idle {
-                        idle_rgba_cache = Some(rgba.clone());
+    let mut animations = HashMap::new();
+    for (name, spec) in &manifest.animations {
+        if let Some(key) = SpriteKey::from_name(name) {
+            let frames: Vec<PathBuf> = spec
+                .frames
+                .iter()
+                .filter_map(|rel| {
+                    let direct = entry.dir.join(rel);
+                    if direct.is_file() {
+                        Some(direct)
+                    } else {
+                        None
                     }
-                    if let Some(pm) = rgba_to_pixmap(&rgba) {
-                        let fl = flip_horizontal(&pm);
-                        normal.insert(*key, pm);
-                        flipped.insert(*key, fl);
-                    }
-                }
+                })
+                .collect();
+            if !frames.is_empty() {
+                animations.insert(
+                    key,
+                    LoadedAnimation {
+                        frames,
+                        fps: spec.fps.clamp(0.5, 30.0),
+                    },
+                );
             }
         }
     }
 
-    if !normal.contains_key(&SpriteKey::Idle) {
-        return None;
-    }
+    let idle_path = sprite_paths.get(&SpriteKey::Idle)?;
+    let idle_bytes = fs::read(idle_path).ok()?;
+    let idle_dyn = image::load_from_memory(&idle_bytes).ok()?;
+
+    #[cfg(target_os = "windows")]
+    let tray_rgba_64 = Some(build_tray_rgba_64(&idle_dyn.to_rgba8()));
+
+    let initial_target_px = LoadedCharacter::target_decode_px(manifest.default_size);
+    let idle_pm = dyn_image_to_pixmap(idle_dyn, initial_target_px)?;
 
     Some(LoadedCharacter {
         id: entry.id.clone(),
         manifest,
         dir: entry.dir.clone(),
-        normal,
-        flipped,
-        idle_rgba_cache,
+        sprite_paths,
+        animations,
+        cache: RefCell::new(SpriteCache {
+            target_px: initial_target_px,
+            tick: 0,
+            idle: idle_pm,
+            entries: HashMap::new(),
+        }),
+        #[cfg(target_os = "windows")]
+        tray_rgba_64,
     })
 }
 
@@ -470,10 +791,9 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
 pub fn fallback_builtin_character() -> LoadedCharacter {
     const FALLBACK_IDLE_PNG: &[u8] = include_bytes!("../characters/mochi-cat/sprites/idle.png");
 
-    let (pm, idle_rgba_cache) = image::load_from_memory(FALLBACK_IDLE_PNG)
+    let pm = image::load_from_memory(FALLBACK_IDLE_PNG)
         .ok()
-        .map(|d| d.to_rgba8())
-        .and_then(|rgba| rgba_to_pixmap(&rgba).map(|p| (p, Some(rgba))))
+        .and_then(|d| dyn_image_to_pixmap(d, 256))
         .unwrap_or_else(|| {
             let mut p = Pixmap::new(256, 256).expect("valid pixmap");
             let mut paint = tiny_skia::Paint::default();
@@ -490,14 +810,8 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
                     );
                 }
             }
-            (p, None)
+            p
         });
-
-    let fl = flip_horizontal(&pm);
-    let mut normal = HashMap::new();
-    let mut flipped = HashMap::new();
-    normal.insert(SpriteKey::Idle, pm);
-    flipped.insert(SpriteKey::Idle, fl);
 
     let mut manifest = CharacterManifest::default();
     manifest.name = "Mochi Cat (base)".to_string();
@@ -510,13 +824,21 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         id: "mochi-cat".to_string(),
         manifest,
         dir: PathBuf::new(),
-        normal,
-        flipped,
-        idle_rgba_cache,
+        sprite_paths: HashMap::new(),
+        animations: HashMap::new(),
+        cache: RefCell::new(SpriteCache {
+            target_px: 256,
+            tick: 0,
+            idle: pm,
+            entries: HashMap::new(),
+        }),
+        #[cfg(target_os = "windows")]
+        tray_rgba_64: None,
     }
 }
 
-fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option<PathBuf> {
+/// Resolves the image for a pose: configured path first, then the standard names.
+pub fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option<PathBuf> {
     let direct = char_dir.join(configured_rel);
     if direct.is_file() {
         return Some(direct);
@@ -540,6 +862,32 @@ fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option
     None
 }
 
+fn decode_sprite_pixmap(path: &Path, target_px: u32) -> Option<Pixmap> {
+    let bytes = fs::read(path).ok()?;
+    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    dyn_image_to_pixmap(dyn_img, target_px)
+}
+
+fn dyn_image_to_pixmap(dyn_img: image::DynamicImage, target_px: u32) -> Option<Pixmap> {
+    let resized = if dyn_img.width() > target_px || dyn_img.height() > target_px {
+        dyn_img.resize(target_px, target_px, FilterType::Triangle)
+    } else {
+        dyn_img
+    };
+    let rgba = resized.to_rgba8();
+    rgba_to_pixmap(&rgba)
+}
+
+#[cfg(target_os = "windows")]
+fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let crop_x = (w as f32 * 0.13) as u32;
+    let crop_y = (h as f32 * 0.05) as u32;
+    let crop_s = ((w as f32 * 0.76).min(h as f32 * 0.76) as u32).max(1);
+    let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_s, crop_s).to_image();
+    image::imageops::resize(&cropped, 64, 64, FilterType::Lanczos3)
+}
+
 fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
     let (w, h) = img.dimensions();
     let mut pixmap = Pixmap::new(w, h)?;
@@ -553,23 +901,6 @@ fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
         dst_px[3] = a;
     }
     Some(pixmap)
-}
-
-fn flip_horizontal(src: &Pixmap) -> Pixmap {
-    let w = src.width() as usize;
-    let h = src.height() as usize;
-    let mut dst = Pixmap::new(src.width(), src.height()).expect("valid pixmap size");
-    let s = src.data();
-    let d = dst.data_mut();
-    for y in 0..h {
-        let row = y * w * 4;
-        for x in 0..w {
-            let si = row + x * 4;
-            let di = row + (w - 1 - x) * 4;
-            d[di..di + 4].copy_from_slice(&s[si..si + 4]);
-        }
-    }
-    dst
 }
 
 #[cfg(target_os = "windows")]
@@ -640,5 +971,253 @@ intro = ["Hello!"]
         assert!(parsed.music_silent);
         assert_eq!(parsed.phrases.intro, vec!["Hello!".to_string()]);
         assert_eq!(parsed.sprites.idle, "sprites/idle.png");
+    }
+
+    #[test]
+    fn lazy_cache_loads_only_idle_initially_and_evicts_lru() {
+        let entry = CharacterEntry {
+            id: "rias".to_string(),
+            name: "Rias".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/rias"),
+        };
+        let ch = load_character(&entry).expect("rias character pack should load");
+
+        assert_eq!(ch.cached_sprite_count(), 1, "only Idle should be decoded initially");
+        assert!(
+            ch.approx_sprite_ram_bytes() < 2 * 1024 * 1024,
+            "initial sprite RAM should be < 2 MiB, got {}",
+            ch.approx_sprite_ram_bytes()
+        );
+
+        let keys = [
+            SpriteKey::Blink,
+            SpriteKey::SittingIdle,
+            SpriteKey::Wave,
+            SpriteKey::Walk,
+            SpriteKey::Run,
+            SpriteKey::Happy,
+            SpriteKey::Jump,
+            SpriteKey::Wink,
+            SpriteKey::Shy,
+            SpriteKey::Pout,
+            SpriteKey::Angry,
+            SpriteKey::Surprised,
+        ];
+        for key in keys {
+            ch.with_sprite(key, 195, |pm| {
+                assert!(pm.width() > 0 && pm.height() > 0);
+            });
+        }
+
+        assert!(
+            ch.cached_sprite_count() <= 9,
+            "cache should hold at most 1 pinned Idle + 8 LRU entries, got {}",
+            ch.cached_sprite_count()
+        );
+        assert!(
+            ch.approx_sprite_ram_bytes() < 5 * 1024 * 1024,
+            "sprite RAM after 12 accesses should be < 5 MiB, got {}",
+            ch.approx_sprite_ram_bytes()
+        );
+    }
+
+    #[test]
+    fn resize_updates_target_decode_px_and_redecodes() {
+        let entry = CharacterEntry {
+            id: "rias".to_string(),
+            name: "Rias".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/rias"),
+        };
+        let ch = load_character(&entry).expect("rias character pack should load");
+
+        let small_w = ch.with_sprite(SpriteKey::Idle, 160, |pm| pm.width());
+        assert!(small_w <= 256, "expected width <= 256 at display_size=160, got {small_w}");
+
+        let med_w = ch.with_sprite(SpriteKey::Idle, 340, |pm| pm.width());
+        assert_eq!(
+            med_w,
+            LoadedCharacter::target_decode_px(340),
+            "expected re-decode to target_decode_px(340) at display_size=340"
+        );
+
+        let large_w = ch.with_sprite(SpriteKey::Idle, 360, |pm| pm.width());
+        assert_eq!(large_w, 512, "expected width == 512 at display_size=360");
+    }
+
+    #[test]
+    fn missing_optional_sprites_follow_fallback_chain() {
+        let unique = format!(
+            "chibi_fallback_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let sprites_dir = dir.join("sprites");
+        fs::create_dir_all(&sprites_dir).expect("create temp sprites dir");
+
+        let idle_img = image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]));
+        idle_img
+            .save(sprites_dir.join("idle.png"))
+            .expect("save idle.png");
+
+        let walk_img = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 255, 0, 255]));
+        walk_img
+            .save(sprites_dir.join("walk.png"))
+            .expect("save walk.png");
+
+        let entry = CharacterEntry {
+            id: "partial_test".to_string(),
+            name: "Partial Test".to_string(),
+            dir: dir.clone(),
+        };
+        let ch = load_character(&entry).expect("partial pack should load");
+
+        let run_px = ch.with_sprite(SpriteKey::Run, 195, |pm| pm.data()[0..4].to_vec());
+        assert_eq!(run_px, vec![0, 255, 0, 255], "Run should fall back to Walk");
+
+        let gaming_px = ch.with_sprite(SpriteKey::Gaming, 195, |pm| pm.data()[0..4].to_vec());
+        assert_eq!(
+            gaming_px,
+            vec![255, 0, 0, 255],
+            "Gaming should fall back to Idle when Music is missing"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drx_akali_elite_pack_loads_all_sprites() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
+        let entry = CharacterEntry {
+            id: "drx-akali-elite".to_string(),
+            name: "DRX Akali (Elite)".to_string(),
+            dir: dir.clone(),
+        };
+        let ch = load_character(&entry).expect("drx-akali-elite pack should load");
+        assert_eq!(ch.manifest.name, "DRX Akali (Elite)");
+        assert_eq!(ch.manifest.default_size, 195);
+        assert!(ch.manifest.music_silent);
+
+        let expected_files = [
+            "idle.png",
+            "blink.png",
+            "sitting_idle.png",
+            "wave.png",
+            "walk.png",
+            "run.png",
+            "happy.png",
+            "jump.png",
+            "wink.png",
+            "shy.png",
+            "pout.png",
+            "angry.png",
+            "surprised.png",
+            "sleep.png",
+            "relax.png",
+            "drinking.png",
+            "snack.png",
+            "drag.png",
+            "climb.png",
+            "music.png",
+            "popcorn.png",
+            "study.png",
+            "gaming.png",
+            "dance_1.png",
+            "dance_2.png",
+            "hard_land.png",
+        ];
+        for file in expected_files {
+            let p = dir.join("sprites").join(file);
+            assert!(p.is_file(), "missing sprite file: {}", p.display());
+            let img = image::open(&p).expect("valid PNG sprite");
+            assert_eq!(
+                (img.width(), img.height()),
+                (512, 512),
+                "sprite {file} must be 512x512"
+            );
+        }
+
+        // Verify semantic fallback & lazy decode work cleanly across all keys
+        for key in [
+            SpriteKey::Idle,
+            SpriteKey::Blink,
+            SpriteKey::Wave,
+            SpriteKey::Walk,
+            SpriteKey::Run,
+            SpriteKey::Happy,
+            SpriteKey::Drag,
+            SpriteKey::Fall,
+            SpriteKey::Sleep,
+            SpriteKey::Gaming,
+            SpriteKey::Dance,
+            SpriteKey::HardLand,
+        ] {
+            ch.with_sprite(key, 195, |pm| {
+                assert!(pm.width() > 0 && pm.height() > 0);
+            });
+        }
+
+        // Verify DRX Akali opts into HighDropReaction & multi-frame Dance animation
+        assert!(ch.manifest.supports_high_drop_reaction());
+        assert!(!ch.manifest.high_drop_phrases().is_empty());
+        let frame0 = ch.with_sprite_frame(SpriteKey::Dance, 0.0, 195, |pm| pm.data()[..64].to_vec());
+        let frame1 = ch.with_sprite_frame(SpriteKey::Dance, 0.3, 195, |pm| pm.data()[..64].to_vec());
+        assert_eq!(frame0.len(), 64);
+        assert_eq!(frame1.len(), 64);
+        assert!(ch.cached_sprite_count() <= 9);
+    }
+
+    #[test]
+    fn eco_preset_clamps_decode_size_cache_and_animation() {
+        use crate::config::PerformancePreset;
+        let eco = PerformanceConfig::default().with_preset(PerformancePreset::Eco);
+        let entry = CharacterEntry {
+            id: "drx-akali-elite".to_string(),
+            name: "DRX Akali (Elite)".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite"),
+        };
+        let ch = load_character(&entry).expect("pack should load");
+        let poses = &SpriteKey::ALL[1..12];
+
+        for &(key, _) in poses {
+            ch.with_sprite(key, 360, |pm| assert_eq!(pm.width(), 512));
+        }
+        assert_eq!(ch.cached_sprite_count(), 9);
+
+        for &(key, _) in poses {
+            ch.with_sprite_frame_configured(key, 0.0, 360, &eco, |pm| {
+                assert!(pm.width() <= 256 && pm.height() <= 256);
+            });
+            assert!(ch.cached_sprite_count() <= 1 + 4);
+        }
+
+        let frame = |t: f32, perf: &PerformanceConfig| {
+            ch.with_sprite_frame_configured(SpriteKey::Dance, t, 195, perf, |pm| pm.data().to_vec())
+        };
+        let step = 1.01 / ch.manifest.animations["dance"].fps;
+        assert_eq!(frame(0.0, &eco), frame(step, &eco));
+        let full = PerformanceConfig::default();
+        assert_ne!(frame(0.0, &full), frame(step, &full));
+    }
+
+    #[test]
+    fn every_pose_name_round_trips() {
+        for &(key, stem) in SpriteKey::ALL {
+            assert_eq!(SpriteKey::from_name(stem), Some(key));
+            assert_eq!(
+                CharacterSpritesConfig::default().path(key),
+                format!("sprites/{stem}.png")
+            );
+        }
+    }
+
+    #[test]
+    fn high_drop_capability_is_opt_in_without_breaking_legacy_packs() {
+        let legacy = CharacterManifest::default();
+        assert!(!legacy.supports_high_drop_reaction());
+        assert!(legacy.high_drop_phrases().is_empty());
     }
 }

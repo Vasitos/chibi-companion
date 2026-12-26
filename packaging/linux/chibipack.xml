@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-chibipack">
+    <comment>Chibi Companion character</comment>
+    <comment xml:lang="es">Personaje de Chibi Companion</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="application-x-chibipack"/>
+    <glob pattern="*.chibipack"/>
+  </mime-type>
+</mime-info>

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chibi Companion
+Comment=Customizable native Rust desktop companion
+Exec=/usr/bin/chibi-companion %f
+Icon=chibi-companion
+Terminal=false
+Categories=Utility;Amusement;
+MimeType=application/x-chibipack;
