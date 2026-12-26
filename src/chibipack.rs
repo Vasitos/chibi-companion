@@ -179,6 +179,56 @@ pub fn import_chibipack(pack_path: &Path, characters_dir: &Path) -> Result<PackM
     Ok(meta)
 }
 
+/// Installs a pack under `characters_dir`, atomically replacing an existing character with
+/// the same id (used when upgrading an installed `.chibipack` to a newer version).
+pub fn import_chibipack_replacing(
+    pack_path: &Path,
+    characters_dir: &Path,
+) -> Result<PackMeta, String> {
+    let (meta, mut files) = read_pack(pack_path)?;
+    files.remove(ICON);
+
+    let target = characters_dir.join(&meta.id);
+    let staging = characters_dir.join(format!(".update-{}", std::process::id()));
+    let backup = characters_dir.join(format!(".backup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    let _ = fs::remove_dir_all(&backup);
+
+    if let Err(e) = write_files(&staging, &files) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(trf(
+            "No se pudo instalar en {0}: {1}",
+            &[&characters_dir.display(), &e],
+        ));
+    }
+
+    let had_existing = target.exists();
+    if had_existing {
+        if let Err(e) = fs::rename(&target, &backup) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(trf(
+                "No se pudo instalar en {0}: {1}",
+                &[&characters_dir.display(), &e],
+            ));
+        }
+    }
+
+    if let Err(e) = fs::rename(&staging, &target) {
+        let _ = fs::remove_dir_all(&staging);
+        if had_existing {
+            let _ = fs::rename(&backup, &target);
+        }
+        return Err(trf(
+            "No se pudo instalar en {0}: {1}",
+            &[&characters_dir.display(), &e],
+        ));
+    }
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(meta)
+}
+
 /// Removes an installed character folder while always protecting the last remaining character.
 pub fn uninstall_character(char_id: &str, characters_dir: &Path) -> Result<(), String> {
     validate_id(char_id)?;

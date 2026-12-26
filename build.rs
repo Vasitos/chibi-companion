@@ -23,9 +23,14 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-fn is_excluded_char(id: &str) -> bool {
+fn is_excluded_char(manifest_dir: &Path, id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
-    lower.starts_with('_') || lower.starts_with('.') || lower == "lenis" || lower == "aura"
+    lower.starts_with('_')
+        || lower.starts_with('.')
+        || lower == "lenis"
+        || lower == "aura"
+        || lower == "kiku"
+        || manifest_dir.join("extensions").join(id).is_dir()
 }
 
 fn main() {
@@ -47,7 +52,7 @@ fn main() {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().to_string();
-            if is_excluded_char(&id) {
+            if is_excluded_char(&manifest_dir, &id) {
                 continue;
             }
             println!("cargo:rerun-if-changed={}", path.display());

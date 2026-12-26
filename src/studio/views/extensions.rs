@@ -2,25 +2,29 @@
 //! and user-added external catalogs (HTTPS URLs or local `.json` manifests),
 //! and install `.chibipack` characters with 1-click SHA-256 verification.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use chibi_companion::character::discover_characters;
+use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
-    install_extension, load_catalog, ExtensionCatalog, ExtensionEntry, OFFICIAL_CATALOG_URL,
+    install_extension, is_newer_version, load_catalog, update_extension, ExtensionCatalog,
+    ExtensionEntry, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
 use eframe::egui::{self, RichText, Ui};
 
-use crate::studio::theme_bridge::{color, success};
+use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
 use crate::studio::{Cx, Purpose};
 
 enum BgMsg {
     CatalogsLoaded(Vec<(String, Result<ExtensionCatalog, String>)>),
-    Installed(Result<PackMeta, String>),
+    Installed {
+        is_update: bool,
+        result: Result<PackMeta, String>,
+    },
 }
 
 pub struct Extensions {
@@ -56,17 +60,56 @@ impl Extensions {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
                     BgMsg::CatalogsLoaded(list) => {
+                        let installed = installed_versions(&cx.characters_dir);
+                        let mut updates = Vec::new();
+                        for (_, res) in &list {
+                            if let Ok(cat) = res {
+                                for ext in &cat.extensions {
+                                    if let Some(cur) = installed.get(&ext.id) {
+                                        if is_newer_version(cur, &ext.version) {
+                                            updates.push((
+                                                ext.name.clone(),
+                                                cur.clone(),
+                                                ext.version.clone(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if updates.len() == 1 {
+                            let (name, cur, next) = &updates[0];
+                            cx.toast(trf(
+                                "Actualización disponible para «{0}» (v{1} → v{2})",
+                                &[name, cur, next],
+                            ));
+                        } else if updates.len() > 1 {
+                            cx.toast(trf(
+                                "Hay {0} actualizaciones de personajes disponibles",
+                                &[&updates.len()],
+                            ));
+                        }
                         self.catalogs = list;
                         self.loading = false;
                         finished = true;
                     }
-                    BgMsg::Installed(result) => {
+                    BgMsg::Installed { is_update, result } => {
                         self.installing_id = None;
                         finished = true;
                         match result {
                             Ok(meta) => {
                                 cx.gallery_dirty = true;
-                                cx.toast(trf("«{0}» instalado desde extensiones", &[&meta.name]));
+                                if is_update {
+                                    cx.toast(trf(
+                                        "«{0}» actualizado a v{1}",
+                                        &[&meta.name, &meta.version],
+                                    ));
+                                } else {
+                                    cx.toast(trf(
+                                        "«{0}» instalado desde extensiones",
+                                        &[&meta.name],
+                                    ));
+                                }
                             }
                             Err(e) => cx.error(e),
                         }
@@ -104,7 +147,13 @@ impl Extensions {
         });
     }
 
-    fn start_install(&mut self, entry: ExtensionEntry, characters_dir: PathBuf, ctx: egui::Context) {
+    fn start_install(
+        &mut self,
+        entry: ExtensionEntry,
+        characters_dir: PathBuf,
+        is_update: bool,
+        ctx: egui::Context,
+    ) {
         if self.installing_id.is_some() {
             return;
         }
@@ -113,8 +162,12 @@ impl Extensions {
         self.rx = Some(rx);
         self.installing_id = Some(id.clone());
         std::thread::spawn(move || {
-            let result = install_extension(&entry, &characters_dir);
-            let _ = tx.send(BgMsg::Installed(result));
+            let result = if is_update {
+                update_extension(&entry, &characters_dir)
+            } else {
+                install_extension(&entry, &characters_dir)
+            };
+            let _ = tx.send(BgMsg::Installed { is_update, result });
             ctx.request_repaint();
         });
     }
@@ -154,10 +207,7 @@ impl Extensions {
         });
         ui.add_space(10.0);
 
-        let installed_ids: HashSet<String> = discover_characters(&cx.characters_dir)
-            .into_iter()
-            .map(|c| c.id)
-            .collect();
+        let installed = installed_versions(&cx.characters_dir);
 
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -230,7 +280,7 @@ impl Extensions {
                     return;
                 }
 
-                let mut to_install: Option<ExtensionEntry> = None;
+                let mut to_install: Option<(ExtensionEntry, bool)> = None;
                 for (source, result) in &self.catalogs {
                     card(&p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -331,12 +381,48 @@ impl Extensions {
                                             egui::vec2(action_w, 0.0),
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if installed_ids.contains(&ext.id) {
-                                                    badge(ui, tr("Instalado"), success(&p));
-                                                } else if self.installing_id.as_deref()
+                                                let cur_ver = installed.get(&ext.id);
+                                                let has_update = cur_ver
+                                                    .is_some_and(|v| is_newer_version(v, &ext.version));
+                                                if self.installing_id.as_deref()
                                                     == Some(ext.id.as_str())
                                                 {
-                                                    muted(ui, &p, tr("Instalando…"));
+                                                    muted(
+                                                        ui,
+                                                        &p,
+                                                        if has_update {
+                                                            tr("Actualizando…")
+                                                        } else {
+                                                            tr("Instalando…")
+                                                        },
+                                                    );
+                                                } else if has_update {
+                                                    let enabled = self.installing_id.is_none();
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                                        if let Some(v) = cur_ver {
+                                                            badge(
+                                                                ui,
+                                                                &format!("v{v} → v{}", ext.version),
+                                                                warning(&p),
+                                                            );
+                                                        }
+                                                        if ui
+                                                            .add_enabled_ui(enabled, |ui| {
+                                                                primary(ui, &p, tr("Actualizar"))
+                                                            })
+                                                            .inner
+                                                            .clicked()
+                                                        {
+                                                            to_install = Some((ext.clone(), true));
+                                                        }
+                                                    });
+                                                } else if let Some(v) = cur_ver {
+                                                    badge(
+                                                        ui,
+                                                        &trf("Instalado · v{0}", &[v]),
+                                                        success(&p),
+                                                    );
                                                 } else {
                                                     let enabled = self.installing_id.is_none();
                                                     if ui
@@ -346,7 +432,7 @@ impl Extensions {
                                                         .inner
                                                         .clicked()
                                                     {
-                                                        to_install = Some(ext.clone());
+                                                        to_install = Some((ext.clone(), false));
                                                     }
                                                 }
                                             },
@@ -363,9 +449,19 @@ impl Extensions {
                     ui.add_space(8.0);
                 }
 
-                if let Some(ext) = to_install {
-                    self.start_install(ext, cx.characters_dir.clone(), ui.ctx().clone());
+                if let Some((ext, is_update)) = to_install {
+                    self.start_install(ext, cx.characters_dir.clone(), is_update, ui.ctx().clone());
                 }
             });
     }
+}
+
+fn installed_versions(characters_dir: &std::path::Path) -> HashMap<String, String> {
+    discover_characters(characters_dir)
+        .into_iter()
+        .map(|c| {
+            let ver = load_manifest(&c.dir, &c.id).version;
+            (c.id, ver)
+        })
+        .collect()
 }

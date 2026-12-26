@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::calendar::validate_safe_https_url;
-use crate::chibipack::{import_chibipack, PackMeta};
+use crate::chibipack::{import_chibipack, import_chibipack_replacing, PackMeta};
 use crate::http_client;
 use crate::i18n::{tr, trf};
 
@@ -118,9 +118,40 @@ pub fn load_catalog(source: &str) -> Result<ExtensionCatalog, String> {
     Ok(catalog)
 }
 
+/// Parses a pack version string like `"1.0"`, `"1.2.3"`, or `"v2.1.0"` into `(major, minor, patch)`.
+pub fn parse_pack_version(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// Returns `true` when `available` is strictly newer than `installed`.
+pub fn is_newer_version(installed: &str, available: &str) -> bool {
+    parse_pack_version(available) > parse_pack_version(installed)
+}
+
 /// Downloads (or reads locally), verifies SHA-256 (when provided), and installs a `.chibipack`
 /// extension into `characters_dir`.
 pub fn install_extension(entry: &ExtensionEntry, characters_dir: &Path) -> Result<PackMeta, String> {
+    install_or_replace(entry, characters_dir, false)
+}
+
+/// Downloads (or reads locally), verifies SHA-256 (when provided), and atomically updates an
+/// already-installed `.chibipack` extension in `characters_dir`.
+pub fn update_extension(entry: &ExtensionEntry, characters_dir: &Path) -> Result<PackMeta, String> {
+    install_or_replace(entry, characters_dir, true)
+}
+
+fn install_or_replace(
+    entry: &ExtensionEntry,
+    characters_dir: &Path,
+    replace: bool,
+) -> Result<PackMeta, String> {
     let url = entry.download_url.trim();
     if url.is_empty() {
         return Err(tr("Esta extensión no tiene enlace de descarga").to_string());
@@ -162,7 +193,11 @@ pub fn install_extension(entry: &ExtensionEntry, characters_dir: &Path) -> Resul
     ));
     fs::write(&tmp_path, &bytes)
         .map_err(|e| trf("No se pudo preparar la descarga temporal: {0}", &[&e]))?;
-    let res = import_chibipack(&tmp_path, characters_dir);
+    let res = if replace {
+        import_chibipack_replacing(&tmp_path, characters_dir)
+    } else {
+        import_chibipack(&tmp_path, characters_dir)
+    };
     let _ = fs::remove_file(&tmp_path);
     res
 }
@@ -241,6 +276,32 @@ mod tests {
         let mut tampered = loaded.extensions[0].clone();
         tampered.sha256 = "0000000000000000".into();
         assert!(install_extension(&tampered, &dest).is_err());
+
+        // Version comparison & in-place upgrade to v1.1.0
+        assert!(is_newer_version("1.0", "1.1.0"));
+        assert!(is_newer_version("1.0.0", "v1.0.1"));
+        assert!(!is_newer_version("1.1.0", "1.1.0"));
+        assert!(!is_newer_version("2.0.0", "1.9.9"));
+
+        fs::write(
+            src.join("character.toml"),
+            "name = \"Test Chibi\"\nauthor = \"Tester\"\nversion = \"1.1.0\"\n",
+        )
+        .unwrap();
+        let pack_v2 = root.join("test-chibi-v2.chibipack");
+        export_chibipack(&src, &pack_v2).unwrap();
+        let v2_bytes = fs::read(&pack_v2).unwrap();
+        let mut up_entry = loaded.extensions[0].clone();
+        up_entry.version = "1.1.0".into();
+        up_entry.sha256 = sha256_hex(&v2_bytes);
+        up_entry.download_url = pack_v2.to_string_lossy().to_string();
+        let updated = update_extension(&up_entry, &dest).unwrap();
+        assert_eq!(updated.id, "test-chibi");
+        assert_eq!(updated.version, "1.1.0");
+        assert_eq!(
+            crate::character::load_manifest(&dest.join("test-chibi"), "test-chibi").version,
+            "1.1.0"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -872,7 +872,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Cargando catálogo de extensiones…", "Loading extension catalog…", "拡張カタログを読み込み中…"),
     ("Este catálogo no tiene personajes todavía.", "This catalog has no characters yet.", "このカタログにはまだキャラクターがありません。"),
     ("{0} skins", "{0} skins", "{0} スキン"),
-    ("Instalado", "Installed", "インストール済み"),
+    ("Actualizar", "Update", "更新"),
     ("«{0}» instalado desde extensiones", "“{0}” installed from extensions", "拡張機能から「{0}」をインストールしました"),
     ("La fuente de extensiones está vacía", "The extension source is empty", "拡張ソースが空です"),
     ("No se pudo descargar el catálogo de extensiones", "Could not download the extension catalog", "拡張カタログをダウンロードできませんでした"),
@@ -943,6 +943,11 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Licencia MIT: uso, copia, modificación y distribución libres manteniendo el aviso de autoría.", "MIT License: free to use, copy, modify and distribute while keeping the copyright notice.", "MITライセンス：著作権表示を保持すれば、利用・複製・改変・配布が自由です。"),
     ("Permitido usar únicamente dentro de Chibi Companion. Prohibido usar en otras apps, redistribuir o replicar el personaje.", "Allowed only inside Chibi Companion. Using in other apps, redistributing or replicating the character is prohibited.", "Chibi Companion内でのみ利用可能です。他アプリでの利用・再配布・複製は禁止されています。"),
     ("Permitido usar únicamente dentro de aplicaciones oficiales de Vasitos. Prohibido usar en otras apps, redistribuir o replicar el personaje.", "Allowed only inside official Vasitos apps. Using in other apps, redistributing or replicating the character is prohibited.", "Vasitos公式アプリ内でのみ利用可能です。他アプリでの利用・再配布・複製は禁止されています。"),
+    ("Actualización disponible para «{0}» (v{1} → v{2})", "Update available for “{0}” (v{1} → v{2})", "「{0}」のアップデートがあります（v{1} → v{2}）"),
+    ("Hay {0} actualizaciones de personajes disponibles", "{0} character pack updates available", "{0} 件のキャラクターアップデートがあります"),
+    ("«{0}» actualizado a v{1}", "“{0}” updated to v{1}", "「{0}」を v{1} に更新しました"),
+    ("Actualizando…", "Updating…", "更新中…"),
+    ("Instalado · v{0}", "Installed · v{0}", "導入済み · v{0}"),
 ];
 
 #[cfg(test)]
