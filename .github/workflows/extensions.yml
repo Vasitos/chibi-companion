@@ -1,0 +1,162 @@
+name: Publish Extensions Catalog (Zero-Build)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "extensions/**"
+      - ".github/workflows/extensions.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extensions-catalog
+  cancel-in-progress: false
+
+jobs:
+  publish-catalog:
+    name: Package .chibipack & Update extensions-catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build .chibipack extensions & extensions.json
+        env:
+          REPO: ${{ github.repository }}
+          CATALOG_TAG: extensions-catalog
+        run: |
+          python3 - <<'PYEOF'
+          import hashlib, json, os, pathlib, struct, tomllib, zipfile
+
+          repo = os.environ["REPO"]
+          tag = os.environ["CATALOG_TAG"]
+          out_dir = pathlib.Path("catalog-assets")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          app_icon = pathlib.Path("assets/app-icon.png").read_bytes()
+          catalog_entries = []
+
+          pack_dirs = []
+          for char_dir in sorted(pathlib.Path("characters").iterdir()):
+              if not char_dir.is_dir():
+                  continue
+              cid = char_dir.name
+              if cid.startswith("_") or cid.startswith(".") or cid in ("mochi-cat", "sunny-star"):
+                  continue
+              pack_dirs.append(char_dir)
+          ext_root = pathlib.Path("extensions")
+          if ext_root.is_dir():
+              for ext_dir in sorted(ext_root.iterdir()):
+                  if not ext_dir.is_dir():
+                      continue
+                  cid = ext_dir.name
+                  if cid.startswith("_") or cid.startswith("."):
+                      continue
+                  pack_dirs.append(ext_dir)
+
+          for char_dir in pack_dirs:
+              cid = char_dir.name
+              manifest_path = char_dir / "character.toml"
+              if not manifest_path.is_file():
+                  continue
+              manifest_bytes = manifest_path.read_bytes()
+              manifest = tomllib.loads(manifest_bytes.decode("utf-8"))
+
+              files = {"character.toml": manifest_bytes, "icon.png": app_icon}
+              sprites_dir = char_dir / "sprites"
+              if sprites_dir.is_dir():
+                  for p in sorted(sprites_dir.iterdir()):
+                      if p.is_file() and p.suffix.lower() in (".png", ".webp"):
+                          files[f"sprites/{p.name}"] = p.read_bytes()
+              skins_dir = char_dir / "skins"
+              if skins_dir.is_dir():
+                  for skin in sorted(skins_dir.iterdir()):
+                      if skin.is_dir():
+                          for p in sorted(skin.iterdir()):
+                              if p.is_file() and p.suffix.lower() in (".png", ".webp"):
+                                  files[f"skins/{skin.name}/{p.name}"] = p.read_bytes()
+              theme_dir = char_dir / "theme"
+              if theme_dir.is_dir():
+                  for p in sorted(theme_dir.iterdir()):
+                      if p.is_file() and p.suffix.lower() in (".ttf", ".otf"):
+                          files[f"theme/{p.name}"] = p.read_bytes()
+
+              h = hashlib.sha256()
+              for rel in sorted(files.keys()):
+                  rel_b = rel.encode("utf-8")
+                  data_b = files[rel]
+                  h.update(struct.pack("<Q", len(rel_b)))
+                  h.update(rel_b)
+                  h.update(struct.pack("<Q", len(data_b)))
+                  h.update(data_b)
+              content_sha = h.hexdigest()
+
+              sprite_count = sum(1 for k in files if k.startswith("sprites/") or k.startswith("skins/"))
+              meta = {
+                  "format_version": 1,
+                  "id": cid,
+                  "name": manifest.get("name", cid),
+                  "author": manifest.get("author", "Vasitos"),
+                  "version": str(manifest.get("version", "1.0")),
+                  "sprite_count": sprite_count,
+                  "sha256": content_sha,
+              }
+
+              pack_name = f"{cid}.chibipack"
+              pack_path = out_dir / pack_name
+              with zipfile.ZipFile(pack_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.writestr("pack_meta.json", json.dumps(meta, indent=2))
+                  for rel in sorted(files.keys()):
+                      zf.writestr(rel, files[rel])
+
+              pack_bytes = pack_path.read_bytes()
+              pack_sha = hashlib.sha256(pack_bytes).hexdigest()
+              skins = [s.get("name", s.get("id", "")) for s in manifest.get("skins", []) if isinstance(s, dict)]
+              theme_cfg = manifest.get("theme") if isinstance(manifest.get("theme"), dict) else {}
+              license_cfg = manifest.get("license") if isinstance(manifest.get("license"), dict) else {}
+              catalog_entries.append({
+                  "id": cid,
+                  "name": meta["name"],
+                  "author": meta["author"],
+                  "version": meta["version"],
+                  "description": manifest.get("description", ""),
+                  "sprite_count": sprite_count,
+                  "skins": skins,
+                  "theme_name": str(theme_cfg.get("name", "")),
+                  "license_name": str(license_cfg.get("name", "")),
+                  "license_summary": str(license_cfg.get("summary", "")),
+                  "size_bytes": len(pack_bytes),
+                  "sha256": pack_sha,
+                  "download_url": f"https://github.com/{repo}/releases/download/{tag}/{pack_name}",
+              })
+
+          catalog = {
+              "format_version": 1,
+              "repo_name": "Chibi Companion Official",
+              "release_tag": tag,
+              "extensions": catalog_entries,
+          }
+          (out_dir / "extensions.json").write_text(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(f"Published {len(catalog_entries)} extension packs to catalog-assets/")
+          PYEOF
+
+      - name: Upsert rolling extensions-catalog release (never marks latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CATALOG_TAG: extensions-catalog
+        run: |
+          set -euo pipefail
+          if ! gh release view "${CATALOG_TAG}" >/dev/null 2>&1; then
+            gh release create "${CATALOG_TAG}" \
+              --title "Official Extensions Catalog" \
+              --notes "Rolling catalog of official .chibipack extensions updated independently from app releases." \
+              --prerelease \
+              --latest=false \
+              catalog-assets/*
+          else
+            gh release upload "${CATALOG_TAG}" catalog-assets/* --clobber
+          fi

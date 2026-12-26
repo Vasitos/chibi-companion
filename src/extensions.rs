@@ -13,6 +13,8 @@ use crate::http_client;
 use crate::i18n::{tr, trf};
 
 pub const OFFICIAL_CATALOG_URL: &str =
+    "https://github.com/Vasitos/chibi-companion/releases/download/extensions-catalog/extensions.json";
+const LEGACY_OFFICIAL_CATALOG_URL: &str =
     "https://github.com/Vasitos/chibi-companion/releases/latest/download/extensions.json";
 
 const USER_AGENT: &str = "ChibiCompanion-Extensions/1.0";
@@ -87,6 +89,18 @@ pub fn load_catalog(source: &str) -> Result<ExtensionCatalog, String> {
     let json_text = if trimmed.starts_with("https://") || trimmed.starts_with("HTTPS://") {
         validate_safe_https_url(trimmed)?;
         http_client::get_text(trimmed, USER_AGENT, MAX_CATALOG_BYTES, 15_000)
+            .or_else(|| {
+                if trimmed == OFFICIAL_CATALOG_URL {
+                    http_client::get_text(
+                        LEGACY_OFFICIAL_CATALOG_URL,
+                        USER_AGENT,
+                        MAX_CATALOG_BYTES,
+                        15_000,
+                    )
+                } else {
+                    None
+                }
+            })
             .ok_or_else(|| tr("No se pudo descargar el catálogo de extensiones").to_string())?
     } else if trimmed.starts_with("http://") || trimmed.starts_with("HTTP://") {
         return Err(tr("Solo se permiten catálogos por HTTPS o archivos locales").to_string());
