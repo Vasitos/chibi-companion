@@ -5,7 +5,7 @@ import { CHARACTERS } from '../js/characters.js';
 import { STATES } from '../js/states.js';
 import { buildToml, slug } from '../js/toml.js';
 import { detectPlatform, downloadFor, readManifest, toManifest } from '../js/release.js';
-import { LANGS, STRINGS, STATE_EVENTS, detectLang } from '../js/i18n.js';
+import { LANGS, STRINGS, STATE_EVENTS, CHARACTER_PHRASES, detectLang } from '../js/i18n.js';
 
 const root = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
@@ -86,6 +86,13 @@ const baseKeys = Object.keys(STRINGS.es).sort();
 for (const code of LANGS) {
   assert.deepEqual(Object.keys(STRINGS[code]).sort(), baseKeys, `faltan claves en STRINGS.${code}`);
   for (const s of STATES) assert(STATE_EVENTS[code][s.key], `falta STATE_EVENTS.${code}.${s.key}`);
+}
+for (const code of ['en', 'ja']) {
+  for (const [id, c] of Object.entries(CHARACTERS)) {
+    for (const key of Object.keys(c.phrases)) {
+      assert(CHARACTER_PHRASES[code]?.[id]?.[key]?.length, `falta CHARACTER_PHRASES.${code}.${id}.${key}`);
+    }
+  }
 }
 
 console.log(`Sitio correcto: ${ids.length} ids, ${Object.keys(CHARACTERS).length} personajes, ${LANGS.length} idiomas.`);

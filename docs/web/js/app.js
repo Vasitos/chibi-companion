@@ -821,6 +821,7 @@ setInterval(tellTime, 10000);
 function setLang(next, persist = true) {
   if (!LANGS.includes(next)) return;
   lang = next;
+  chibi.lang = next;
   if (persist) store.set('chibi-lang', next);
   const s = t();
   document.documentElement.lang = next;
@@ -859,6 +860,7 @@ function setLang(next, persist = true) {
   setDocked(chibi.hidden);
   tellTime();
   for (const fn of onLangChange) fn();
+  if (persist) chibi.gesture('wave', 2.2, 'intro', { talk: 4.5 });
 }
 
 for (const b of $$('[data-lang]')) {

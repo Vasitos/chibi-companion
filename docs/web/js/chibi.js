@@ -1,6 +1,7 @@
 // La chibi flotante. Reproduce en el navegador las reglas de src/state.rs: mismas constantes de
 // gravedad, péndulo, caricia, baile y aterrizaje, y mismos perfiles de cuadros por segundo.
 import { CHARACTERS } from './characters.js';
+import { CHARACTER_PHRASES } from './i18n.js';
 
 const GRAVITY = 1650; // px/s²
 const HIGH_DROP_PX = 120;
@@ -21,6 +22,7 @@ const pick = (items) => items[Math.floor(Math.random() * items.length)];
 
 export class Chibi extends EventTarget {
   id = 'drx-akali-elite';
+  lang = 'es';
   preset = 'balanceado';
   base = 'idle';
   hidden = false;
@@ -134,7 +136,7 @@ export class Chibi extends EventTarget {
   }
 
   sayPhrase(key, seconds, ambient) {
-    const lines = this.character.phrases[key];
+    const lines = CHARACTER_PHRASES[this.lang]?.[this.id]?.[key] ?? this.character.phrases[key];
     if (lines?.length) this.say(pick(lines), seconds, ambient);
   }
 
