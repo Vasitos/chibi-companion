@@ -723,16 +723,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout repository for official character extensions
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
       - name: Download all OS build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-
-      - name: Checkout repository for official character extensions
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.commit_sha }}
 
       - name: Build official .chibipack extensions & extensions.json catalog
         env:
@@ -745,6 +745,7 @@ jobs:
           version = os.environ["VERSION"]
           repo = os.environ["REPO"]
           out_dir = pathlib.Path("release-assets")
+          out_dir.mkdir(parents=True, exist_ok=True)
           app_icon = pathlib.Path("assets/app-icon.png").read_bytes()
           catalog_entries = []
 
