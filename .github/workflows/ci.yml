@@ -1,23 +1,49 @@
-name: CI (Windows, macOS & Linux)
+name: CI (Windows & Linux)
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'assets/demos/**'
+      - '.github/workflows/pages.yml'
+      - 'LICENSE'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'assets/demos/**'
+      - '.github/workflows/pages.yml'
+      - 'LICENSE'
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     name: Build & Test (${{ matrix.name }})
+    if: >-
+      github.event_name != 'push' ||
+      (!startsWith(github.event.head_commit.message, 'chore') &&
+       !startsWith(github.event.head_commit.message, 'docs'))
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Windows
-            os: windows-latest
           - name: Ubuntu Linux
             os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+
+    env:
+      # Keep full LTO for release.yml; fast parallel codegen in CI cuts runner minutes by ~60%.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
     steps:
       - name: Checkout repository
@@ -27,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libx11-dev \
             libxext-dev \
@@ -44,5 +70,5 @@ jobs:
       - name: Run unit tests
         run: cargo test
 
-      - name: Build release binary
+      - name: Verify release build
         run: cargo build --release

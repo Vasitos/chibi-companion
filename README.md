@@ -1,8 +1,11 @@
 # Chibi Companion ✨ (Cross-Platform Rust Desktop Companion)
 
-Una compañera de escritorio ligera y nativa para **Windows, macOS y Linux (Ubuntu, Fedora y Arch Linux)**, escrita **100% en Rust** con soporte para **personajes personalizados**, transparencia real de 32 bits, animaciones fluidas con FPS adaptativo y detección inteligente de música, juegos y actividad.
+Una compañera de escritorio ligera y nativa para **Windows y Linux (Ubuntu, Fedora y Arch Linux)** *(compilable también en macOS)*, escrita **100% en Rust** con **Chibi Studio**, soporte para **personajes personalizados (`.chibipack`)**, transparencia real de 32 bits, animaciones fluidas con FPS adaptativo y detección inteligente de música, juegos y actividad.
 
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#inicio-rápido-e-instalación)
+🌐 **Página web oficial y descargas directas:** **[vasitos.github.io/chibi-companion](https://vasitos.github.io/chibi-companion/)** *(ES / EN / 日本語)*
+
+[![Website](https://img.shields.io/badge/web-vasitos.github.io%2Fchibi--companion-ff6b9d)](https://vasitos.github.io/chibi-companion/)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue)](#inicio-rápido-e-instalación)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](#compilar-desde-código-fuente)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -23,7 +26,7 @@ Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin re
 
 | ID | Personaje | Sprites | Descripción |
 | --- | --- | :---: | --- |
-| `drx-akali-elite` | **DRX Akali (Elite)** ⭐ | **14 expresivos** *(+ fallback semántico)* | Chroma Elite Worlds 2022 con paleta dorada, blanca y azul marino, cabello cian y 14 poses clave (`idle`, `blink`, `sitting_idle`, `wave`, `walk`, `run`, `happy`, `jump`, `wink`, `shy`, `surprised`, `drinking`, `drag`, `climb`) con fallback automático para el resto de estados |
+| `drx-akali-elite` | **DRX Akali (Elite)** ⭐ | **26 expresivos** *(+ animaciones y caída alta)* | Chroma Elite Worlds 2022 con paleta dorada, blanca y azul marino, cabello cian, personalidad tsundere fiel al lore, baile multi-cuadro (`[animations]`) y reacción `HighDropReaction` desde ≥ 120 px |
 | `rias` | **Rias** | **27 expresivos** | Cobertura casi completa del estándar: timidez, puchero, enfado, té, galletas, carrera, caída, música, estudio, espía y modo gamer |
 | `reizon` | **Reizon** | **9** | Lobo chibi gris plateado con mechón morado, rayas azules y espíritu gamer |
 | `mochi-cat` | **Mochi Cat** | **15** | Gatito chibi suave con sudadera oscura, audífonos, palomitas y cuaderno de estudio |

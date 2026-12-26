@@ -32,7 +32,13 @@ jobs:
   # =========================================================================
   prepare:
     name: Prepare SemVer Tag & Draft Release
+    if: >-
+      github.event_name != 'push' ||
+      startsWith(github.ref, 'refs/tags/') ||
+      (!startsWith(github.event.head_commit.message, 'chore') &&
+       !startsWith(github.event.head_commit.message, 'docs'))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       should_release: ${{ steps.init.outputs.should_release }}
       version: ${{ steps.init.outputs.version }}
@@ -188,6 +194,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
@@ -244,10 +251,11 @@ jobs:
   # =========================================================================
   # 3. macOS (Universal2 Apple Silicon + Intel .app inside .dmg & .zip)
   # =========================================================================
+  # macOS builds temporarily disabled to conserve GitHub Actions minutes (10x multiplier).
   build-macos:
-    name: Build macOS (Universal2)
+    name: Build macOS (Universal2 — disabled)
     needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
+    if: false
     runs-on: macos-15
     steps:
       - name: Checkout exact commit
@@ -348,6 +356,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
@@ -450,6 +459,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: fedora:latest
     steps:
@@ -482,8 +492,17 @@ jobs:
           PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
-      - name: Run unit tests
-        run: cargo test
+      - name: Cache Cargo registry & release target (Fedora)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/index
+            /root/.cargo/registry/cache
+            /root/.cargo/git/db
+            target/release
+          key: fedora-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora-cargo-
 
       - name: Build release binary
         run: cargo build --release
@@ -573,6 +592,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: archlinux:latest
     steps:
@@ -603,8 +623,17 @@ jobs:
           PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
-      - name: Run unit tests
-        run: cargo test
+      - name: Cache Cargo registry & release target (Arch)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/index
+            /root/.cargo/registry/cache
+            /root/.cargo/git/db
+            target/release
+          key: arch-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            arch-cargo-
 
       - name: Build release binary
         run: cargo build --release
@@ -682,14 +711,14 @@ jobs:
     needs:
       - prepare
       - build-windows
-      - build-macos
       - build-ubuntu
       - build-fedora
       - build-arch
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Download all 5 OS build artifacts
+      - name: Download all OS build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -709,8 +738,6 @@ jobs:
           EXPECTED=(
             "ChibiCompanion-Setup-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
-            "ChibiCompanion-${VERSION}-macos-universal.dmg"
-            "ChibiCompanion-${VERSION}-macos-universal.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"
             "chibi-companion-${RPM_VERSION}-1.fedora.x86_64.rpm"
@@ -769,7 +796,6 @@ jobs:
     needs:
       - prepare
       - build-windows
-      - build-macos
       - build-ubuntu
       - build-fedora
       - build-arch
@@ -780,13 +806,13 @@ jobs:
       (
         needs.prepare.result != 'success' ||
         needs.build-windows.result != 'success' ||
-        needs.build-macos.result != 'success' ||
         needs.build-ubuntu.result != 'success' ||
         needs.build-fedora.result != 'success' ||
         needs.build-arch.result != 'success' ||
         needs.publish.result != 'success'
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Delete partial/draft release & remove Git tag
         env:
@@ -795,7 +821,6 @@ jobs:
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           RES_PREPARE: ${{ needs.prepare.result }}
           RES_WIN: ${{ needs.build-windows.result }}
-          RES_MAC: ${{ needs.build-macos.result }}
           RES_UBUNTU: ${{ needs.build-ubuntu.result }}
           RES_FEDORA: ${{ needs.build-fedora.result }}
           RES_ARCH: ${{ needs.build-arch.result }}
