@@ -30,6 +30,9 @@ pub struct SynthNote {
     pub start_s: f32,
     pub dur_s: f32,
     pub freq_hz: f32,
+    /// Pitch the note slides to by its end; omitted = steady note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_end_hz: Option<f32>,
     pub gain: f32,
     #[serde(default)]
     pub wave: SynthWave,
@@ -84,6 +87,7 @@ fn note(start_s: f32, dur_s: f32, freq_hz: f32, gain: f32, wave: SynthWave) -> S
         start_s,
         dur_s,
         freq_hz,
+        freq_end_hz: None,
         gain,
         wave,
     }

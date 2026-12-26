@@ -5,29 +5,32 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Dos juguetes nuevos: un ovillo que rueda y una regadera para cuidar las plantitas. También se comparten por Chibi Link.",
-  "Los plugins ya pueden saludarte según la hora, en fechas especiales y en tu cumpleaños (ponlo en Chibi Studio, en Extensiones, Módulos). Prueba Saludos por Hora, Kiku Jardinera y Espía de Chats desde Extensiones.",
-  "Akali se ve mucho mejor: rehicimos el recorte de todas sus poses, con ropa, pelo y bordes completos.",
-  "Rias recuperó las medias y el encaje de la falda que faltaban en algunas poses.",
-  "El calendario usa ahora tu hora local en Linux y macOS (antes podía mostrar eventos con la hora corrida)."
+  "Chibi Link ya no confunde a tu amigo contigo: cada persona del grupo tiene su propio chibi, con su nombre, sus mensajes y sus reacciones.",
+  "Si no tienes el personaje de tu amigo y está en Extensiones, se descarga solo mientras están conectados y se borra al terminar, salvo que lo instales.",
+  "Nuevo personaje: Endercito, un enderman bebé hecho en vóxeles, con su propio tema del Nether. Descárgalo desde Extensiones.",
+  "Los personajes ahora pueden tener voz: Endercito no habla, así que hace sus propios vwoops y chirridos cuando sale su burbuja.",
+  "Si prefieres silencio, apaga «Voz del personaje» en Chibi Studio, junto al sonido de alarmas. Tampoco suena durante un Pomodoro con No molestar.",
+  "Los temas con letra propia ya no la pierden al abrir Ajustes."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Two new toys: a rolling yarn ball and a watering can for the plants. They are shared over Chibi Link too.",
-  "Plugins can now greet you by time of day, on special dates and on your birthday (set it in Chibi Studio, under Extensions, Modules). Try Saludos por Hora, Kiku Jardinera and Espía de Chats from Extensions.",
-  "Akali looks much better: every pose was cut out again, with complete clothes, hair and edges.",
-  "Rias got back the socks and skirt lace that were missing in some poses.",
-  "The calendar now uses your local time on Linux and macOS (events could show at a shifted time before)."
+  "Chibi Link no longer mixes your friend up with you: everyone in the group gets their own chibi, with their name, messages and reactions.",
+  "If you do not have your friend's character and it is in Extensions, it is downloaded just while you are connected and deleted afterwards, unless you install it.",
+  "New character: Endercito, a voxel baby enderman with its own Nether theme. Get it from Extensions.",
+  "Characters can now have a voice: Endercito does not talk, so it makes its own vwoops and chirps when its bubble appears.",
+  "Prefer silence? Turn off \"Character voice\" in Chibi Studio, next to the alarm sound. It also stays quiet during a Pomodoro with Do Not Disturb.",
+  "Themes with their own font no longer lose it when you open Settings."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "新しいおもちゃが2つ：転がる毛糸玉と、お花に水をあげるじょうろ。Chibi Link でも一緒に遊べます。",
-  "プラグインが時間帯や特別な日、誕生日（Chibi Studio の拡張機能「モジュール」で設定）に合わせてあいさつできるようになりました。拡張機能から Saludos por Hora、Kiku Jardinera、Espía de Chats を試してみてください。",
-  "アカリの見た目を大幅に改善：全ポーズを切り抜き直し、服・髪・輪郭がきれいになりました。",
-  "リアスの一部ポーズで欠けていた靴下とスカートのレースを直しました。",
-  "Linux と macOS のカレンダーが現地時間で表示されるようになりました（以前は時刻がずれることがありました）。"
+  "Chibi Link で友だちと自分が混ざる問題を直しました。グループの一人ひとりに、名前・メッセージ・リアクションを持つ専用のちびが表示されます。",
+  "友だちのキャラクターを持っていなくても、拡張機能にあれば接続中だけ自動でダウンロードし、終わると削除します（インストールすれば残ります）。",
+  "新キャラクター「Endercito」：ボクセルで作った赤ちゃんエンダーマン。ネザー風の専用テーマ付きです。拡張機能から入手できます。",
+  "キャラクターが声を出せるようになりました。Endercito は言葉を話さず、吹き出しが出るときに独自の鳴き声を出します。",
+  "静かに使いたいときは、Chibi Studio のアラーム音の設定にある「キャラクターの声」をオフにしてください。おやすみモード中のポモドーロでも鳴りません。",
+  "専用フォント付きのテーマで、設定を開くとフォントが元に戻ってしまう問題を直しました。"
 ]

@@ -52,10 +52,10 @@ use crate::dialogs::{
 use crate::dnd::DndController;
 use crate::i18n::{tr, trf};
 use crate::music::WindowsActivityDetector;
-use crate::peer_chibi::PeerChibiModel;
+use crate::peer_chibi::{PeerChibiModel, PeerGroup, PeerSlot};
 use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_character_voice, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
 use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
@@ -214,18 +214,38 @@ impl Drop for DibBuffer {
     }
 }
 
+/// Window and drag state of one friend's chibi.
+#[derive(Default)]
+struct PeerView {
+    hwnd: Option<HWND>,
+    frame: Option<(Renderer, DibBuffer)>,
+    dragging: bool,
+    drag_moved: bool,
+    drag_start_pt: POINT,
+    drag_offset_x: i32,
+    drag_offset_y: i32,
+}
+
+impl Drop for PeerView {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.hwnd.take() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
 struct AppRuntime {
     hwnd: HWND,
-    peer_hwnd: Option<HWND>,
     characters_dir: PathBuf,
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
-    peer_character: Option<LoadedCharacter>,
-    peer_loaded_char_id: String,
     model: CompanionModel,
-    peer_model: PeerChibiModel,
+    peers: PeerGroup<PeerView>,
+    /// Whose right-click menu was opened last.
+    peer_menu_sid: String,
     renderer: Renderer,
-    peer_frame: Option<(Renderer, DibBuffer)>,
     dib: DibBuffer,
     activity: WindowsActivityDetector,
     settings_watcher: SettingsWatcher,
@@ -246,11 +266,6 @@ struct AppRuntime {
     drag_offset_y: i32,
     last_drag_x: i32,
 
-    peer_dragging: bool,
-    peer_drag_moved: bool,
-    peer_drag_start_pt: POINT,
-    peer_drag_offset_x: i32,
-    peer_drag_offset_y: i32,
     group_messages: Vec<GroupMessageEntry>,
     last_group_sig: String,
 }
@@ -333,7 +348,6 @@ pub fn run_app() {
             add_or_update_tray_icon(hwnd, hicon, &character.manifest.name, false);
         }
 
-        let peer_model = PeerChibiModel::new(model.settings.size);
         let dib = DibBuffer::new(w, h);
         let renderer = Renderer::new(w as u32, h as u32);
         let activity = WindowsActivityDetector::start(
@@ -352,16 +366,13 @@ pub fn run_app() {
 
         let runtime = AppRuntime {
             hwnd,
-            peer_hwnd: None,
             characters_dir,
             available_characters,
             character,
-            peer_character: None,
-            peer_loaded_char_id: String::new(),
             model,
-            peer_model,
+            peers: PeerGroup::new(),
+            peer_menu_sid: String::new(),
             renderer,
-            peer_frame: None,
             dib,
             activity,
             settings_watcher: SettingsWatcher::default(),
@@ -380,11 +391,6 @@ pub fn run_app() {
             drag_offset_x: 0,
             drag_offset_y: 0,
             last_drag_x: 0,
-            peer_dragging: false,
-            peer_drag_moved: false,
-            peer_drag_start_pt: POINT::default(),
-            peer_drag_offset_x: 0,
-            peer_drag_offset_y: 0,
             group_messages: Vec::new(),
             last_group_sig: String::new(),
         };
@@ -405,9 +411,6 @@ pub fn run_app() {
 
         APP.with(|cell| {
             if let Some(mut rt) = cell.borrow_mut().take() {
-                if let Some(hwnd) = rt.peer_hwnd.take() {
-                    let _ = DestroyWindow(hwnd);
-                }
                 rt.dnd.disable();
                 rt.calendar.stop();
                 rt.activity.stop();
@@ -575,7 +578,7 @@ unsafe fn on_tick() {
             }
 
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
-            // to the SECOND companion chibi (`peer_model` / `peer_hwnd`)!
+            // to that friend's own chibi in `peers`!
             let act_label = rt.model.current_activity_label();
             let state_key = rt.model.link_state_key();
             rt.link
@@ -599,6 +602,8 @@ unsafe fn on_tick() {
                 }
             }
 
+            // Read before the friend list: a sender is always in it by the time their event is.
+            let events: Vec<_> = std::iter::from_fn(|| rt.link.pop_event()).collect();
             let active_peers = rt.link.active_peers();
             let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
@@ -614,9 +619,10 @@ unsafe fn on_tick() {
                 }
                 rt.model.settings.save();
             }
-            rt.peer_model.sync_peer_status(
+            rt.peers.sync(
                 rt.link.is_connected(),
-                &peer_st,
+                &active_peers,
+                rt.model.settings.size,
                 rt.model.pos_x,
                 rt.model.window_width(),
                 area,
@@ -625,30 +631,29 @@ unsafe fn on_tick() {
             let mut snapshot_dirty = false;
             let announce_enabled =
                 !rt.model.should_dnd() && rt.model.settings.chibi_link.announce_peer_activity;
-            while let Some(ev) = rt.link.pop_event() {
-                let is_chat = ev.is_chat_message;
-                if is_chat {
+            for ev in events {
+                if ev.is_chat_message {
                     rt.group_messages.push(GroupMessageEntry {
                         from: ev.from.clone(),
                         text: ev.text.clone(),
-                        outgoing: false,
+                        outgoing: ev.outgoing,
                     });
                     if rt.group_messages.len() > 30 {
                         rt.group_messages.remove(0);
                     }
                     snapshot_dirty = true;
                 }
-                rt.peer_model.on_incoming_event(
-                    &ev,
-                    rt.model.pos_x,
-                    rt.model.window_width(),
-                    area,
-                    announce_enabled,
-                );
+                if ev.outgoing {
+                    rt.model.say_custom(&ev.text, 6.0);
+                    continue;
+                }
+                if let Some(slot) = rt.peers.get_mut(&ev.sender_sid) {
+                    slot.model.on_incoming_event(&ev, announce_enabled);
+                }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
                     rt.model.spawn_toy(kind, area);
                 }
-                if is_chat && !rt.model.should_dnd() {
+                if ev.is_chat_message && !rt.model.should_dnd() {
                     play_event_sound(
                         rt.model.settings.alarm_sound,
                         &rt.model.settings.custom_alarm_path,
@@ -679,30 +684,17 @@ unsafe fn on_tick() {
                 save_group_snapshot(&snap);
             }
 
-            if rt.peer_model.visible {
-                if rt.peer_hwnd.is_none() {
-                    rt.peer_hwnd = create_peer_window(rt);
+            rt.peers
+                .load_characters(&mut rt.available_characters, &rt.model.settings);
+            for slot in &mut rt.peers.slots {
+                if slot.view.hwnd.is_none() {
+                    slot.view.hwnd =
+                        create_peer_window(&slot.model, rt.model.settings.always_on_top);
                 }
-                if rt.peer_model.char_id != rt.peer_loaded_char_id {
-                    rt.peer_loaded_char_id = rt.peer_model.char_id.clone();
-                    rt.peer_character = find_peer_character(
-                        &rt.available_characters,
-                        &rt.peer_loaded_char_id,
-                        &rt.model.settings,
-                    );
-                }
-                let peer_area = peer_work_area(&rt.peer_model);
-                rt.peer_model
+                let peer_area = peer_work_area(&slot.model);
+                slot.model
                     .tick(dt, peer_area, rt.model.settings.gravity);
-                present_peer_frame(rt);
-            } else if rt.peer_hwnd.is_some() || !rt.peer_loaded_char_id.is_empty() {
-                if let Some(hwnd) = rt.peer_hwnd.take() {
-                    let _ = DestroyWindow(hwnd);
-                }
-                rt.peer_dragging = false;
-                rt.peer_frame = None;
-                rt.peer_character = None;
-                rt.peer_loaded_char_id.clear();
+                present_peer_frame(slot, &rt.model.settings, &rt.character);
             }
 
             if rt.model.settings.weather.enabled {
@@ -739,6 +731,15 @@ unsafe fn on_tick() {
                     rt.model.settings.alarm_volume,
                     SoundEvent::Wellness,
                 );
+            }
+            if rt.model.take_voice() {
+                if let Some(voice) = &rt.character.manifest.voice {
+                    play_character_voice(
+                        voice,
+                        rt.model.settings.alarm_sound,
+                        rt.model.settings.alarm_volume,
+                    );
+                }
             }
             if rt.model.toy_catch_sound_pending {
                 rt.model.toy_catch_sound_pending = false;
@@ -817,7 +818,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
 }
 
 unsafe fn sync_timer(rt: &mut AppRuntime) {
-    let next_ms = rt.peer_model.frame_interval_ms(&rt.model);
+    let next_ms = rt.peers.frame_interval_ms(&rt.model);
     if next_ms != rt.current_timer_ms {
         SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
         rt.current_timer_ms = next_ms;
@@ -1676,9 +1677,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                 return;
             }
             if cmd == CMD_PEER_COME_HERE {
-                rt.peer_model
-                    .place_beside(rt.model.pos_x, rt.model.window_width(), area);
-                rt.peer_model.on_click();
+                let (my_x, my_win_w) = (rt.model.pos_x, rt.model.window_width());
+                if let Some(slot) = rt.peers.get_mut(&rt.peer_menu_sid) {
+                    slot.model.place_beside(my_x, my_win_w, area);
+                    slot.model.on_click();
+                }
                 return;
             }
 
@@ -1803,8 +1806,8 @@ unsafe fn handle_menu_command(cmd: u32) {
                         _ => crate::state::ToyKind::WateringCan,
                     };
                     rt.model.spawn_toy(kind, area);
-                    if rt.peer_model.visible {
-                        rt.peer_model.react_to_toy(kind);
+                    for slot in &mut rt.peers.slots {
+                        slot.model.react_to_toy(kind);
                     }
                     if rt.link.is_connected() {
                         let act = rt.model.current_activity_label().to_string();
@@ -1993,7 +1996,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
-                    if let Some(hwnd) = rt.peer_hwnd {
+                    for hwnd in rt.peers.slots.iter().filter_map(|s| s.view.hwnd) {
                         let _ = SetWindowPos(
                             hwnd, z, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
@@ -2019,20 +2022,16 @@ unsafe fn handle_menu_command(cmd: u32) {
                     let _ = set_autostart_enabled(AUTOSTART_KEY_NAME, !currently);
                 }
                 CMD_SIZE_SM => {
-                    rt.model.set_size(145, area);
-                    rt.peer_model.set_size(145, area);
+                    set_all_sizes(rt, 145, area);
                 }
                 CMD_SIZE_MD => {
-                    rt.model.set_size(190, area);
-                    rt.peer_model.set_size(190, area);
+                    set_all_sizes(rt, 190, area);
                 }
                 CMD_SIZE_LG => {
-                    rt.model.set_size(235, area);
-                    rt.peer_model.set_size(235, area);
+                    set_all_sizes(rt, 235, area);
                 }
                 CMD_SIZE_XL => {
-                    rt.model.set_size(285, area);
-                    rt.peer_model.set_size(285, area);
+                    set_all_sizes(rt, 285, area);
                 }
                 CMD_HOME => {
                     let primary = monitor_work_area(POINT { x: 0, y: 0 });
@@ -2076,7 +2075,14 @@ unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
     monitor_work_area(pt)
 }
 
-/// The friend's chibi can be on another monitor than ours.
+fn set_all_sizes(rt: &mut AppRuntime, px: i32, area: WorkArea) {
+    rt.model.set_size(px, area);
+    for slot in &mut rt.peers.slots {
+        slot.model.set_size(px, area);
+    }
+}
+
+/// A friend's chibi can be on another monitor than ours.
 unsafe fn peer_work_area(peer: &PeerChibiModel) -> WorkArea {
     let pt = POINT {
         x: (peer.pos_x + peer.window_width() as f32 * 0.5).round() as i32,
@@ -2137,24 +2143,9 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
-fn find_peer_character(
-    available: &[CharacterEntry],
-    char_id: &str,
-    settings: &Settings,
-) -> Option<LoadedCharacter> {
-    if char_id.is_empty() {
-        return None;
-    }
-    let target = char_id.to_lowercase();
-    let entry = available
-        .iter()
-        .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)?;
-    load_for_settings(entry, settings)
-}
-
-unsafe fn create_peer_window(rt: &AppRuntime) -> Option<HWND> {
+unsafe fn create_peer_window(model: &PeerChibiModel, always_on_top: bool) -> Option<HWND> {
     let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    if rt.model.settings.always_on_top {
+    if always_on_top {
         style |= WS_EX_TOPMOST;
     }
     let hwnd = CreateWindowExW(
@@ -2162,10 +2153,10 @@ unsafe fn create_peer_window(rt: &AppRuntime) -> Option<HWND> {
         w!("ChibiCompanionPeerWnd"),
         w!("Chibi Link Friend"),
         WS_POPUP,
-        rt.peer_model.pos_x.round() as i32,
-        rt.peer_model.pos_y.round() as i32,
-        rt.peer_model.window_width(),
-        rt.peer_model.window_height(),
+        model.pos_x.round() as i32,
+        model.pos_y.round() as i32,
+        model.window_width(),
+        model.window_height(),
         None,
         None,
         GetModuleHandleW(None).ok()?,
@@ -2175,11 +2166,24 @@ unsafe fn create_peer_window(rt: &AppRuntime) -> Option<HWND> {
     Some(hwnd)
 }
 
-unsafe fn present_peer_frame(rt: &mut AppRuntime) {
-    let Some(hwnd) = rt.peer_hwnd else { return };
-    let w = rt.peer_model.window_width();
-    let h = rt.peer_model.window_height();
-    let (renderer, dib) = rt.peer_frame.get_or_insert_with(|| {
+unsafe fn present_peer_frame(
+    slot: &mut PeerSlot<PeerView>,
+    settings: &Settings,
+    mine: &LoadedCharacter,
+) {
+    let PeerSlot {
+        model,
+        character: Some(character),
+        view,
+        ..
+    } = slot
+    else {
+        return;
+    };
+    let Some(hwnd) = view.hwnd else { return };
+    let w = model.window_width();
+    let h = model.window_height();
+    let (renderer, dib) = view.frame.get_or_insert_with(|| {
         (Renderer::new(w as u32, h as u32), DibBuffer::new(w, h))
     });
     if dib.width != w || dib.height != h {
@@ -2187,18 +2191,16 @@ unsafe fn present_peer_frame(rt: &mut AppRuntime) {
         renderer.resize(w as u32, h as u32);
     }
 
-    let char_ref = rt.peer_character.as_ref().unwrap_or(&rt.character);
     let pal = crate::theme::resolve_palette(
-        rt.model.settings.theme,
-        rt.model.settings.use_character_theme,
-        rt.character.manifest.theme.as_ref(),
+        settings.theme,
+        settings.use_character_theme,
+        mine.manifest.theme.as_ref(),
     );
-    renderer
-        .render_peer(&rt.peer_model, &rt.model.settings, char_ref, pal, dib.slice_mut());
+    renderer.render_peer(model, settings, character, pal, dib.slice_mut());
 
     let dst_pt = POINT {
-        x: rt.peer_model.pos_x.round() as i32,
-        y: rt.peer_model.pos_y.round() as i32,
+        x: model.pos_x.round() as i32,
+        y: model.pos_y.round() as i32,
     };
     let size = SIZE { cx: w, cy: h };
     let src_pt = POINT { x: 0, y: 0 };
@@ -2222,6 +2224,22 @@ unsafe fn present_peer_frame(rt: &mut AppRuntime) {
     );
 }
 
+/// Runs `f` on the friend whose window is `hwnd`.
+unsafe fn with_peer(hwnd: HWND, f: impl FnOnce(&mut AppRuntime, usize)) {
+    APP.with(|cell| {
+        // Destroying a friend's window sends it messages while the app is already borrowed.
+        let Ok(mut app) = cell.try_borrow_mut() else {
+            return;
+        };
+        if let Some(rt) = app.as_mut() {
+            let found = rt.peers.slots.iter().position(|s| s.view.hwnd == Some(hwnd));
+            if let Some(index) = found {
+                f(rt, index);
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn peer_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2233,83 +2251,80 @@ unsafe extern "system" fn peer_wnd_proc(
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             SetCapture(hwnd);
-            APP.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
-                    rt.peer_dragging = true;
-                    rt.peer_drag_moved = false;
-                    rt.peer_drag_start_pt = pt;
-                    rt.peer_drag_offset_x = pt.x - rt.peer_model.pos_x.round() as i32;
-                    rt.peer_drag_offset_y = pt.y - rt.peer_model.pos_y.round() as i32;
-                }
+            with_peer(hwnd, |rt, i| {
+                let PeerSlot { model, view, .. } = &mut rt.peers.slots[i];
+                view.dragging = true;
+                view.drag_moved = false;
+                view.drag_start_pt = pt;
+                view.drag_offset_x = pt.x - model.pos_x.round() as i32;
+                view.drag_offset_y = pt.y - model.pos_y.round() as i32;
             });
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            APP.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
-                    if rt.peer_dragging {
-                        let mut pt = POINT::default();
-                        let _ = GetCursorPos(&mut pt);
-                        let dist = (pt.x - rt.peer_drag_start_pt.x).abs()
-                            + (pt.y - rt.peer_drag_start_pt.y).abs();
-                        if !rt.peer_drag_moved && dist > 6 {
-                            rt.peer_drag_moved = true;
-                            rt.peer_model.on_drag_start();
-                            sync_timer(rt);
-                        }
-                        if rt.peer_drag_moved {
-                            rt.peer_model.pos_x = (pt.x - rt.peer_drag_offset_x) as f32;
-                            rt.peer_model.pos_y = (pt.y - rt.peer_drag_offset_y) as f32;
-                            present_peer_frame(rt);
-                        }
-                    }
+            with_peer(hwnd, |rt, i| {
+                let slot = &mut rt.peers.slots[i];
+                if !slot.view.dragging {
+                    return;
+                }
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let start = slot.view.drag_start_pt;
+                let dist = (pt.x - start.x).abs() + (pt.y - start.y).abs();
+                let starts = !slot.view.drag_moved && dist > 6;
+                if starts {
+                    slot.view.drag_moved = true;
+                    slot.model.on_drag_start();
+                }
+                if slot.view.drag_moved {
+                    slot.model.pos_x = (pt.x - slot.view.drag_offset_x) as f32;
+                    slot.model.pos_y = (pt.y - slot.view.drag_offset_y) as f32;
+                    present_peer_frame(slot, &rt.model.settings, &rt.character);
+                }
+                if starts {
+                    sync_timer(rt);
                 }
             });
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
-            APP.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
-                    if !rt.peer_dragging {
-                        return;
-                    }
-                    rt.peer_dragging = false;
-                    if rt.peer_drag_moved {
-                        let area = peer_work_area(&rt.peer_model);
-                        rt.peer_model
-                            .on_drag_release(area, rt.model.settings.gravity);
-                    } else {
-                        rt.peer_model.on_click();
-                    }
-                    sync_timer(rt);
+            with_peer(hwnd, |rt, i| {
+                let slot = &mut rt.peers.slots[i];
+                if !std::mem::take(&mut slot.view.dragging) {
+                    return;
                 }
+                if slot.view.drag_moved {
+                    let area = peer_work_area(&slot.model);
+                    slot.model
+                        .on_drag_release(area, rt.model.settings.gravity);
+                } else {
+                    slot.model.on_click();
+                }
+                sync_timer(rt);
             });
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             let _ = ReleaseCapture();
-            APP.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
-                    rt.peer_dragging = false;
-                }
-            });
+            with_peer(hwnd, |rt, i| rt.peers.slots[i].view.dragging = false);
             handle_menu_command(CMD_LINK_SEND_MSG);
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            let snap = APP.with(|cell| {
-                cell.borrow().as_ref().map(|rt| {
-                    (
-                        crate::theme::resolve_palette(
-                            rt.model.settings.theme,
-                            rt.model.settings.use_character_theme,
-                            rt.character.manifest.theme.as_ref(),
-                        ),
-                        rt.peer_model.name.clone(),
-                        rt.peer_model.activity_label.clone(),
-                    )
-                })
+            let mut snap = None;
+            with_peer(hwnd, |rt, i| {
+                let friend = &rt.peers.slots[i].model;
+                rt.peer_menu_sid = friend.sid.clone();
+                snap = Some((
+                    crate::theme::resolve_palette(
+                        rt.model.settings.theme,
+                        rt.model.settings.use_character_theme,
+                        rt.character.manifest.theme.as_ref(),
+                    ),
+                    friend.name.clone(),
+                    friend.activity_label.clone(),
+                ));
             });
             if let Some((pal, name, act)) = snap {
                 let mb = ThemedMenuBuilder::begin(pal);

@@ -347,6 +347,14 @@ impl Performance {
             &p,
             tr("Suena al terminar el Pomodoro o el temporizador y con los avisos del calendario."),
         );
+        let mut voice = cx.settings.character_voice;
+        if ui
+            .checkbox(&mut voice, tr("Voz del personaje"))
+            .on_hover_text(tr("Algunos personajes hacen sus propios sonidos al hablar. Usa el volumen de las alarmas."))
+            .changed()
+        {
+            cx.update_settings(|s| s.character_voice = voice);
+        }
         if pick_file {
             let dialog = rfd::AsyncFileDialog::new()
                 .set_title(tr("Elegir sonido de alarma"))

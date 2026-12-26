@@ -242,6 +242,8 @@ pub struct Cx {
     pub updates: UpdateMonitor,
     /// Whether the What's New window is open.
     pub whats_new: bool,
+    /// Whether Japanese text has been shown, so its font must stay loaded.
+    japanese_font: bool,
     toasts: Vec<Toast>,
     /// Label of the running background task or open dialog; one at a time.
     busy: Option<&'static str>,
@@ -271,7 +273,7 @@ impl Cx {
             .as_ref()
             .and_then(|t| t.font.clone());
         if next != prev || next_font != prev_font {
-            let jp = i18n::current() == i18n::Lang::Ja;
+            let jp = self.japanese_font || i18n::current() == i18n::Lang::Ja;
             apply_active_theme(
                 &self.remote.ctx,
                 &self.characters_dir,
@@ -337,7 +339,7 @@ impl Cx {
             || self.settings.active_character != prev_char
             || self.settings.active_theme_pack != prev_pack
         {
-            let jp = i18n::current() == i18n::Lang::Ja;
+            let jp = self.japanese_font || i18n::current() == i18n::Lang::Ja;
             apply_active_theme(
                 &self.remote.ctx,
                 &self.characters_dir,
@@ -474,7 +476,6 @@ struct StudioApp {
     link: views::chibi_link::ChibiLink,
     performance: views::performance::Performance,
     installer: SelfUpdater,
-    japanese_font_checked: bool,
     force_quit: bool,
     was_focused: bool,
     about_open: bool,
@@ -489,13 +490,13 @@ impl StudioApp {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
         let active_character_theme = load_active_theme(&characters_dir, &settings);
-        let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
+        let japanese_font = i18n::current() == i18n::Lang::Ja;
         apply_active_theme(
             &cc.egui_ctx,
             &characters_dir,
             &settings,
             active_character_theme.as_ref(),
-            japanese_font_checked,
+            japanese_font,
         );
 
         let (tx, events) = channel();
@@ -573,6 +574,7 @@ impl StudioApp {
                 gallery_dirty: true,
                 updates,
                 whats_new: false,
+                japanese_font,
                 toasts: Vec::new(),
                 busy: None,
             },
@@ -586,7 +588,6 @@ impl StudioApp {
             editor,
             creator: Default::default(),
             installer: SelfUpdater::default(),
-            japanese_font_checked,
             force_quit: false,
             was_focused: true,
             welcome_open,
@@ -1591,9 +1592,15 @@ impl eframe::App for StudioApp {
         self.tour_modal(ctx);
         self.confirm_leave(ctx);
         self.show_toasts(ctx);
-        if !self.japanese_font_checked && theme_bridge::needs_japanese_font(ctx) {
-            self.japanese_font_checked = true;
-            theme_bridge::add_japanese_font(ctx);
+        if !self.cx.japanese_font && theme_bridge::needs_japanese_font(ctx) {
+            self.cx.japanese_font = true;
+            apply_active_theme(
+                ctx,
+                &self.cx.characters_dir,
+                &self.cx.settings,
+                self.cx.active_character_theme.as_ref(),
+                true,
+            );
             ctx.request_repaint();
         }
         if self.view != View::Editor {

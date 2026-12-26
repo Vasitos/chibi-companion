@@ -6,10 +6,16 @@
 
 use rand::Rng;
 use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::character::SpriteKey;
+use crate::character::{
+    discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
+    CharacterEntry, LoadedCharacter, SpriteKey,
+};
 use crate::chibi_link::{activity_announcement_text, IncomingLinkEvent, PeerStatus};
-use crate::config::PerformanceConfig;
+use crate::config::{PerformanceConfig, Settings};
+use crate::guest_characters::GuestCharacters;
 use crate::i18n::{tr, trf};
 use crate::state::{CompanionModel, Particle, ParticleKind, WorkArea};
 
@@ -30,7 +36,127 @@ fn short_activity(label: &str) -> Option<&str> {
     }
 }
 
+/// One linked friend on screen. `V` is what the platform needs to show and drag them.
+pub struct PeerSlot<V> {
+    pub model: PeerChibiModel,
+    /// Always the friend's own character, or the neutral built-in one while theirs is
+    /// missing; never ours, which would make them look like us.
+    pub character: Option<LoadedCharacter>,
+    loaded_from: Option<PathBuf>,
+    pub view: V,
+}
+
+/// Every linked friend on screen, each with their own chibi, name and messages.
+pub struct PeerGroup<V> {
+    pub slots: Vec<PeerSlot<V>>,
+    guests: GuestCharacters,
+    last_scan: Instant,
+}
+
+impl<V: Default> PeerGroup<V> {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            guests: GuestCharacters::new(crate::process::runtime_dir().join(".link-guests")),
+            last_scan: Instant::now(),
+        }
+    }
+
+    /// Adds, updates and removes chibis so that there is exactly one per friend online.
+    pub fn sync(
+        &mut self,
+        connected: bool,
+        peers: &[PeerStatus],
+        size: i32,
+        my_x: f32,
+        my_win_w: i32,
+        area: WorkArea,
+    ) {
+        let online = |sid: &str| peers.iter().any(|p| p.sid == sid && p.is_online());
+        self.slots.retain(|s| connected && online(&s.model.sid));
+        if !connected {
+            return;
+        }
+        for peer in peers.iter().filter(|p| p.is_online()) {
+            let index = self.slots.iter().position(|s| s.model.sid == peer.sid);
+            let index = index.unwrap_or_else(|| {
+                let mut model = PeerChibiModel::new(size);
+                model.place = (0..)
+                    .find(|n| self.slots.iter().all(|s| s.model.place != *n))
+                    .unwrap_or(0);
+                self.slots.push(PeerSlot {
+                    model,
+                    character: None,
+                    loaded_from: None,
+                    view: V::default(),
+                });
+                self.slots.len() - 1
+            });
+            self.slots[index]
+                .model
+                .sync_peer_status(true, peer, my_x, my_win_w, area);
+        }
+    }
+
+    pub fn get_mut(&mut self, sid: &str) -> Option<&mut PeerSlot<V>> {
+        self.slots.iter_mut().find(|s| s.model.sid == sid)
+    }
+
+    /// Loads each friend's character: the installed one, or a copy borrowed from the
+    /// extension store that is deleted when they leave or once the user installs it.
+    pub fn load_characters(
+        &mut self,
+        available: &mut Vec<CharacterEntry>,
+        settings: &Settings,
+    ) {
+        // Disk is only read while something is borrowed.
+        if self.guests.ids().next().is_some() && self.last_scan.elapsed() >= Duration::from_secs(3)
+        {
+            self.last_scan = Instant::now();
+            let dir = resolve_characters_dir();
+            if self.guests.ids().any(|id| dir.join(id).is_dir()) {
+                *available = discover_characters(&dir);
+            }
+        }
+        let mut borrowed = Vec::new();
+        for slot in &mut self.slots {
+            let id = &slot.model.char_id;
+            let target = id.to_lowercase();
+            let installed = available
+                .iter()
+                .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target);
+            let entry = if installed.is_some() || id.is_empty() {
+                installed
+            } else {
+                borrowed.push(id.clone());
+                self.guests.get(id, &settings.extension_repos)
+            };
+            let dir = entry.map(|e| e.dir.as_path());
+            if slot.character.is_none() || slot.loaded_from.as_deref() != dir {
+                slot.loaded_from = dir.map(Path::to_path_buf);
+                slot.character = Some(
+                    entry
+                        .and_then(|e| load_for_settings(e, settings))
+                        .unwrap_or_else(fallback_builtin_character),
+                );
+            }
+        }
+        self.guests.keep_only(&borrowed);
+    }
+
+    /// Frame interval for all chibis: ours, or faster while any friend is moving.
+    pub fn frame_interval_ms(&self, companion: &CompanionModel) -> u32 {
+        self.slots
+            .iter()
+            .map(|s| s.model.frame_interval_ms(companion))
+            .min()
+            .unwrap_or_else(|| companion.recommended_frame_interval_ms())
+    }
+}
+
 pub struct PeerChibiModel {
+    /// Position beside our chibi: 0 is the nearest left, 1 the nearest right, and so on.
+    pub place: usize,
     pub visible: bool,
     pub initialized_pos: bool,
     pub size: i32,
@@ -81,6 +207,7 @@ pub struct PeerChibiModel {
 impl PeerChibiModel {
     pub fn new(size: i32) -> Self {
         Self {
+            place: 0,
             visible: false,
             initialized_pos: false,
             size,
@@ -147,33 +274,22 @@ impl PeerChibiModel {
     }
 
     pub fn place_beside(&mut self, my_x: f32, my_win_w: i32, area: WorkArea) {
-        self.place_beside_slot(0, my_x, my_win_w, area);
+        self.place_beside_slot(self.place, my_x, my_win_w, area);
     }
 
     /// Places a group member in slot `0..4`, alternating left and right of the main chibi.
     pub fn place_beside_slot(&mut self, slot: usize, my_x: f32, my_win_w: i32, area: WorkArea) {
         let gap = (self.size as f32 * 0.92).max(140.0);
-        let ring = (slot / 2 + 1) as f32;
         let my_cx = my_x + my_win_w as f32 * 0.5;
-        let prefer_left = slot % 2 == 0;
-        let primary_cx = if prefer_left {
-            my_cx - gap * ring
-        } else {
-            my_cx + gap * ring
-        };
-        let alt_cx = if prefer_left {
-            my_cx + gap * ring
-        } else {
-            my_cx - gap * ring
-        };
         let half_w = self.window_width() as f32 * 0.5;
         let min_cx = (area.left - self.pad_x + 8) as f32 + half_w;
         let max_cx = (area.right + self.pad_x - 8) as f32 - half_w;
-        let target_cx = if primary_cx >= min_cx && primary_cx <= max_cx {
-            primary_cx
-        } else {
-            alt_cx
-        };
+        // Near a screen edge only one side has room, so count just the spots that fit.
+        let target_cx = (1..=8)
+            .flat_map(|ring| [my_cx - gap * ring as f32, my_cx + gap * ring as f32])
+            .filter(|cx| (min_cx..=max_cx).contains(cx))
+            .nth(slot)
+            .unwrap_or(my_cx - gap);
         self.pos_x = target_cx - half_w;
         self.pos_y = self.floor_y(area);
         self.stop_falling();
@@ -282,17 +398,8 @@ impl PeerChibiModel {
     pub fn on_incoming_event(
         &mut self,
         ev: &IncomingLinkEvent,
-        my_x: f32,
-        my_win_w: i32,
-        area: WorkArea,
         show_presence_bubble: bool,
     ) {
-        if !self.visible {
-            self.visible = true;
-            self.place_beside(my_x, my_win_w, area);
-            self.visual_opacity = 0.0;
-            self.slide_offset_y = 38.0;
-        }
         if !ev.from.is_empty() {
             self.name = ev.from.clone();
         }
@@ -677,7 +784,6 @@ impl PeerChibiModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     const AREA: WorkArea = WorkArea {
         left: 0,
@@ -708,6 +814,58 @@ mod tests {
         for _ in 0..240 {
             m.tick(DT, AREA, gravity);
         }
+    }
+
+    #[test]
+    fn each_friend_gets_a_separate_chibi_and_only_their_messages() {
+        let friend = |sid: &str, name: &str, char_id: &str| PeerStatus {
+            sid: sid.into(),
+            name: name.into(),
+            char_id: char_id.into(),
+            ..status("Jugando", "gaming")
+        };
+        let mut group = PeerGroup::<()>::new();
+        let mut both = vec![friend("a", "Uebo", ""), friend("b", "Lenis", "")];
+        group.sync(true, &both, 190, 900.0, 342, AREA);
+        assert_eq!(group.slots.len(), 2);
+        assert!((group.slots[0].model.pos_x - group.slots[1].model.pos_x).abs() > 100.0);
+
+        let hello = IncomingLinkEvent {
+            sender_sid: "b".into(),
+            from: "Lenis".into(),
+            outgoing: false,
+            is_chat_message: true,
+            reaction: String::new(),
+            text: "¡Hola!".into(),
+            activity_label: String::new(),
+            char_id: String::new(),
+            state_key: String::new(),
+        };
+        let slot = group.get_mut(&hello.sender_sid).unwrap();
+        slot.model.on_incoming_event(&hello, true);
+        assert!(group.slots[0].model.bubble_text.is_empty());
+        assert_eq!(group.slots[1].model.bubble_text, "¡Hola!");
+        assert_eq!(group.slots[0].model.nameplate(), "Uebo · Jugando");
+
+        // Our chibi lives in a corner by default: there both have to fit on the same side.
+        let mut corner = PeerGroup::<()>::new();
+        corner.sync(true, &both, 190, 1580.0, 342, AREA);
+        let gap = corner.slots[0].model.pos_x - corner.slots[1].model.pos_x;
+        assert!(gap.abs() > 100.0, "friends overlap: {gap}");
+
+        // Without their character, a friend is the neutral chibi, not ours.
+        group.load_characters(&mut Vec::new(), &Settings::default());
+        assert!(group.slots.iter().all(|s| s.character.as_ref().unwrap().id == "mochi-cat"));
+
+        // The one who stays keeps their place, and a newcomer takes the free one.
+        both.remove(0);
+        group.sync(true, &both, 190, 900.0, 342, AREA);
+        both.push(friend("c", "Otra", ""));
+        group.sync(true, &both, 190, 900.0, 342, AREA);
+        let places: Vec<_> = group.slots.iter().map(|s| (s.model.name.as_str(), s.model.place)).collect();
+        assert_eq!(places, [("Lenis", 1), ("Otra", 0)]);
+        group.sync(false, &both, 190, 900.0, 342, AREA);
+        assert!(group.slots.is_empty());
     }
 
     #[test]
@@ -811,6 +969,7 @@ mod tests {
         let message = IncomingLinkEvent {
             sender_sid: "peer1".into(),
             from: "Lenis".into(),
+            outgoing: false,
             is_chat_message: true,
             reaction: String::new(),
             text: "¡Hola!".into(),
@@ -818,7 +977,7 @@ mod tests {
             char_id: "rias".into(),
             state_key: "idle".into(),
         };
-        m.on_incoming_event(&message, 1500.0, 342, AREA, true);
+        m.on_incoming_event(&message, true);
         assert_eq!((m.bubble_text.as_str(), m.nameplate().as_str()), ("¡Hola!", "Lenis"));
         assert!(m.bubble_timer > 0.0);
         assert_eq!(m.current_sprite().0, SpriteKey::Wave);
@@ -827,6 +986,7 @@ mod tests {
         let react = IncomingLinkEvent {
             sender_sid: "peer1".into(),
             from: "Lenis".into(),
+            outgoing: false,
             is_chat_message: false,
             reaction: "heart".into(),
             text: String::new(),
@@ -834,13 +994,14 @@ mod tests {
             char_id: "rias".into(),
             state_key: "happy".into(),
         };
-        m.on_incoming_event(&react, 1500.0, 342, AREA, true);
+        m.on_incoming_event(&react, true);
         assert!(m.bubble_text.contains("Lenis"));
 
         // Activity announcement when friend starts music/gaming/video
         let music = IncomingLinkEvent {
             sender_sid: "peer1".into(),
             from: "Lenis".into(),
+            outgoing: false,
             is_chat_message: false,
             reaction: String::new(),
             text: String::new(),
@@ -848,7 +1009,7 @@ mod tests {
             char_id: "rias".into(),
             state_key: "music".into(),
         };
-        m.on_incoming_event(&music, 1500.0, 342, AREA, true);
+        m.on_incoming_event(&music, true);
         assert!(m.bubble_text.contains("Lenis"));
 
         m.sync_peer_status(false, &status("Jugando", "gaming"), 1500.0, 342, AREA);

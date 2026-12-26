@@ -13,6 +13,7 @@ use tiny_skia::Pixmap;
 
 use crate::config::PerformanceConfig;
 use crate::i18n::tr;
+use crate::sound_packs::SynthNote;
 use crate::theme::CharacterThemeManifest;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_defaults.rs"));
@@ -513,6 +514,14 @@ impl LicensePreset {
     }
 }
 
+/// Sounds a character makes when it speaks one of its own phrases. Each call is a
+/// group of synthesized notes; one is picked at random.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CharacterVoice {
+    pub calls: Vec<Vec<SynthNote>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
@@ -533,6 +542,8 @@ pub struct CharacterManifest {
     pub theme: Option<CharacterThemeManifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<CharacterLicense>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<CharacterVoice>,
 }
 
 impl HighDropReaction for CharacterManifest {
@@ -565,6 +576,7 @@ impl Default for CharacterManifest {
             skins: Vec::new(),
             theme: None,
             license: None,
+            voice: None,
         }
     }
 }
@@ -878,6 +890,23 @@ pub fn ensure_default_characters(characters_dir: &Path) {
 
 /// Locate the `characters/` directory next to the executable, inside a macOS `.app` bundle,
 /// in Linux system package paths (`/usr/share/chibi-companion/characters`), or in CWD.
+/// Writes the bundled character `id` into `dir`. `false` when the app does not ship it.
+pub fn extract_bundled_character(id: &str, dir: &Path) -> bool {
+    let mut found = false;
+    for (rel, bytes) in EMBEDDED_DEFAULT_FILES {
+        let Some(file) = rel.strip_prefix(id).and_then(|r| r.strip_prefix('/')) else {
+            continue;
+        };
+        let dest = dir.join(id).join(file);
+        let parent_ok = dest.parent().is_some_and(|p| fs::create_dir_all(p).is_ok());
+        if !parent_ok || fs::write(&dest, bytes).is_err() {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 pub fn resolve_characters_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {

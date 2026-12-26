@@ -273,6 +273,12 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Archivo: {0}", "File: {0}", "ファイル：{0}"),
     ("No se encuentra «{0}»; mientras tanto sonará Campanita dulce", "Can't find “{0}”; Sweet chime will play instead", "「{0}」が見つかりません。代わりに「やさしいチャイム」が鳴ります"),
     ("Volumen", "Volume", "音量"),
+    ("Voz del personaje", "Character voice", "キャラクターの声"),
+    (
+        "Algunos personajes hacen sus propios sonidos al hablar. Usa el volumen de las alarmas.",
+        "Some characters make their own sounds when they speak. Uses the alarm volume.",
+        "話すときに独自の音を出すキャラクターがいます。音量はアラームと同じです。",
+    ),
     ("Probar sonido", "Test sound", "試聴する"),
     ("Elegir archivo…", "Choose file…", "ファイルを選ぶ…"),
     ("Suena al terminar el Pomodoro o el temporizador y con los avisos del calendario.", "Plays when a Pomodoro or timer ends and for calendar reminders.", "ポモドーロやタイマーの終了時と、カレンダーの通知時に鳴ります。"),

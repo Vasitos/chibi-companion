@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -54,6 +55,9 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(8 * 60);
 const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(45);
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const MAX_SEEN_NONCES: usize = 2048;
+const IDENTITY_FILE: &str = "chibi_link_device";
+const DEVICE_SID_PREFIX: &str = "d-";
+const DEVICE_SID_LEN: usize = 18;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -143,6 +147,8 @@ impl PeerStatus {
 pub struct IncomingLinkEvent {
     pub sender_sid: String,
     pub from: String,
+    /// Our own message, sent from any window of this install and echoed by the relay.
+    pub outgoing: bool,
     pub is_chat_message: bool,
     pub reaction: String,
     pub text: String,
@@ -235,14 +241,15 @@ pub fn publish_one_shot(
     let (topic, key) = derive_topic_and_key(&cfg.pairing_code)?;
     let payload = WirePayload {
         v: 1,
-        sid: random_session_id(),
+        sid: device_sid(&install_identity(), &key),
         name: sanitize_short(&cfg.nickname, 24),
         kind: kind.to_string(),
         act: String::new(),
         text: clean,
         ts: unix_now(),
         char_id: sanitize_short(char_id, 40),
-        state: "wave".to_string(),
+        // Studio does not know the live pose; empty keeps the one friends already see.
+        state: String::new(),
     };
     let wire = encrypt_payload(&key, &payload)
         .ok_or_else(|| tr("No se pudo cifrar el mensaje").to_string())?;
@@ -463,8 +470,117 @@ fn random_session_id() -> String {
     URL_SAFE_NO_PAD.encode(b)
 }
 
+/// Identifies this install on this PC: the same for Studio and the companion and across
+/// restarts, but different on another PC even if the whole app folder was copied there.
+fn install_identity() -> String {
+    let path = crate::process::runtime_file(IDENTITY_FILE);
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        let _ = file.write_all(random_session_id().as_bytes());
+    }
+    let salt = fs::read_to_string(&path).unwrap_or_default();
+    let dir = crate::process::runtime_dir();
+    let dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let machine = std::env::var("COMPUTERNAME")
+        .or_else(|_| fs::read_to_string("/etc/machine-id"))
+        .unwrap_or_default();
+    format!("{salt}\n{}\n{}", machine.trim(), dir.display())
+}
+
+/// Stable sender id. Hashed with the group's key, so it cannot be matched across groups.
+fn device_sid(identity: &str, key: &[u8; 32]) -> String {
+    let mut h = Sha256::new();
+    h.update(b"chibi-link-device-v1:");
+    h.update(key);
+    h.update(identity.as_bytes());
+    format!("{DEVICE_SID_PREFIX}{}", URL_SAFE_NO_PAD.encode(&h.finalize()[..12]))
+}
+
+/// Apps before 3.19 used a new random id for every run and every message from Studio.
+fn is_device_sid(sid: &str) -> bool {
+    sid.len() == DEVICE_SID_LEN && sid.starts_with(DEVICE_SID_PREFIX)
+}
+
+/// Applies a decrypted packet to the list of friends. Returns the event to show, if any,
+/// and whether the sender needs a presence reply. `cached` packets were stored by the relay
+/// before we connected.
+fn receive(
+    peers: &mut BTreeMap<String, PeerStatus>,
+    payload: &WirePayload,
+    my_sid: &str,
+    my_name: &str,
+    cached: bool,
+    max_peers: usize,
+) -> (Option<IncomingLinkEvent>, bool) {
+    let mut sid = sanitize_short(&payload.sid, 32);
+    let mut name = sanitize_short(&payload.name, 24);
+    let text = sanitize_short(&payload.text, 160);
+    let is_chat = payload.kind == "msg" && !text.is_empty();
+    let is_reaction = payload.kind == "react" && !text.is_empty();
+    let mut event = IncomingLinkEvent {
+        sender_sid: sid.clone(),
+        from: name.clone(),
+        outgoing: sid == my_sid,
+        is_chat_message: is_chat,
+        reaction: if is_reaction { text.clone() } else { String::new() },
+        text: if is_chat { text } else { String::new() },
+        activity_label: sanitize_short(&payload.act, 36),
+        char_id: sanitize_short(&payload.char_id, 40),
+        state_key: sanitize_short(&payload.state, 24),
+    };
+    if event.outgoing {
+        return ((is_chat && !cached).then_some(event), false);
+    }
+    if !is_device_sid(&sid) {
+        if cached && name == my_name {
+            return (None, false); // Left by our own older version before the update.
+        }
+        if !peers.contains_key(&sid) {
+            if let Some(known) = peers.values().find(|p| p.is_online() && p.name == name) {
+                sid = known.sid.clone();
+            }
+        }
+    }
+    if name.is_empty() {
+        name = tr("Amigo").to_string();
+    }
+    event.sender_sid = sid.clone();
+    event.from = name.clone();
+
+    peers.retain(|_, p| p.is_online());
+    let was_offline = !peers.contains_key(&sid);
+    if was_offline && peers.len() >= max_peers {
+        // The group is full: their messages still reach the history.
+        return ((is_chat || is_reaction).then_some(event), payload.kind == "hello");
+    }
+    let peer = peers.entry(sid.clone()).or_default();
+    let activity_changed = peer.activity_label != event.activity_label;
+    peer.sid = sid;
+    peer.name = name;
+    for (known, new) in [
+        (&mut peer.activity_label, &event.activity_label),
+        (&mut peer.char_id, &event.char_id),
+        (&mut peer.state_key, &event.state_key),
+    ] {
+        if !new.is_empty() {
+            known.clone_from(new);
+        }
+    }
+    peer.last_seen = Some(Instant::now());
+
+    let announces = matches!(payload.kind.as_str(), "presence" | "hello")
+        && !event.activity_label.is_empty()
+        && (activity_changed || was_offline);
+    let show = is_chat || is_reaction || announces;
+    (show.then_some(event), was_offline || payload.kind == "hello")
+}
+
 pub struct ChibiLinkClient {
     cfg: LinkConfig,
+    identity: String,
     session_id: String,
     topic: Option<String>,
     key: Option<[u8; 32]>,
@@ -490,9 +606,14 @@ pub struct ChibiLinkClient {
 
 impl ChibiLinkClient {
     pub fn new(cfg: LinkConfig) -> Self {
+        Self::with_identity(cfg, install_identity())
+    }
+
+    fn with_identity(cfg: LinkConfig, identity: String) -> Self {
         let mut client = Self {
             cfg: cfg.clone(),
-            session_id: random_session_id(),
+            identity,
+            session_id: String::new(),
             topic: None,
             key: None,
             relay_base: DEFAULT_RELAY_URL.to_string(),
@@ -594,6 +715,7 @@ impl ChibiLinkClient {
         self.relay_base = safe_relay.trim_end_matches('/').to_string();
         self.topic = Some(topic.clone());
         self.key = Some(key);
+        self.session_id = device_sid(&self.identity, &key);
         self.stop_flag = Arc::new(AtomicBool::new(false));
         self.cancel_handle = Arc::new(StreamCancelHandle::new());
 
@@ -641,6 +763,7 @@ impl ChibiLinkClient {
         let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
         let my_sid = self.session_id.clone();
+        let my_name = sanitize_short(&self.cfg.nickname, 24);
         let max_peers_cap = self.cfg.effective_max_peers();
         let relay_https = self.relay_base.clone();
         let relay_ws = if let Some(rest) = relay_https.strip_prefix("https://") {
@@ -654,6 +777,7 @@ impl ChibiLinkClient {
             .spawn(move || {
                 let mut seen_nonces = SeenNonceCache::new();
                 let mut last_msg_id: Option<String> = None;
+                let mut opened_at = 0i64;
                 let mut backoff_ms = 1200u64;
 
                 while !stop_bg.load(Ordering::Relaxed) {
@@ -677,6 +801,7 @@ impl ChibiLinkClient {
                             };
                             if env.event == "open" {
                                 ready_bg.store(true, Ordering::Relaxed);
+                                opened_at = env.time;
                                 // Auto-send a fresh hello whenever the WebSocket opens/recovers
                                 // (e.g. after PC boot Wi-Fi comes up or user toggles online ON)
                                 opened_bg.store(true, Ordering::Relaxed);
@@ -699,103 +824,25 @@ impl ChibiLinkClient {
                             else {
                                 return;
                             };
-                            if payload.sid == my_sid {
+                            let Ok(mut peers) = peers_bg.lock() else {
                                 return;
-                            }
-
-                            let sender_name = sanitize_short(&payload.name, 24);
-                            let display_name = if sender_name.is_empty() {
-                                tr("Amigo").to_string()
-                            } else {
-                                sender_name
                             };
-                            let act = sanitize_short(&payload.act, 36);
-                            let text = sanitize_short(&payload.text, 160);
-                            let char_id = sanitize_short(&payload.char_id, 40);
-                            let state_key = sanitize_short(&payload.state, 24);
-
-                            let sender_sid = sanitize_short(&payload.sid, 32);
-                            let (was_offline, prev_act) = if let Ok(mut map) = peers_bg.lock() {
-                                // Evict stale offline peers if map is at capacity
-                                map.retain(|_, v| v.is_online());
-                                if !map.contains_key(&sender_sid) && map.len() >= max_peers_cap {
-                                    // Group capacity reached; still allow chat events below
-                                    (false, String::new())
-                                } else {
-                                    let entry = map.entry(sender_sid.clone()).or_default();
-                                    let offline = !entry.is_online();
-                                    let old = entry.activity_label.clone();
-                                    entry.sid = sender_sid.clone();
-                                    entry.name = display_name.clone();
-                                    if !act.is_empty() {
-                                        entry.activity_label = act.clone();
-                                    }
-                                    if !char_id.is_empty() {
-                                        entry.char_id = char_id.clone();
-                                    }
-                                    if !state_key.is_empty() {
-                                        entry.state_key = state_key.clone();
-                                    }
-                                    entry.last_seen = Some(Instant::now());
-                                    (offline, old)
-                                }
-                            } else {
-                                (false, String::new())
-                            };
-
-                            // Instant peer discovery: if peer just said hello or came back online,
-                            // schedule a quick presence reply so they see us immediately too!
-                            if payload.kind == "hello" || was_offline {
+                            let (event, reply) = receive(
+                                &mut peers,
+                                &payload,
+                                &my_sid,
+                                &my_name,
+                                env.time < opened_at,
+                                max_peers_cap,
+                            );
+                            drop(peers);
+                            // Schedule a quick presence reply so they see us immediately too!
+                            if reply {
                                 reply_bg.store(true, Ordering::Relaxed);
                             }
-
-                            if payload.kind == "msg" && !text.is_empty() {
-                                if let Ok(mut q) = inbox_bg.lock() {
-                                    if q.len() < 32 {
-                                        q.push_back(IncomingLinkEvent {
-                                            sender_sid,
-                                            from: display_name,
-                                            is_chat_message: true,
-                                            reaction: String::new(),
-                                            text,
-                                            activity_label: act,
-                                            char_id,
-                                            state_key,
-                                        });
-                                    }
-                                }
-                            } else if payload.kind == "react" && !text.is_empty() {
-                                if let Ok(mut q) = inbox_bg.lock() {
-                                    if q.len() < 32 {
-                                        q.push_back(IncomingLinkEvent {
-                                            sender_sid,
-                                            from: display_name,
-                                            is_chat_message: false,
-                                            reaction: text,
-                                            text: String::new(),
-                                            activity_label: act,
-                                            char_id,
-                                            state_key,
-                                        });
-                                    }
-                                }
-                            } else if (payload.kind == "presence" || payload.kind == "hello")
-                                && !act.is_empty()
-                                && (act != prev_act || was_offline)
-                            {
-                                if let Ok(mut q) = inbox_bg.lock() {
-                                    if q.len() < 32 {
-                                        q.push_back(IncomingLinkEvent {
-                                            sender_sid,
-                                            from: display_name,
-                                            is_chat_message: false,
-                                            reaction: String::new(),
-                                            text: String::new(),
-                                            activity_label: act,
-                                            char_id,
-                                            state_key,
-                                        });
-                                    }
+                            if let (Some(event), Ok(mut q)) = (event, inbox_bg.lock()) {
+                                if q.len() < 32 {
+                                    q.push_back(event);
                                 }
                             }
                         },
@@ -1021,6 +1068,64 @@ mod tests {
         assert!(decrypt_payload(&wrong_key, &wire, now, &mut seen2).is_none());
     }
 
+    fn packet(sid: &str, name: &str, kind: &str, text: &str, act: &str) -> WirePayload {
+        WirePayload {
+            v: 1,
+            sid: sid.into(),
+            name: name.into(),
+            kind: kind.into(),
+            act: act.into(),
+            text: text.into(),
+            ts: unix_now(),
+            char_id: "kiku".into(),
+            state: "idle".into(),
+        }
+    }
+
+    #[test]
+    fn our_own_packets_never_become_a_friend() {
+        let key = [7u8; 32];
+        let me = device_sid("my install", &key);
+        assert_eq!(me, device_sid("my install", &key), "same after a restart and in Studio");
+        assert!(is_device_sid(&me) && !is_device_sid(&random_session_id()));
+        assert_ne!(me, device_sid("another install", &key));
+        assert_ne!(me, device_sid("my install", &[8u8; 32]));
+
+        let mut peers = BTreeMap::new();
+        let mut get = |p: &WirePayload, cached| receive(&mut peers, p, &me, "Dave", cached, 4).0;
+        assert!(get(&packet(&me, "Dave", "hello", "", "Jugando"), false).is_none());
+        assert!(get(&packet(&me, "Dave", "msg", "vieja", ""), true).is_none());
+        let echo = get(&packet(&me, "Dave", "msg", "hola", ""), false).unwrap();
+        assert!(echo.outgoing && echo.text == "hola");
+        // Cached by the relay before this PC updated from a version with random ids.
+        assert!(get(&packet("old-random1", "Dave", "hello", "", "Jugando"), true).is_none());
+        assert!(peers.is_empty());
+        // A friend with an old app can share our nickname.
+        receive(&mut peers, &packet("old-random2", "Dave", "hello", "", "Jugando"), &me, "Dave", false, 4);
+        assert_eq!(peers.len(), 1);
+    }
+
+    #[test]
+    fn every_friend_keeps_their_own_name_and_activity() {
+        let key = [7u8; 32];
+        let (a, b) = (device_sid("a", &key), device_sid("b", &key));
+        let mut peers = BTreeMap::new();
+        let mut get = |p: &WirePayload| receive(&mut peers, p, "me", "Dave", false, 3).0;
+        get(&packet(&a, "Mi Chibi", "hello", "", "Jugando"));
+        get(&packet(&b, "Mi Chibi", "hello", "", "Escuchando música"));
+        assert_eq!(get(&packet(&b, "Mi Chibi", "msg", "hola", "")).unwrap().sender_sid, b);
+
+        // An old app changes id on every restart and Studio message: still one friend.
+        get(&packet("old1", "Uebo", "hello", "", "Jugando"));
+        assert_eq!(get(&packet("old2", "Uebo", "msg", "hey", "")).unwrap().sender_sid, "old1");
+        // The group is full now, but the message is not lost.
+        assert!(get(&packet("old3", "Otra", "msg", "hey", "")).is_some());
+
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[&a].activity_label, "Jugando");
+        assert_eq!(peers[&b].activity_label, "Escuchando música");
+    }
+
     #[test]
     fn rejects_weak_pairing_codes() {
         assert!(derive_topic_and_key("12345").is_err());
@@ -1030,20 +1135,20 @@ mod tests {
     #[ignore = "live network roundtrip benchmark against ntfy.sh"]
     fn live_two_peer_e2ee_websocket_roundtrip() {
         let code = generate_pairing_code();
-        let mut alice = ChibiLinkClient::new(LinkConfig {
+        let mut alice = ChibiLinkClient::with_identity(LinkConfig {
             enabled: true,
             nickname: "Alice".into(),
             pairing_code: code.clone(),
             relay_url: DEFAULT_RELAY_URL.into(),
             ..Default::default()
-        });
-        let bob = ChibiLinkClient::new(LinkConfig {
+        }, "alice".into());
+        let bob = ChibiLinkClient::with_identity(LinkConfig {
             enabled: true,
             nickname: "Bob".into(),
             pairing_code: code,
             relay_url: DEFAULT_RELAY_URL.into(),
             ..Default::default()
-        });
+        }, "bob".into());
 
         // Wait up to 6s for both WebSocket streams to open
         let start = Instant::now();

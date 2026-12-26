@@ -270,6 +270,8 @@ pub struct Settings {
     pub alarm_sound: AlarmSoundPreset,
     pub custom_alarm_path: String,
     pub alarm_volume: u8,
+    /// Lets characters with a `[voice]` make their own sounds when they speak.
+    pub character_voice: bool,
     pub calendar_enabled: bool,
     pub calendar_ics_urls: Vec<String>,
     pub calendar_custom_dates: Vec<CustomImportantDate>,
@@ -333,6 +335,7 @@ impl Default for Settings {
             alarm_sound: AlarmSoundPreset::Chime,
             custom_alarm_path: String::new(),
             alarm_volume: 75,
+            character_voice: true,
             calendar_enabled: true,
             calendar_ics_urls: Vec::new(),
             calendar_custom_dates: Vec::new(),
@@ -455,6 +458,7 @@ impl Settings {
         self.alarm_sound = fresh.alarm_sound;
         self.custom_alarm_path = fresh.custom_alarm_path.clone();
         self.alarm_volume = fresh.alarm_volume;
+        self.character_voice = fresh.character_voice;
         self.chibi_link = fresh.chibi_link.clone();
         self.auto_check_updates = fresh.auto_check_updates;
         self.update_check_hours = fresh.update_check_hours;

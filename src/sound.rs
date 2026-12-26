@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::path::Path;
 
+use rand::seq::SliceRandom;
+
+use crate::character::CharacterVoice;
 use crate::i18n::tr;
+use crate::sound_packs::SynthNote;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AlarmSoundPreset {
@@ -126,14 +130,31 @@ pub fn play_sound_pack_manifest(
     if notes.is_empty() {
         return;
     }
+    let vol = (volume_pct.min(100) as f32 / 100.0) * if is_ping { 0.80 } else { 1.0 };
+    spawn_play_wav_bytes(render_synth_notes(notes, vol));
+}
+
+/// Plays one random call of a character's `[voice]`, softer than the alarms.
+pub fn play_character_voice(voice: &CharacterVoice, preset: AlarmSoundPreset, volume_pct: u8) {
+    if preset == AlarmSoundPreset::Silent || volume_pct == 0 {
+        return;
+    }
+    if let Some(call) = voice.calls.choose(&mut rand::thread_rng()) {
+        let vol = volume_pct.min(100) as f32 / 100.0 * 0.6;
+        spawn_play_wav_bytes(render_synth_notes(call, vol));
+    }
+}
+
+fn render_synth_notes(notes: &[SynthNote], vol: f32) -> Vec<u8> {
     let total_secs = notes
         .iter()
         .map(|n| n.start_s + n.dur_s)
         .fold(0.4_f32, f32::max)
         .clamp(0.25, 4.0)
         + 0.06;
-    let tuple_notes: Vec<(f32, f32, f32, f32, WaveKind)> = notes
+    let tuple_notes: Vec<Note> = notes
         .iter()
+        .take(64)
         .map(|n| {
             let wk = match n.wave {
                 crate::sound_packs::SynthWave::Bell => WaveKind::Bell,
@@ -142,12 +163,11 @@ pub fn play_sound_pack_manifest(
                 crate::sound_packs::SynthWave::SoftSquare => WaveKind::SoftSquare,
                 crate::sound_packs::SynthWave::WarmPad => WaveKind::WarmPad,
             };
-            (n.start_s, n.dur_s, n.freq_hz, n.gain, wk)
+            let slide = n.freq_end_hz.map_or(0.0, |end| end - n.freq_hz) / n.dur_s.max(0.01);
+            ((n.start_s, n.dur_s, n.freq_hz, n.gain, wk), slide)
         })
         .collect();
-    let vol = (volume_pct.min(100) as f32 / 100.0) * if is_ping { 0.80 } else { 1.0 };
-    let wav = synthesize_notes(&tuple_notes, total_secs, vol);
-    spawn_play_wav_bytes(wav);
+    synthesize_sliding_notes(&tuple_notes, total_secs, vol)
 }
 
 /// Plays the configured alarm or notification sound asynchronously without blocking the UI.
@@ -269,12 +289,21 @@ enum WaveKind {
     WarmPad,
 }
 
-fn synthesize_notes(notes: &[(f32, f32, f32, f32, WaveKind)], total_secs: f32, vol: f32) -> Vec<u8> {
+type SteadyNote = (f32, f32, f32, f32, WaveKind);
+/// A note plus how fast its pitch slides, in Hz per second.
+type Note = (SteadyNote, f32);
+
+fn synthesize_notes(notes: &[SteadyNote], total_secs: f32, vol: f32) -> Vec<u8> {
+    let steady: Vec<Note> = notes.iter().map(|&n| (n, 0.0)).collect();
+    synthesize_sliding_notes(&steady, total_secs, vol)
+}
+
+fn synthesize_sliding_notes(notes: &[Note], total_secs: f32, vol: f32) -> Vec<u8> {
     const SAMPLE_RATE: u32 = 22_050;
     let total_samples = (total_secs * SAMPLE_RATE as f32).ceil() as usize;
     let mut mix = vec![0.0f32; total_samples];
 
-    for &(start_s, dur_s, freq, gain, kind) in notes {
+    for &((start_s, dur_s, freq, gain, kind), slide) in notes {
         let i0 = (start_s * SAMPLE_RATE as f32) as usize;
         let len = (dur_s * SAMPLE_RATE as f32) as usize;
         for k in 0..len {
@@ -298,7 +327,7 @@ fn synthesize_notes(notes: &[(f32, f32, f32, f32, WaveKind)], total_secs: f32, v
                 }
                 WaveKind::WarmPad => (t / 0.045).min(1.0) * (-t * 2.4).exp(),
             };
-            let phase = TAU * freq * t;
+            let phase = TAU * (freq + slide * t * 0.5) * t;
             let s = match kind {
                 WaveKind::Bell => {
                     phase.sin() * 0.72 + (phase * 2.0).sin() * 0.22 + (phase * 3.0).sin() * 0.06
@@ -504,5 +533,26 @@ mod tests {
             assert_eq!(&wav[8..12], b"WAVE");
             assert_eq!(&wav[36..40], b"data");
         }
+    }
+
+    #[test]
+    fn voice_call_slides_its_pitch_and_survives_bad_values() {
+        let voice: CharacterVoice = toml::from_str(
+            r#"calls = [
+                [{ start_s = 0.0, dur_s = 1.0, freq_hz = 200.0, freq_end_hz = 800.0, gain = 0.5, wave = "soft_square" }],
+                [{ start_s = -5.0, dur_s = 1e30, freq_hz = nan, gain = inf }],
+            ]"#,
+        )
+        .unwrap();
+        let crossings = |pcm: &[u8]| {
+            let s: Vec<bool> = pcm.chunks_exact(2).map(|b| b[1] & 0x80 != 0).collect();
+            s.windows(2).filter(|w| w[0] != w[1]).count()
+        };
+        let wav = render_synth_notes(&voice.calls[0], 1.0);
+        let quarter = 22_050 / 4 * 2;
+        let start = crossings(&wav[44..44 + quarter]);
+        let end = crossings(&wav[44 + quarter * 3 - 1200..44 + quarter * 4 - 1200]);
+        assert!(end > start * 2, "pitch did not rise: {start} -> {end}");
+        assert!(render_synth_notes(&voice.calls[1], 1.0).len() < 200_000);
     }
 }

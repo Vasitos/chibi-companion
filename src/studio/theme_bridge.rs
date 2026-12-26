@@ -55,6 +55,7 @@ fn apply_fonts(ctx: &egui::Context, custom_font: Option<Vec<u8>>, include_japane
                 .font_data
                 .insert("japanese".into(), FontData::from_static(font).into());
             for names in fonts.families.values_mut() {
+                // Before the emoji fonts, which draw the Japanese "！" and "（" as symbols.
                 let pos = names.len().min(if names.first().is_some_and(|n| n == "theme_custom") {
                     2
                 } else {
@@ -88,19 +89,6 @@ pub fn needs_japanese_font(ctx: &egui::Context) -> bool {
                 .is_some_and(|list| list.all_entries().any(|entry| contains_cjk(&entry.shape)))
         })
     })
-}
-
-/// Lets every text show Japanese, such as a character's name, whatever the language is.
-pub fn add_japanese_font(ctx: &egui::Context) {
-    let Some(font) = cjk_font() else { return };
-    let mut fonts = base_fonts();
-    let data = FontData::from_static(font).into();
-    fonts.font_data.insert("japanese".into(), data);
-    for names in fonts.families.values_mut() {
-        // Before the emoji fonts, which draw the Japanese "！" and "（" as symbols.
-        names.insert(1, "japanese".into());
-    }
-    ctx.set_fonts(fonts);
 }
 
 fn style(p: &ThemePalette, corner_radius: Option<u8>) -> Style {

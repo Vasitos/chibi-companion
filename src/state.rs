@@ -235,6 +235,8 @@ pub struct CompanionModel {
     pub toy_catch_sound_pending: bool,
     pub wellness: WellnessTracker,
     pub wellness_sound_pending: bool,
+    voice_pending: bool,
+    last_voice: Option<std::time::Instant>,
     pub weather_kind: Option<WeatherKind>,
     pub weather_polluted: bool,
     pub weather_particle_timer: f32,
@@ -314,6 +316,8 @@ impl CompanionModel {
             toy_catch_sound_pending: false,
             wellness: WellnessTracker::default(),
             wellness_sound_pending: false,
+            voice_pending: false,
+            last_voice: None,
             weather_kind: None,
             weather_polluted: false,
             weather_particle_timer: 0.0,
@@ -389,6 +393,15 @@ impl CompanionModel {
     }
 
     /// True when the companion is completely transparent and not mid-intro fade-in.
+    /// True once per spoken phrase, unless voices are off, the chibi is hidden or
+    /// the user is in a do-not-disturb focus session.
+    pub fn take_voice(&mut self) -> bool {
+        std::mem::take(&mut self.voice_pending)
+            && self.settings.character_voice
+            && !self.is_visually_hidden()
+            && !self.should_dnd()
+    }
+
     pub fn is_visually_hidden(&self) -> bool {
         self.visual_opacity <= 0.002 && self.state != CompanionState::IntroWave
     }
@@ -2278,6 +2291,11 @@ impl CompanionModel {
         let idx = rand::thread_rng().gen_range(0..pool.len());
         self.bubble_text = pool[idx].clone();
         self.bubble_timer = duration;
+        // Repeated pets and clicks change the bubble faster than a call lasts.
+        if self.last_voice.map_or(true, |t| t.elapsed().as_secs() >= 2) {
+            self.last_voice = Some(std::time::Instant::now());
+            self.voice_pending = true;
+        }
     }
 
     pub fn say_custom(&mut self, text: &str, duration: f32) {
@@ -2508,8 +2526,15 @@ mod tests {
         let mut model = CompanionModel::new(Settings::default(), area, &manifest);
         assert!(!model.should_dnd());
 
+        model.visual_opacity = 1.0;
+        model.voice_pending = true;
+        assert!(model.take_voice());
+        assert!(!model.take_voice(), "one sound per phrase");
+
         model.start_pomodoro(area);
         assert!(model.should_dnd());
+        model.voice_pending = true;
+        assert!(!model.take_voice(), "voices stay quiet during focus");
 
         model.toggle_study_pause();
         assert!(!model.should_dnd());

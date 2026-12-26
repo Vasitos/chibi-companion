@@ -44,10 +44,10 @@ use crate::chibi_link::{
 use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
-use crate::peer_chibi::PeerChibiModel;
+use crate::peer_chibi::{PeerGroup, PeerSlot};
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_character_voice, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
 use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
@@ -132,24 +132,28 @@ fn monitor_work_area(mon: &MonitorHandle) -> WorkArea {
     }
 }
 
+/// Window and pointer state of one friend's chibi.
+#[derive(Default)]
+struct PeerView {
+    // Declared before `window`: the surface has to go away first.
+    backend: Option<UnixDisplayBackend>,
+    window: Option<Rc<Window>>,
+    renderer: Option<Renderer>,
+    last_outer_pos: (i32, i32),
+    cursor_local: (f32, f32),
+    /// Where inside the window the left button went down; `None` while it is up.
+    press_local: Option<(f32, f32)>,
+    /// When the window manager took over the drag; `None` if we move the window.
+    wm_drag_since: Option<Instant>,
+}
+
 struct UnixApp {
     tray: Option<TrayHandle>,
     proxy: winit::event_loop::EventLoopProxy<TrayCommand>,
     window: Option<Rc<Window>>,
     backend: Option<UnixDisplayBackend>,
 
-    peer_window: Option<Rc<Window>>,
-    peer_backend: Option<UnixDisplayBackend>,
-    peer_character: Option<LoadedCharacter>,
-    peer_loaded_char_id: String,
-    peer_model: PeerChibiModel,
-    peer_renderer: Option<Renderer>,
-    peer_last_outer_pos: (i32, i32),
-    peer_cursor_local: (f32, f32),
-    /// Where inside the window the left button went down; `None` while it is up.
-    peer_press_local: Option<(f32, f32)>,
-    /// When the window manager took over the drag; `None` if we move the window.
-    peer_wm_drag_since: Option<Instant>,
+    peers: PeerGroup<PeerView>,
     group_messages: Vec<GroupMessageEntry>,
     last_group_sig: String,
 
@@ -206,7 +210,6 @@ impl UnixApp {
         let w = model.window_width().max(1) as u32;
         let h = model.window_height().max(1) as u32;
         let renderer = Renderer::new(w, h);
-        let peer_model = PeerChibiModel::new(model.settings.size);
         let activity = WindowsActivityDetector::start(
             model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
@@ -232,16 +235,7 @@ impl UnixApp {
             proxy,
             window: None,
             backend: None,
-            peer_window: None,
-            peer_backend: None,
-            peer_character: None,
-            peer_loaded_char_id: String::new(),
-            peer_model,
-            peer_renderer: None,
-            peer_last_outer_pos: (0, 0),
-            peer_cursor_local: (0.0, 0.0),
-            peer_press_local: None,
-            peer_wm_drag_since: None,
+            peers: PeerGroup::new(),
             group_messages: Vec::new(),
             last_group_sig: String::new(),
             available_characters,
@@ -281,39 +275,36 @@ impl UnixApp {
             })
     }
 
-    /// The friend's chibi can be on another monitor than ours.
-    fn peer_work_area(&self) -> WorkArea {
-        self.peer_window
-            .as_ref()
-            .and_then(|win| win.current_monitor())
-            .map(|mon| monitor_work_area(&mon))
-            .unwrap_or_else(|| self.current_work_area())
-    }
-
-    fn on_peer_window_event(&mut self, event: WindowEvent) {
+    fn on_peer_window_event(&mut self, index: usize, event: WindowEvent) {
         // Window managers swallow the button release that ends a drag of theirs, so the
         // next pointer event ends it. The delay skips events queued before they took over.
         const WM_TAKEOVER: Duration = Duration::from_millis(150);
-        let wm_drag_over = self
-            .peer_wm_drag_since
+        let fallback_area = self.current_work_area();
+        let gravity = self.model.settings.gravity;
+        let slot = &mut self.peers.slots[index];
+        let wm_drag_over = slot
+            .view
+            .wm_drag_since
             .is_some_and(|since| since.elapsed() > WM_TAKEOVER);
         match event {
-            WindowEvent::RedrawRequested => self.present_peer_frame(),
+            WindowEvent::RedrawRequested => self.present_peer_frame(index),
             WindowEvent::Moved(pos) => {
-                self.peer_last_outer_pos = (pos.x, pos.y);
+                slot.view.last_outer_pos = (pos.x, pos.y);
                 // While falling these are late echoes of our own moves.
-                if self.peer_model.dragging {
-                    self.peer_model.pos_x = pos.x as f32;
-                    self.peer_model.pos_y = pos.y as f32;
+                if slot.model.dragging {
+                    slot.model.pos_x = pos.x as f32;
+                    slot.model.pos_y = pos.y as f32;
                 }
             }
-            WindowEvent::CursorEntered { .. } if wm_drag_over => self.end_peer_drag(),
+            WindowEvent::CursorEntered { .. } if wm_drag_over => {
+                end_peer_drag(slot, fallback_area, gravity)
+            }
             WindowEvent::CursorMoved { position, .. } => {
-                self.peer_cursor_local = (position.x as f32, position.y as f32);
+                slot.view.cursor_local = (position.x as f32, position.y as f32);
                 if wm_drag_over {
-                    self.end_peer_drag();
+                    end_peer_drag(slot, fallback_area, gravity);
                 } else {
-                    self.drag_peer();
+                    drag_peer(slot);
                 }
             }
             WindowEvent::MouseInput {
@@ -321,11 +312,13 @@ impl UnixApp {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => self.peer_press_local = Some(self.peer_cursor_local),
-                ElementState::Released if self.peer_model.dragging => self.end_peer_drag(),
+                ElementState::Pressed => slot.view.press_local = Some(slot.view.cursor_local),
+                ElementState::Released if slot.model.dragging => {
+                    end_peer_drag(slot, fallback_area, gravity)
+                }
                 ElementState::Released => {
-                    if self.peer_press_local.take().is_some() {
-                        self.peer_model.on_click();
+                    if slot.view.press_local.take().is_some() {
+                        slot.model.on_click();
                     }
                 }
             },
@@ -333,57 +326,8 @@ impl UnixApp {
         }
     }
 
-    fn drag_peer(&mut self) {
-        let Some(press) = self.peer_press_local else {
-            return;
-        };
-        let dx = self.peer_cursor_local.0 - press.0;
-        let dy = self.peer_cursor_local.1 - press.1;
-        let (Some(win), Some(backend)) = (&self.peer_window, self.peer_backend.as_mut()) else {
-            return;
-        };
-        let direct_drag = backend.overlay.supports_direct_drag();
-        if !self.peer_model.dragging {
-            if dx.abs() + dy.abs() <= 4.0 {
-                return;
-            }
-            self.peer_model.on_drag_start();
-            if !direct_drag {
-                self.peer_wm_drag_since = Some(Instant::now());
-                let _ = win.drag_window();
-            }
-        }
-        if direct_drag {
-            self.peer_model.pos_x += dx;
-            self.peer_model.pos_y += dy;
-            let target = (
-                self.peer_model.pos_x.round() as i32,
-                self.peer_model.pos_y.round() as i32,
-            );
-            if target != self.peer_last_outer_pos {
-                backend.overlay.set_position(target.0, target.1);
-                self.peer_last_outer_pos = target;
-            }
-        }
-    }
-
-    fn end_peer_drag(&mut self) {
-        self.peer_press_local = None;
-        if self.peer_wm_drag_since.take().is_some() {
-            // The `Moved` events of the drag can still be waiting in the queue.
-            if let Some(Ok(pos)) = self.peer_window.as_ref().map(|w| w.outer_position()) {
-                self.peer_last_outer_pos = (pos.x, pos.y);
-                self.peer_model.pos_x = pos.x as f32;
-                self.peer_model.pos_y = pos.y as f32;
-            }
-        }
-        let area = self.peer_work_area();
-        self.peer_model
-            .on_drag_release(area, self.model.settings.gravity);
-    }
-
     fn frame_interval(&self) -> Duration {
-        Duration::from_millis(self.peer_model.frame_interval_ms(&self.model) as u64)
+        Duration::from_millis(self.peers.frame_interval_ms(&self.model) as u64)
     }
 
     fn execute_menu_action(&mut self, action: MenuAction) {
@@ -475,8 +419,8 @@ impl UnixApp {
             MenuAction::RunPluginCommand(cmd) => self.model.run_plugin_command(&cmd, area),
             MenuAction::SpawnToy(kind) => {
                 self.model.spawn_toy(kind, area);
-                if self.peer_model.visible {
-                    self.peer_model.react_to_toy(kind);
+                for slot in &mut self.peers.slots {
+                    slot.model.react_to_toy(kind);
                 }
                 if self.link.is_connected() {
                     let act = self.model.current_activity_label().to_string();
@@ -651,7 +595,7 @@ impl UnixApp {
             &self.character,
             &self.model,
             &self.link,
-            &self.peer_model.name,
+            &self.model.settings.chibi_link.last_peer_name,
         ));
         let palette = crate::theme::resolve_palette(
             self.model.settings.theme,
@@ -683,69 +627,37 @@ impl UnixApp {
         }
     }
 
-    fn present_peer_frame(&mut self) {
-        if !self.peer_model.visible {
-            return;
-        }
-        let w = self.peer_model.window_width().max(1) as u32;
-        let h = self.peer_model.window_height().max(1) as u32;
-        let renderer = self.peer_renderer.get_or_insert_with(|| Renderer::new(w, h));
-        renderer.resize(w, h);
-
-        let Some(backend) = self.peer_backend.as_mut() else {
-            return;
-        };
-        let target_pos = (
-            self.peer_model.pos_x.round() as i32,
-            self.peer_model.pos_y.round() as i32,
-        );
-        if !self.peer_model.dragging && target_pos != self.peer_last_outer_pos {
-            backend.overlay.set_position(target_pos.0, target_pos.1);
-            self.peer_last_outer_pos = target_pos;
-        }
-
-        let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
+    fn present_peer_frame(&mut self, index: usize) {
         let pal = crate::theme::resolve_palette(
             self.model.settings.theme,
             self.model.settings.use_character_theme,
             self.character.manifest.theme.as_ref(),
         );
-        let model = &self.peer_model;
-        backend.presenter.present(w, h, &mut |buf| {
-            renderer.render_peer_to_argb_u32(model, &self.model.settings, char_ref, pal, buf)
-        });
-    }
-
-    fn ensure_peer_window(&mut self, event_loop: &ActiveEventLoop) {
-        if self.peer_window.is_some() {
+        let PeerSlot {
+            model,
+            character: Some(character),
+            view,
+            ..
+        } = &mut self.peers.slots[index]
+        else {
             return;
+        };
+        let w = model.window_width().max(1) as u32;
+        let h = model.window_height().max(1) as u32;
+        let renderer = view.renderer.get_or_insert_with(|| Renderer::new(w, h));
+        renderer.resize(w, h);
+
+        let Some(backend) = view.backend.as_mut() else {
+            return;
+        };
+        let target_pos = (model.pos_x.round() as i32, model.pos_y.round() as i32);
+        if !model.dragging && target_pos != view.last_outer_pos {
+            backend.overlay.set_position(target_pos.0, target_pos.1);
+            view.last_outer_pos = target_pos;
         }
-        let pw = self.peer_model.window_width().max(1) as u32;
-        let ph = self.peer_model.window_height().max(1) as u32;
-        let mut attrs = WindowAttributes::default()
-            .with_title("Chibi Link Friend")
-            .with_inner_size(PhysicalSize::new(pw, ph))
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false);
-        if self.model.settings.always_on_top {
-            attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
-        }
-        if let Ok(win) = event_loop.create_window(attrs) {
-            let rc = Rc::new(win);
-            let mut backend = create_unix_backend(rc.clone());
-            backend
-                .overlay
-                .configure_overlay(self.model.settings.always_on_top);
-            let init_pos = (
-                self.peer_model.pos_x.round() as i32,
-                self.peer_model.pos_y.round() as i32,
-            );
-            backend.overlay.set_position(init_pos.0, init_pos.1);
-            self.peer_last_outer_pos = init_pos;
-            self.peer_window = Some(rc);
-            self.peer_backend = Some(backend);
-        }
+        backend.presenter.present(w, h, &mut |buf| {
+            renderer.render_peer_to_argb_u32(model, &self.model.settings, character, pal, buf)
+        });
     }
 
     fn cycle_character(&mut self) {
@@ -770,6 +682,93 @@ impl UnixApp {
                 &self.character.manifest,
             );
         }
+    }
+}
+
+/// A friend's chibi can be on another monitor than ours.
+fn peer_work_area(view: &PeerView, fallback: WorkArea) -> WorkArea {
+    view.window
+        .as_ref()
+        .and_then(|win| win.current_monitor())
+        .map(|mon| monitor_work_area(&mon))
+        .unwrap_or(fallback)
+}
+
+fn drag_peer(slot: &mut PeerSlot<PeerView>) {
+    let PeerSlot { model, view, .. } = slot;
+    let Some(press) = view.press_local else {
+        return;
+    };
+    let dx = view.cursor_local.0 - press.0;
+    let dy = view.cursor_local.1 - press.1;
+    let (Some(win), Some(backend)) = (&view.window, view.backend.as_mut()) else {
+        return;
+    };
+    let direct_drag = backend.overlay.supports_direct_drag();
+    if !model.dragging {
+        if dx.abs() + dy.abs() <= 4.0 {
+            return;
+        }
+        model.on_drag_start();
+        if !direct_drag {
+            view.wm_drag_since = Some(Instant::now());
+            let _ = win.drag_window();
+        }
+    }
+    if direct_drag {
+        model.pos_x += dx;
+        model.pos_y += dy;
+        let target = (model.pos_x.round() as i32, model.pos_y.round() as i32);
+        if target != view.last_outer_pos {
+            backend.overlay.set_position(target.0, target.1);
+            view.last_outer_pos = target;
+        }
+    }
+}
+
+fn end_peer_drag(slot: &mut PeerSlot<PeerView>, fallback_area: WorkArea, gravity: bool) {
+    let PeerSlot { model, view, .. } = slot;
+    view.press_local = None;
+    if view.wm_drag_since.take().is_some() {
+        // The `Moved` events of the drag can still be waiting in the queue.
+        if let Some(Ok(pos)) = view.window.as_ref().map(|w| w.outer_position()) {
+            view.last_outer_pos = (pos.x, pos.y);
+            model.pos_x = pos.x as f32;
+            model.pos_y = pos.y as f32;
+        }
+    }
+    model.on_drag_release(peer_work_area(view, fallback_area), gravity);
+}
+
+fn ensure_peer_window(
+    slot: &mut PeerSlot<PeerView>,
+    event_loop: &ActiveEventLoop,
+    always_on_top: bool,
+) {
+    let PeerSlot { model, view, .. } = slot;
+    if view.window.is_some() {
+        return;
+    }
+    let pw = model.window_width().max(1) as u32;
+    let ph = model.window_height().max(1) as u32;
+    let mut attrs = WindowAttributes::default()
+        .with_title("Chibi Link Friend")
+        .with_inner_size(PhysicalSize::new(pw, ph))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false);
+    if always_on_top {
+        attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
+    }
+    if let Ok(win) = event_loop.create_window(attrs) {
+        let rc = Rc::new(win);
+        let mut backend = create_unix_backend(rc.clone());
+        backend.overlay.configure_overlay(always_on_top);
+        let init_pos = (model.pos_x.round() as i32, model.pos_y.round() as i32);
+        backend.overlay.set_position(init_pos.0, init_pos.1);
+        view.last_outer_pos = init_pos;
+        view.window = Some(rc);
+        view.backend = Some(backend);
     }
 }
 
@@ -855,13 +854,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        let is_peer_win = self
-            .peer_window
-            .as_ref()
-            .map(|w| w.id() == window_id)
-            .unwrap_or(false);
-        if is_peer_win {
-            self.on_peer_window_event(event);
+        let peer = self
+            .peers
+            .slots
+            .iter()
+            .position(|s| s.view.window.as_ref().is_some_and(|w| w.id() == window_id));
+        if let Some(index) = peer {
+            self.on_peer_window_event(index, event);
             return;
         }
 
@@ -905,7 +904,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         &self.character,
                         &self.model,
                         &self.link,
-                        &self.peer_model.name,
+                        &self.model.settings.chibi_link.last_peer_name,
                     );
                     let changed =
                         self.menu
@@ -997,7 +996,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             &self.character,
                             &self.model,
                             &self.link,
-                            &self.peer_model.name,
+                            &self.model.settings.chibi_link.last_peer_name,
                         );
                         let action = self.menu.on_left_click(
                             self.cursor_local.0,
@@ -1316,6 +1315,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             self.link
                 .maybe_publish_presence(act_label, &self.character.id, state_key);
 
+            // Read before the friend list: a sender is always in it by the time their event is.
+            let events: Vec<_> = std::iter::from_fn(|| self.link.pop_event()).collect();
             let active_peers = self.link.active_peers();
             let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
@@ -1331,9 +1332,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
                 self.model.settings.save();
             }
-            self.peer_model.sync_peer_status(
+            self.peers.sync(
                 self.link.is_connected(),
-                &peer_st,
+                &active_peers,
+                self.model.settings.size,
                 self.model.pos_x,
                 self.model.window_width(),
                 area,
@@ -1341,30 +1343,29 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             let mut snapshot_dirty = false;
             let announce_enabled =
                 !self.model.should_dnd() && self.model.settings.chibi_link.announce_peer_activity;
-            while let Some(ev) = self.link.pop_event() {
-                let is_chat = ev.is_chat_message;
-                if is_chat {
+            for ev in events {
+                if ev.is_chat_message {
                     self.group_messages.push(GroupMessageEntry {
                         from: ev.from.clone(),
                         text: ev.text.clone(),
-                        outgoing: false,
+                        outgoing: ev.outgoing,
                     });
                     if self.group_messages.len() > 30 {
                         self.group_messages.remove(0);
                     }
                     snapshot_dirty = true;
                 }
-                self.peer_model.on_incoming_event(
-                    &ev,
-                    self.model.pos_x,
-                    self.model.window_width(),
-                    area,
-                    announce_enabled,
-                );
+                if ev.outgoing {
+                    self.model.say_custom(&ev.text, 6.0);
+                    continue;
+                }
+                if let Some(slot) = self.peers.get_mut(&ev.sender_sid) {
+                    slot.model.on_incoming_event(&ev, announce_enabled);
+                }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
                     self.model.spawn_toy(kind, area);
                 }
-                if is_chat && !self.model.should_dnd() {
+                if ev.is_chat_message && !self.model.should_dnd() {
                     play_event_sound(
                         self.model.settings.alarm_sound,
                         &self.model.settings.custom_alarm_path,
@@ -1395,32 +1396,17 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 save_group_snapshot(&snap);
             }
 
-            if self.peer_model.visible {
-                self.ensure_peer_window(event_loop);
-                if self.peer_model.char_id != self.peer_loaded_char_id {
-                    self.peer_loaded_char_id = self.peer_model.char_id.clone();
-                    let target = self.peer_loaded_char_id.to_lowercase();
-                    self.peer_character = self
-                        .available_characters
-                        .iter()
-                        .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)
-                        .and_then(|entry| load_for_settings(entry, &self.model.settings));
+            self.peers.load_characters(
+                &mut self.available_characters,
+                &self.model.settings,
+            );
+            for slot in &mut self.peers.slots {
+                ensure_peer_window(slot, event_loop, self.model.settings.always_on_top);
+                let peer_area = peer_work_area(&slot.view, area);
+                slot.model.tick(dt, peer_area, self.model.settings.gravity);
+                if let Some(win) = &slot.view.window {
+                    win.request_redraw();
                 }
-                let peer_area = self.peer_work_area();
-                self.peer_model
-                    .tick(dt, peer_area, self.model.settings.gravity);
-                if let Some(pw) = &self.peer_window {
-                    pw.request_redraw();
-                }
-            } else if self.peer_window.is_some() || !self.peer_loaded_char_id.is_empty() {
-                self.peer_character = None;
-                self.peer_loaded_char_id.clear();
-                self.peer_renderer = None;
-                self.peer_last_outer_pos = (0, 0);
-                self.peer_backend = None;
-                self.peer_window = None;
-                self.peer_press_local = None;
-                self.peer_wm_drag_since = None;
             }
 
             if self.model.settings.weather.enabled {
@@ -1457,6 +1443,15 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     self.model.settings.alarm_volume,
                     SoundEvent::Wellness,
                 );
+            }
+            if self.model.take_voice() {
+                if let Some(voice) = &self.character.manifest.voice {
+                    play_character_voice(
+                        voice,
+                        self.model.settings.alarm_sound,
+                        self.model.settings.alarm_volume,
+                    );
+                }
             }
             if self.model.toy_catch_sound_pending {
                 self.model.toy_catch_sound_pending = false;

@@ -17,6 +17,7 @@
 - `src/main.rs`: CLI entrypoint & mode dispatch (`Studio` vs `--companion`).
 - `src/state.rs`: companion state machine (`CompanionModel`), physics (`clock_dt` vs `phys_dt` split), adaptive FPS tiers, Pomodoro/Timer/Stopwatch, particles, and optional `HighDropReaction`.
 - `src/character.rs`: character discovery, `character.toml` manifest, semantic sprite fallback chain, multi-frame `[animations]`, lazy LRU `SpriteCache`, and `HighDropReaction` opt-in capability trait.
+- `src/chibi_link.rs` + `src/peer_chibi.rs` + `src/guest_characters.rs`: E2EE Chibi Link. The sender id is stable per install (Studio and companion share it); `PeerGroup` keeps one chibi per friend for both window backends, and characters that are not installed are borrowed into `.link-guests/` and deleted when the friend leaves.
 - `src/renderer.rs`: `tiny-skia` software renderer, Transform-based horizontal flip, word-wrapping speech bubbles, bounded `fontdue` `GlyphCache` (`MAX_GLYPH_CACHE = 256`), and peer chibi rendering.
 - `src/window.rs`: Windows native transparent layered window (`UpdateLayeredWindow`) + Win32 tray/menu. **Never break Windows compilation or Win32 APIs when editing Linux/Unix code.**
 - `src/window_unix.rs` + `src/platform/` + `src/unix_menu.rs`: SOLID cross-platform Unix layer (`wayland.rs` `Argb8888` + `org_kde_plasma_shell` `Onscreendisplay` + direct drag; `softbuffer_backend.rs` fallback; themed right-click context menu).
