@@ -50,12 +50,15 @@ const old = [
   'ChibiCompanion-v9.1.0-macos-universal.zip', 'ChibiCompanion-v9.1.0-windows-x86_64.zip', 'SHA256SUMS.txt',
 ];
 const exe = 'ChibiCompanion-v9.1.0-windows-x86_64.exe';
+const portable = 'ChibiCompanion-Portable-v9.1.0-windows-x86_64.exe';
 const setup = 'ChibiCompanion-Setup-v9.1.0-windows-x86_64.exe';
 const dmg = 'ChibiCompanion-v9.1.0-macos-universal.dmg';
 const pick = (platform, ...names) => downloadFor(platform, readManifest(toManifest(release(...names))).assets)?.replace(base, '');
 assert.equal(pick('windows', ...old), old[6]);
 assert.equal(pick('windows', ...old, exe), exe);
 assert.equal(pick('windows', ...old, exe, setup), setup);
+assert.equal(pick('windows_portable', ...old), old[6]);
+assert.equal(pick('windows_portable', ...old, portable, setup), portable);
 assert.equal(pick('macos', ...old), old[5]);
 assert.equal(pick('macos', ...old, dmg), dmg);
 assert.equal(pick('ubuntu', ...old), old[2]);

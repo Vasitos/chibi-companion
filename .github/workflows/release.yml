@@ -220,7 +220,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows installer (.exe) & self-updating portable .zip (Mochi + Sunny default)
+      - name: Package Windows installer (.exe), single-file Portable .exe & portable .zip (Mochi + Sunny default)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -237,12 +237,15 @@ jobs:
           & $iscc "/DAppVersion=$env:PKG_VERSION" "/DStage=$PWD\dist\ChibiCompanion" "/O$PWD\dist" "/FChibiCompanion-Setup-$env:VERSION-windows-x86_64" "packaging\windows\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
-          # Portable ZIP includes portable.marker so settings/data/characters stay self-contained
+          # Single-file self-contained Portable .exe (Mochi + Sunny embedded inside!)
+          $portableExe = "dist/ChibiCompanion-Portable-$env:VERSION-windows-x86_64.exe"
+          Copy-Item "target/release/ChibiCompanion.exe" $portableExe
+          # Portable ZIP kept for legacy auto-updater compatibility
           Set-Content -Path "$stage/portable.marker" -Value "Chibi Companion Portable Mode" -NoNewline
           $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
           Remove-Item -Recurse -Force $stage
-          Get-Item $zip, $setup
+          Get-Item $zip, $setup, $portableExe
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -843,6 +846,7 @@ jobs:
 
           EXPECTED=(
             "ChibiCompanion-Setup-${VERSION}-windows-x86_64.exe"
+            "ChibiCompanion-Portable-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"

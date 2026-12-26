@@ -13,6 +13,8 @@ use tiny_skia::Pixmap;
 
 use crate::config::PerformanceConfig;
 use crate::i18n::tr;
+
+include!(concat!(env!("OUT_DIR"), "/embedded_defaults.rs"));
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -698,14 +700,37 @@ impl LoadedCharacter {
     }
 }
 
+/// Unpacks the embedded default characters (`mochi-cat` and `sunny-star`) into `characters_dir`
+/// when no valid characters exist yet (e.g. first launch of a single-file Portable `.exe`).
+/// Never overwrites or re-creates characters the user intentionally edited or uninstalled.
+pub fn ensure_default_characters(characters_dir: &Path) {
+    if !discover_characters(characters_dir).is_empty() {
+        return;
+    }
+    if fs::create_dir_all(characters_dir).is_err() {
+        return;
+    }
+    for (rel, bytes) in EMBEDDED_DEFAULT_FILES {
+        let dest = characters_dir.join(rel);
+        if dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&dest, bytes);
+    }
+}
+
 /// Locate the `characters/` directory next to the executable, inside a macOS `.app` bundle,
 /// in Linux system package paths (`/usr/share/chibi-companion/characters`), or in CWD.
 pub fn resolve_characters_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            if crate::config::is_portable_dir(dir) {
+            if crate::config::is_portable_exe(&exe) {
                 let portable_chars = dir.join("characters");
                 let _ = fs::create_dir_all(&portable_chars);
+                ensure_default_characters(&portable_chars);
                 return portable_chars;
             }
             let candidate = dir.join("characters");

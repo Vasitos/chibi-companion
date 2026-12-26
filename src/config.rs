@@ -12,10 +12,22 @@ pub fn is_portable_dir(dir: &Path) -> bool {
     dir.join(PORTABLE_MARKER).is_file()
 }
 
+/// True when the executable sits next to `portable.marker` OR its filename contains `"portable"`
+/// (e.g. `ChibiCompanion-Portable-v3.13.0-windows-x86_64.exe`), so single-file portable `.exe`
+/// builds work out-of-the-box without needing a ZIP or marker file.
+pub fn is_portable_exe(exe: &Path) -> bool {
+    let by_name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().contains("portable"))
+        .unwrap_or(false);
+    by_name || exe.parent().map(is_portable_dir).unwrap_or(false)
+}
+
 pub fn is_portable_mode() -> bool {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(is_portable_dir))
+        .map(|exe| is_portable_exe(&exe))
         .unwrap_or(false)
 }
 
@@ -248,6 +260,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) fn settings_path_for_exe(exe: &Path) -> Option<PathBuf> {
+        let dir = exe.parent()?;
+        if is_portable_exe(exe) {
+            let data_dir = dir.join("data");
+            if fs::create_dir_all(&data_dir).is_ok() {
+                return Some(data_dir.join("settings.json"));
+            }
+        }
+        Self::settings_path_for_exe_dir(dir)
+    }
+
     pub(crate) fn settings_path_for_exe_dir(dir: &Path) -> Option<PathBuf> {
         if is_portable_dir(dir) {
             let data_dir = dir.join("data");
@@ -266,10 +289,8 @@ impl Settings {
 
     pub fn settings_path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Some(path) = Self::settings_path_for_exe_dir(dir) {
-                    return path;
-                }
+            if let Some(path) = Self::settings_path_for_exe(&exe) {
+                return path;
             }
         }
         #[cfg(target_os = "windows")]
@@ -545,6 +566,15 @@ mod tests {
             Some(dir.join("data").join("settings.json"))
         );
         assert!(dir.join("data").is_dir());
+
+        // Single-file portable .exe works even without portable.marker
+        let _ = fs::remove_file(dir.join(PORTABLE_MARKER));
+        let portable_exe = dir.join("ChibiCompanion-Portable-v3.13.0-windows-x86_64.exe");
+        assert!(is_portable_exe(&portable_exe));
+        assert_eq!(
+            Settings::settings_path_for_exe(&portable_exe),
+            Some(dir.join("data").join("settings.json"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

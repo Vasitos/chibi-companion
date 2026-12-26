@@ -889,6 +889,7 @@ document.addEventListener('click', (e) => {
   const note = $('#cta-note');
   const picker = $('#platform');
   const distros = $$('#distro button');
+  const winModes = $$('#win-mode button');
   const detected = detectPlatform(navigator);
   const fileName = (url) => decodeURIComponent(url.split('/').pop());
   const ext = (url) => url.match(/\.(pkg\.tar\.zst|\w+)$/)[0];
@@ -896,10 +897,13 @@ document.addEventListener('click', (e) => {
   let release = null;
   let chosen = Boolean(detected);
   let distro = 'ubuntu';
-  const platform = () => (picker.value === 'linux' ? distro : picker.value);
+  let winMode = 'windows';
+  const platform = () => (picker.value === 'linux' ? distro : picker.value === 'windows' ? winMode : picker.value);
   const say = (text) => { for (const n of [note, $('#dl-status')]) n.textContent = text; };
 
   function paintChoice() {
+    $('#win-mode').hidden = picker.value !== 'windows';
+    for (const b of winModes) b.setAttribute('aria-pressed', String(b.dataset.win === winMode));
     $('#distro').hidden = picker.value !== 'linux';
     for (const b of distros) b.setAttribute('aria-pressed', String(b.dataset.distro === distro));
     if (!release || !chosen) {
@@ -920,6 +924,22 @@ document.addEventListener('click', (e) => {
     paintChoice();
     for (const name of Object.keys(PLATFORMS)) {
       const list = $(`.dl [data-platform="${name}"]`);
+      if (!list) continue;
+      if (name === 'windows') {
+        const instUrl = downloadFor('windows', release.assets);
+        const portUrl = downloadFor('windows_portable', release.assets);
+        const items = [];
+        if (instUrl) {
+          items.push(el('li', {}, el('a', { href: instUrl, title: fileName(instUrl) },
+            el('span', { textContent: t().winInstallerBtn(ext(instUrl)) }))));
+        }
+        if (portUrl && portUrl !== instUrl) {
+          items.push(el('li', {}, el('a', { href: portUrl, title: fileName(portUrl) },
+            el('span', { textContent: t().winPortableBtn(ext(portUrl)) }))));
+        }
+        list.replaceChildren(...(items.length ? items : [el('li', {}, el('p', { textContent: t().dlUnavailable }))]));
+        continue;
+      }
       const url = downloadFor(name, release.assets);
       const text = url && (list.closest('[data-os=linux]') ? ext(url) : t().dlBtn(ext(url)));
       list.replaceChildren(el('li', {}, url
@@ -942,6 +962,7 @@ document.addEventListener('click', (e) => {
   onLangChange.push(() => (release ? renderReleaseGrid() : paintChoice()));
 
   picker.addEventListener('change', () => { chosen = true; paintChoice(); });
+  for (const b of winModes) b.addEventListener('click', () => { winMode = b.dataset.win; chosen = true; paintChoice(); });
   for (const b of distros) b.addEventListener('click', () => { distro = b.dataset.distro; paintChoice(); });
 
   // El archivo baja sin salir de la página, aunque se pulse antes de conocer la versión.

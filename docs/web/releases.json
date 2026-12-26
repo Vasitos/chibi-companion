@@ -5,6 +5,7 @@
   "assets": {
     "windows_installer": null,
     "windows_portable": null,
+    "windows_portable_zip": null,
     "windows_exe": null,
     "macos_dmg": null,
     "macos_zip": null,
