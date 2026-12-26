@@ -30,6 +30,7 @@ pub enum MenuPage {
     Themes,
     Sounds,
     Gestures,
+    Toys,
     ChibiLink,
     Settings,
     Pace,
@@ -50,6 +51,7 @@ pub enum MenuAction {
     SelectTheme(ThemeId),
     SelectSound(AlarmSoundPreset),
     TriggerGesture(CompanionState, bool),
+    SpawnToy(crate::state::ToyKind),
     SetSize(i32),
     SetActionPace(ActionPace),
     ToggleAutoMusic,
@@ -164,6 +166,7 @@ impl UnixContextMenu {
             MenuPage::Themes => tr("Tema y paleta"),
             MenuPage::Sounds => tr("Sonidos y alarmas"),
             MenuPage::Gestures => tr("Gestos y poses"),
+            MenuPage::Toys => tr("Juguetes y juegos"),
             MenuPage::ChibiLink => "Chibi Link",
             MenuPage::Settings => tr("Ajustes"),
             MenuPage::Pace => tr("Ritmo de acciones"),
@@ -222,6 +225,13 @@ impl UnixContextMenu {
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Gestures),
+                    },
+                    MenuItem {
+                        label: tr("Juguetes y juegos").to_string(),
+                        active: false,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::Toys),
                     },
                     MenuItem {
                         label: tr("Ajustes").to_string(),
@@ -363,8 +373,43 @@ impl UnixContextMenu {
                 }
                 items
             }
+            MenuPage::Toys => vec![
+                back_item(),
+                MenuItem {
+                    label: tr("Lanzar pelotita").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(crate::state::ToyKind::Ball)),
+                },
+                MenuItem {
+                    label: tr("Lanzar galleta").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(
+                        crate::state::ToyKind::Cookie,
+                    )),
+                },
+            ],
             MenuPage::Gestures => vec![
                 back_item(),
+                MenuItem {
+                    label: tr("Lanzar pelotita").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(crate::state::ToyKind::Ball)),
+                },
+                MenuItem {
+                    label: tr("Lanzar galleta").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(
+                        crate::state::ToyKind::Cookie,
+                    )),
+                },
                 MenuItem {
                     label: tr("Saludar").to_string(),
                     active: false,

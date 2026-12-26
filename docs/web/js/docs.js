@@ -14,6 +14,28 @@ const press = (list, active) => list.forEach((b) => b.setAttribute('aria-pressed
 const savedLang = (() => { try { return localStorage.getItem('chibi-lang'); } catch { return null; } })();
 let lang = LANGS.includes(savedLang) ? savedLang : detectLang(navigator);
 const t = () => STRINGS[lang];
+const ES_DOCS_PANELS = Object.fromEntries($$('[role=tabpanel]').map((p) => [p.id, p.innerHTML]));
+
+let activeArchNode = 'catalog';
+let activeSim = null;
+
+function renderArchDetail() {
+  const s = t();
+  const detail = s.archDetails?.[activeArchNode];
+  if (detail) {
+    $('#arch-detail-title').textContent = detail.title;
+    $('#arch-detail-body').textContent = detail.body;
+  }
+  const simOut = $('#arch-sim-out');
+  if (activeSim && s.archSimResults?.[activeSim]) {
+    const res = s.archSimResults[activeSim];
+    simOut.textContent = res.text;
+    simOut.className = `arch-sim-out ${res.ok ? 'ok' : 'deny'}`;
+  } else {
+    simOut.textContent = s.archSimDefault;
+    simOut.className = 'arch-sim-out';
+  }
+}
 
 const applyLanguage = (code, save = true) => {
   if (!LANGS.includes(code)) return;
@@ -21,11 +43,16 @@ const applyLanguage = (code, save = true) => {
   document.documentElement.lang = code;
   if (save) try { localStorage.setItem('chibi-lang', code); } catch {}
   const s = t();
+  if (s.docsPageTitle) document.title = `${s.docsPageTitle} — Chibi Companion`;
   for (const n of $$('[data-i18n]')) if (n.dataset.i18n in s) n.textContent = s[n.dataset.i18n];
   for (const n of $$('[data-i18n-html]')) if (n.dataset.i18nHtml in s) n.innerHTML = s[n.dataset.i18nHtml];
   for (const n of $$('[data-i18n-ph]')) if (n.dataset.i18nPh in s) n.placeholder = s[n.dataset.i18nPh];
   for (const n of $$('[data-i18n-aria]')) if (n.dataset.i18nAria in s) n.setAttribute('aria-label', s[n.dataset.i18nAria]);
+  // Translate all 7 documentation tab panels cleanly across ES / EN / JA
+  const panels = s.docsPanels ?? ES_DOCS_PANELS;
+  for (const p of $$('[role=tabpanel]')) if (p.id in panels) p.innerHTML = panels[p.id];
   press($$('#lang-switch button'), $(`#lang-switch [data-lang="${code}"]`));
+  renderArchDetail();
 };
 
 for (const b of $$('#lang-switch button')) {
@@ -42,6 +69,40 @@ async function copy(text, button) {
   }
   clearTimeout(button.timer);
   button.timer = setTimeout(() => { button.textContent = label; }, 2200);
+}
+
+// Interactive Microkernel Architecture diagram & simulator
+{
+  const nodes = $$('#arch-flow .arch-node');
+  const clearSimHighlight = () => nodes.forEach((n) => n.classList.remove('is-allowed', 'is-blocked'));
+  for (const node of nodes) {
+    node.addEventListener('click', () => {
+      activeArchNode = node.dataset.arch;
+      activeSim = null;
+      clearSimHighlight();
+      press(nodes, node);
+      renderArchDetail();
+    });
+  }
+  for (const btn of $$('#arch-sim button')) {
+    btn.addEventListener('click', () => {
+      activeSim = btn.dataset.sim;
+      clearSimHighlight();
+      const sandbox = $('#arch-flow [data-arch="sandbox"]');
+      const engine = $('#arch-flow [data-arch="engine"]');
+      if (activeSim === 'blocked') {
+        activeArchNode = 'sandbox';
+        press(nodes, sandbox);
+        sandbox.classList.add('is-blocked');
+      } else {
+        activeArchNode = 'engine';
+        press(nodes, engine);
+        sandbox.classList.add('is-allowed');
+        engine.classList.add('is-allowed');
+      }
+      renderArchDetail();
+    });
+  }
 }
 
 // Tabs

@@ -13,11 +13,26 @@ use chibi_companion::extensions::{
     ExtensionEntry, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
+use chibi_companion::plugin_host;
+use chibi_companion::sound::{play_installed_sound_pack, play_sound_pack_manifest, SoundEvent};
+use chibi_companion::sound_packs;
+use chibi_companion::theme::parse_hex_rgb;
+use chibi_companion::theme_packs;
+use chibi_companion::weather::{self, WeatherSnapshot};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::studio::theme_bridge::{color, success, warning};
-use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
+use crate::studio::widgets::{badge, card, chip, muted, primary, section, text_field, title};
 use crate::studio::{Cx, Purpose};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ExtTab {
+    #[default]
+    Characters,
+    Themes,
+    Sounds,
+    Modules,
+}
 
 enum BgMsg {
     CatalogsLoaded(Vec<(String, Result<ExtensionCatalog, String>)>),
@@ -25,9 +40,11 @@ enum BgMsg {
         is_update: bool,
         result: Result<PackMeta, String>,
     },
+    WeatherChecked(Result<WeatherSnapshot, String>),
 }
 
 pub struct Extensions {
+    tab: ExtTab,
     catalogs: Vec<(String, Result<ExtensionCatalog, String>)>,
     loading: bool,
     installing_id: Option<String>,
@@ -36,11 +53,16 @@ pub struct Extensions {
     initialized: bool,
     pending_updates: Vec<(String, String, String)>,
     banner_dismissed: bool,
+    weather_checking: bool,
+    weather_preview: Option<Result<WeatherSnapshot, String>>,
+    weather_city_draft: String,
+    weather_city_synced: bool,
 }
 
 impl Default for Extensions {
     fn default() -> Self {
         Self {
+            tab: ExtTab::Characters,
             catalogs: Vec::new(),
             loading: false,
             installing_id: None,
@@ -49,6 +71,10 @@ impl Default for Extensions {
             initialized: false,
             pending_updates: Vec::new(),
             banner_dismissed: false,
+            weather_checking: false,
+            weather_preview: None,
+            weather_city_draft: String::new(),
+            weather_city_synced: false,
         }
     }
 }
@@ -140,9 +166,14 @@ impl Extensions {
                         Err(e) => cx.error(e),
                     }
                 }
+                BgMsg::WeatherChecked(res) => {
+                    self.weather_checking = false;
+                    self.weather_preview = Some(res);
+                    finished = true;
+                }
             }
         }
-        if finished && !self.loading && self.installing_id.is_none() {
+        if finished && !self.loading && self.installing_id.is_none() && !self.weather_checking {
             self.rx = None;
         }
     }
@@ -204,33 +235,121 @@ impl Extensions {
         }
 
         let p = cx.palette();
+        if !self.weather_city_synced {
+            self.weather_city_draft = cx.settings.weather.city.clone();
+            self.weather_city_synced = true;
+        }
+
         ui.horizontal_wrapped(|ui| {
             title(
                 ui,
                 &p,
                 tr("Extensiones"),
-                tr("Descarga personajes oficiales o agrega repositorios externos"),
+                tr("Personajes, temas independientes, packs de sonidos y módulos opcionales"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let busy = self.loading || self.installing_id.is_some();
-                if ui
-                    .add_enabled(!busy, egui::Button::new(tr("Actualizar catálogo")))
-                    .clicked()
-                {
-                    self.refresh_catalogs(cx, ui.ctx().clone());
-                }
-                if ui
-                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Importar .chibipack")))
-                    .clicked()
-                {
-                    let dialog = rfd::AsyncFileDialog::new()
-                        .set_title(tr("Importar personaje"))
-                        .add_filter("Chibi pack", &[chibipack::EXTENSION]);
-                    cx.pick(Purpose::ImportPack, dialog.pick_file());
+                match self.tab {
+                    ExtTab::Characters => {
+                        let busy = self.loading || self.installing_id.is_some();
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(tr("Actualizar catálogo")))
+                            .clicked()
+                        {
+                            self.refresh_catalogs(cx, ui.ctx().clone());
+                        }
+                        if ui
+                            .add_enabled(
+                                !cx.is_busy(),
+                                egui::Button::new(tr("Importar .chibipack")),
+                            )
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Importar personaje"))
+                                .add_filter("Chibi pack", &[chibipack::EXTENSION]);
+                            cx.pick(Purpose::ImportPack, dialog.pick_file());
+                        }
+                    }
+                    ExtTab::Themes => {
+                        if ui
+                            .add_enabled(
+                                !cx.is_busy(),
+                                egui::Button::new(tr("Importar .chibitheme")),
+                            )
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Importar tema independiente"))
+                                .add_filter("Chibi theme", &[theme_packs::EXTENSION, "toml"]);
+                            cx.pick(Purpose::ImportThemePack, dialog.pick_file());
+                        }
+                    }
+                    ExtTab::Sounds => {
+                        if ui
+                            .add_enabled(
+                                !cx.is_busy(),
+                                egui::Button::new(tr("Importar .chibisound")),
+                            )
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Importar pack de sonidos"))
+                                .add_filter("Chibi sound", &[sound_packs::EXTENSION]);
+                            cx.pick(Purpose::ImportSoundPack, dialog.pick_file());
+                        }
+                    }
+                    ExtTab::Modules => {
+                        if ui
+                            .add_enabled(
+                                !cx.is_busy(),
+                                egui::Button::new(tr("Importar .chibiext")),
+                            )
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Importar plugin"))
+                                .add_filter("Chibi extension", &[plugin_host::EXTENSION, "toml"]);
+                            cx.pick(Purpose::ImportPlugin, dialog.pick_file());
+                        }
+                    }
                 }
             });
         });
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            let tabs = [
+                (ExtTab::Characters, tr("Personajes"), !self.pending_updates.is_empty()),
+                (ExtTab::Themes, tr("Temas"), cx.settings.active_theme_pack.is_some()),
+                (ExtTab::Sounds, tr("Sonidos"), cx.settings.active_sound_pack.is_some()),
+                (
+                    ExtTab::Modules,
+                    tr("Módulos"),
+                    cx.settings.wellness.enabled || cx.settings.weather.enabled,
+                ),
+            ];
+            for (t, label, marked) in tabs {
+                if chip(ui, &p, label, self.tab == t, marked).clicked() {
+                    self.tab = t;
+                }
+            }
+        });
         ui.add_space(10.0);
+
+        if self.tab != ExtTab::Characters {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(940.0) - 8.0);
+                    match self.tab {
+                        ExtTab::Themes => self.ui_themes(ui, cx),
+                        ExtTab::Sounds => self.ui_sounds(ui, cx),
+                        ExtTab::Modules => self.ui_modules(ui, cx),
+                        ExtTab::Characters => {}
+                    }
+                });
+            return;
+        }
 
         let installed = installed_versions(&cx.characters_dir);
 
@@ -247,6 +366,15 @@ impl Extensions {
                         ui,
                         &p,
                         tr("El catálogo oficial de GitHub Releases siempre está incluido. Puedes añadir más fuentes por URL HTTPS o ruta a un archivo .json."),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr("Aviso: Vasitos no se hace responsable del contenido, seguridad o uso de extensiones o enlaces de terceros."))
+                                .small()
+                                .color(warning(&p)),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(6.0);
                     text_field(
@@ -311,16 +439,33 @@ impl Extensions {
                         ui.set_width(ui.available_width());
                         match result {
                             Ok(cat) => {
-                                ui.horizontal(|ui| {
+                                let is_official = source == OFFICIAL_CATALOG_URL;
+                                ui.horizontal_wrapped(|ui| {
                                     section(ui, &cat.repo_name);
                                     if !cat.release_tag.is_empty() {
                                         badge(ui, &cat.release_tag, color(p.accent));
                                     }
+                                    if !is_official {
+                                        badge(ui, tr("Terceros"), warning(&p));
+                                    }
                                 });
+                                if !is_official {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(tr("Fuente externa: Vasitos no se hace responsable de las extensiones instaladas desde este enlace."))
+                                                .small()
+                                                .color(warning(&p)),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                                 if cat.extensions.is_empty() {
                                     muted(ui, &p, tr("Este catálogo no tiene personajes todavía."));
                                 }
                                 for ext in &cat.extensions {
+                                    if !ext.kind.is_empty() && ext.kind != "character" {
+                                        continue;
+                                    }
                                     ui.add_space(6.0);
                                     ui.separator();
                                     ui.add_space(6.0);
@@ -478,6 +623,453 @@ impl Extensions {
                     self.start_install(ext, cx.characters_dir.clone(), is_update, ui.ctx().clone());
                 }
             });
+    }
+
+    fn ui_themes(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        let themes_root = theme_packs::themes_dir();
+        let installed = theme_packs::discover_theme_packs(&themes_root);
+        let active_id = cx.settings.active_theme_pack.clone();
+
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Packs de temas independientes"));
+                if active_id.is_some()
+                    && ui.button(tr("Volver al tema del personaje")).clicked()
+                {
+                    cx.update_settings(|s| s.active_theme_pack = None);
+                    cx.toast(tr("Usando el tema del personaje o la paleta base"));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Aplica paletas, motivos animados y tipografías a cualquier chibi. Al cambiar de tema, el anterior se libera de memoria."),
+            );
+        });
+        ui.add_space(10.0);
+
+        // Merge curated catalog + any user-imported theme packs
+        let mut catalog = theme_packs::builtin_catalog();
+        for inst in &installed {
+            if !catalog.iter().any(|c| c.id == inst.manifest.id) {
+                catalog.push(inst.manifest.clone());
+            }
+        }
+
+        for item in catalog {
+            let is_installed = installed.iter().any(|i| i.manifest.id == item.id);
+            let is_active = active_id.as_deref() == Some(item.id.as_str());
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&item.name).size(15.5).strong());
+                            if is_active {
+                                badge(ui, tr("Activo"), success(&p));
+                            } else if is_installed {
+                                badge(ui, tr("Instalado"), color(p.accent));
+                            }
+                            for hex in [
+                                item.theme.bg.as_deref(),
+                                item.theme.surface.as_deref(),
+                                item.theme.accent.as_deref(),
+                                item.theme.accent_hover.as_deref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                if let Some(rgb) = parse_hex_rgb(hex) {
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(r.center(), 6.0, color(rgb));
+                                }
+                            }
+                        });
+                        muted(
+                            ui,
+                            &p,
+                            format!("{} · v{}", item.author, item.version),
+                        );
+                        if !item.description.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.description)
+                                        .small()
+                                        .color(color(p.text_muted)),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if is_active {
+                            if ui.button(tr("Desactivar")).clicked() {
+                                cx.update_settings(|s| s.active_theme_pack = None);
+                            }
+                        } else if primary(ui, &p, tr("Usar tema")).clicked() {
+                            if !is_installed {
+                                let _ = theme_packs::install_builtin_theme(&item, &themes_root);
+                            }
+                            let id = item.id.clone();
+                            let name = item.name.clone();
+                            cx.update_settings(|s| s.active_theme_pack = Some(id.clone()));
+                            cx.toast(trf("Tema «{0}» activado", &[&name]));
+                        }
+                        if is_installed && !is_active && ui.button(tr("Quitar")).clicked() {
+                            if let Err(e) = theme_packs::remove_theme_pack(&themes_root, &item.id) {
+                                cx.error(e);
+                            } else {
+                                cx.toast(trf("Tema «{0}» eliminado", &[&item.name]));
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    fn ui_sounds(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        let sounds_root = sound_packs::sound_packs_dir();
+        let installed = sound_packs::discover_sound_packs(&sounds_root);
+        let active_id = cx.settings.active_sound_pack.clone();
+
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Packs de sonidos"));
+                if active_id.is_some()
+                    && ui.button(tr("Usar sonido clásico")).clicked()
+                {
+                    cx.update_settings(|s| s.active_sound_pack = None);
+                    cx.toast(tr("Usando el sonido clásico de Ajustes"));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Colecciones de alarmas y pings para Pomodoro, calendario, pausas activas y juguetes. 0 RAM en reposo."),
+            );
+        });
+        ui.add_space(10.0);
+
+        let mut catalog = sound_packs::builtin_catalog();
+        for inst in &installed {
+            if !catalog.iter().any(|c| c.id == inst.manifest.id) {
+                catalog.push(inst.manifest.clone());
+            }
+        }
+
+        for item in catalog {
+            let inst_match = installed.iter().find(|i| i.manifest.id == item.id);
+            let is_installed = inst_match.is_some();
+            let is_active = active_id.as_deref() == Some(item.id.as_str());
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&item.name).size(15.5).strong());
+                            if is_active {
+                                badge(ui, tr("Activo"), success(&p));
+                            } else if is_installed {
+                                badge(ui, tr("Instalado"), color(p.accent));
+                            }
+                        });
+                        muted(ui, &p, format!("{} · v{}", item.author, item.version));
+                        if !item.description.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.description)
+                                        .small()
+                                        .color(color(p.text_muted)),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if is_active {
+                            if ui.button(tr("Desactivar")).clicked() {
+                                cx.update_settings(|s| s.active_sound_pack = None);
+                            }
+                        } else if primary(ui, &p, tr("Usar sonidos")).clicked() {
+                            if !is_installed {
+                                let _ =
+                                    sound_packs::install_builtin_sound_pack(&item, &sounds_root);
+                            }
+                            let id = item.id.clone();
+                            let name = item.name.clone();
+                            cx.update_settings(|s| s.active_sound_pack = Some(id.clone()));
+                            cx.toast(trf("Pack de sonidos «{0}» activado", &[&name]));
+                        }
+                        if ui.button(tr("Probar")).clicked() {
+                            let vol = cx.settings.alarm_volume.max(30);
+                            if let Some(inst) = inst_match {
+                                play_installed_sound_pack(inst, vol, SoundEvent::TimerDone);
+                            } else {
+                                play_sound_pack_manifest(&item, vol, SoundEvent::TimerDone);
+                            }
+                        }
+                        if is_installed && !is_active && ui.button(tr("Quitar")).clicked() {
+                            if let Err(e) = sound_packs::remove_sound_pack(&sounds_root, &item.id)
+                            {
+                                cx.error(e);
+                            } else {
+                                cx.toast(trf("Pack de sonidos «{0}» eliminado", &[&item.name]));
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    fn ui_modules(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+
+        // 1. Wellness & Active Breaks
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Bienestar y pausas activas"));
+                if cx.settings.wellness.enabled {
+                    badge(ui, tr("Activo"), success(&p));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Tu chibi te recuerda tomar agua, descansar la vista (20-20-20) y estirarte sin interrumpir tus bloques de enfoque."),
+            );
+            ui.add_space(6.0);
+            let mut w = cx.settings.wellness.clone();
+            let mut changed = ui
+                .checkbox(&mut w.enabled, tr("Activar recordatorios de bienestar"))
+                .changed();
+            if w.enabled {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Agua (min):"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut w.water_mins).range(0..=180))
+                        .changed();
+                    ui.add_space(8.0);
+                    ui.label(tr("Vista 20-20-20 (min):"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut w.eye_rest_mins).range(0..=180))
+                        .changed();
+                    ui.add_space(8.0);
+                    ui.label(tr("Estiramiento (min):"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut w.stretch_mins).range(0..=240))
+                        .changed();
+                });
+                changed |= ui
+                    .checkbox(&mut w.play_sound, tr("Reproducir aviso suave"))
+                    .changed();
+            }
+            if changed {
+                cx.update_settings(|s| s.wellness = w.clone());
+            }
+        });
+        ui.add_space(10.0);
+
+        // 2. Desktop Weather & Air Quality
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Clima y calidad del aire"));
+                if cx.settings.weather.enabled {
+                    badge(ui, tr("Activo"), success(&p));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Consulta clima y contaminación cada 30 min (Open-Meteo, gratis y sin API key). Avisa si hay mucho sol, lluvia o mala calidad del aire."),
+            );
+            ui.add_space(6.0);
+            let mut wc = cx.settings.weather.clone();
+            let mut changed = ui
+                .checkbox(&mut wc.enabled, tr("Activar clima en el escritorio"))
+                .changed();
+            if wc.enabled {
+                ui.add_space(4.0);
+                text_field(
+                    ui,
+                    &p,
+                    tr("Ciudad (vacío = ubicación aproximada)"),
+                    &mut self.weather_city_draft,
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("Guardar ciudad")).clicked() {
+                        wc.city = self.weather_city_draft.trim().to_string();
+                        changed = true;
+                        cx.toast(tr("Ciudad del clima actualizada"));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.weather_checking,
+                            egui::Button::new(tr("Consultar ahora")),
+                        )
+                        .clicked()
+                    {
+                        let city = self.weather_city_draft.trim().to_string();
+                        let ctx = ui.ctx().clone();
+                        let (tx, rx) = mpsc::channel();
+                        self.rx = Some(rx);
+                        self.weather_checking = true;
+                        std::thread::spawn(move || {
+                            let res = weather::fetch_weather_snapshot(&city);
+                            let _ = tx.send(BgMsg::WeatherChecked(res));
+                            ctx.request_repaint();
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.checkbox(&mut wc.alert_sun, tr("Avisar sol / UV alto")).changed();
+                    changed |= ui.checkbox(&mut wc.alert_rain, tr("Avisar lluvia")).changed();
+                    changed |= ui
+                        .checkbox(&mut wc.alert_pollution, tr("Avisar contaminación (AQI)"))
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut wc.particles_enabled, tr("Partículas de clima"))
+                        .changed();
+                });
+
+                if let Some(ref preview) = self.weather_preview {
+                    ui.add_space(6.0);
+                    match preview {
+                        Ok(snap) => {
+                            let aqi_text = snap
+                                .us_aqi
+                                .map(|a| format!("AQI {a}"))
+                                .unwrap_or_else(|| "AQI —".to_string());
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {:.0}°C · {} · UV {:.0} · {}",
+                                    snap.city_label,
+                                    snap.temp_c,
+                                    snap.kind.label(),
+                                    snap.uv_index,
+                                    aqi_text
+                                ))
+                                .strong(),
+                            );
+                            if let Some((_, msg)) = weather::weather_advisory(snap, &wc) {
+                                ui.label(RichText::new(msg).small().color(warning(&p)));
+                            }
+                        }
+                        Err(err) => {
+                            muted(ui, &p, err);
+                        }
+                    }
+                }
+            }
+            if changed {
+                cx.update_settings(|s| s.weather = wc.clone());
+            }
+        });
+        ui.add_space(10.0);
+
+        // 3. Mini-interactions / Toys
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Mini-interacciones y juguetes"));
+                if cx.settings.toys_enabled {
+                    badge(ui, tr("Activo"), success(&p));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Lanza una pelotita o una galleta desde el menú clic derecho de tu chibi (Gestos y poses) para que corra a atraparla."),
+            );
+            ui.add_space(6.0);
+            let mut toys = cx.settings.toys_enabled;
+            if ui
+                .checkbox(&mut toys, tr("Permitir juguetes en el escritorio"))
+                .changed()
+            {
+                cx.update_settings(|s| s.toys_enabled = toys);
+            }
+        });
+        ui.add_space(10.0);
+
+        // 4. Installed .chibiext Plugins (VS Code-style Microkernel Extension Host)
+        let plugins_root = plugin_host::plugins_dir();
+        let installed_plugins = plugin_host::discover_plugins(&plugins_root);
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section(ui, tr("Plugins instalados (.chibiext)"));
+            muted(
+                ui,
+                &p,
+                tr("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Importa un .chibiext arriba."),
+            );
+            ui.add_space(6.0);
+            if installed_plugins.is_empty() {
+                muted(ui, &p, tr("Aún no hay plugins .chibiext instalados."));
+            } else {
+                for inst in installed_plugins {
+                    let id = inst.manifest.id.clone();
+                    let enabled = cx.settings.enabled_plugins.iter().any(|p| p == &id);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&inst.manifest.name).strong());
+                                if enabled {
+                                    badge(ui, tr("Activo"), success(&p));
+                                }
+                            });
+                            muted(
+                                ui,
+                                &p,
+                                format!("{} · v{}", inst.manifest.author, inst.manifest.version),
+                            );
+                            if !inst.manifest.description.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&inst.manifest.description)
+                                            .small()
+                                            .color(color(p.text_muted)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(tr("Quitar")).clicked() {
+                                cx.update_settings(|s| s.enabled_plugins.retain(|p| p != &id));
+                                let _ = plugin_host::remove_plugin(&plugins_root, &id);
+                                cx.toast(trf("Plugin «{0}» eliminado", &[&inst.manifest.name]));
+                            }
+                            let toggle_label = if enabled { tr("Desactivar") } else { tr("Activar") };
+                            if ui.button(toggle_label).clicked() {
+                                cx.update_settings(|s| {
+                                    if enabled {
+                                        s.enabled_plugins.retain(|p| p != &id);
+                                    } else if !s.enabled_plugins.iter().any(|p| p == &id) {
+                                        s.enabled_plugins.push(id.clone());
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+            }
+        });
     }
 }
 

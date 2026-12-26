@@ -145,6 +145,11 @@ impl Renderer {
             draw_particle(&mut self.pixmap, p, opacity, active_theme, idx);
         }
 
+        // 3b. Interactive desktop toy (ball / cookie)
+        if let Some(ref toy) = model.active_toy {
+            draw_desktop_toy(&mut self.pixmap, toy, opacity);
+        }
+
         // 4. Sleek Glassmorphic Study Mode HUD Card
         let mut hud_top_y = model.pad_top as f32 - 8.0;
         if let Some(hud) = model.study_hud_info() {
@@ -1008,7 +1013,115 @@ fn draw_particle(
                 pixmap.stroke_path(&zpath, &fill_paint, &st_in, ts, None);
             }
         }
+        ParticleKind::RainDrop => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(1.8, -s * 0.55);
+            pb.line_to(-1.8, s * 0.55);
+            if let Some(drop_path) = pb.finish() {
+                let st = Stroke {
+                    width: 2.0,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&drop_path, &fill_paint, &st, ts, None);
+            }
+        }
+        ParticleKind::SnowFlake => {
+            let r = s * 0.48;
+            if let Some(rect) = Rect::from_xywh(-r, -r, r * 2.0, r * 2.0) {
+                if let Some(dot) = PathBuilder::from_oval(rect) {
+                    pixmap.fill_path(&dot, &fill_paint, FillRule::Winding, ts, None);
+                }
+            }
+        }
+        ParticleKind::SunRay => {
+            let r = s * 0.52;
+            let mut pb = PathBuilder::new();
+            pb.move_to(0.0, -r);
+            pb.line_to(r * 0.25, -r * 0.25);
+            pb.line_to(r, 0.0);
+            pb.line_to(r * 0.25, r * 0.25);
+            pb.line_to(0.0, r);
+            pb.line_to(-r * 0.25, r * 0.25);
+            pb.line_to(-r, 0.0);
+            pb.line_to(-r * 0.25, -r * 0.25);
+            pb.close();
+            if let Some(ray) = pb.finish() {
+                pixmap.fill_path(&ray, &fill_paint, FillRule::Winding, ts, None);
+            }
+        }
+        ParticleKind::SmogHaze => {
+            let r = s * 0.65;
+            if let Some(rect) = Rect::from_xywh(-r, -r * 0.72, r * 2.0, r * 1.44) {
+                if let Some(puff) = PathBuilder::from_oval(rect) {
+                    let mut soft = Paint::default();
+                    soft.anti_alias = true;
+                    soft.set_color(Color::from_rgba8(rgb[0], rgb[1], rgb[2], alpha / 2));
+                    pixmap.fill_path(&puff, &soft, FillRule::Winding, ts, None);
+                }
+            }
+        }
     }
+}
+
+fn draw_desktop_toy(
+    pixmap: &mut Pixmap,
+    toy: &crate::state::DesktopToy,
+    global_opacity: f32,
+) {
+    let a = (global_opacity * 255.0).clamp(0.0, 255.0) as u8;
+    if a < 8 {
+        return;
+    }
+    let r = toy.radius;
+    let Some(rect) = Rect::from_xywh(toy.x - r, toy.y - r, r * 2.0, r * 2.0) else {
+        return;
+    };
+    let Some(circle) = PathBuilder::from_oval(rect) else {
+        return;
+    };
+    let mut outline = Paint::default();
+    outline.anti_alias = true;
+    outline.set_color(Color::from_rgba8(42, 28, 34, a));
+
+    let mut fill = Paint::default();
+    fill.anti_alias = true;
+
+    match toy.kind {
+        crate::state::ToyKind::Ball => {
+            fill.set_color(Color::from_rgba8(255, 102, 148, a));
+            pixmap.fill_path(&circle, &fill, FillRule::Winding, Transform::identity(), None);
+            let mut stripe = Paint::default();
+            stripe.anti_alias = true;
+            stripe.set_color(Color::from_rgba8(255, 232, 120, a));
+            if let Some(hl) = Rect::from_xywh(toy.x - r * 0.45, toy.y - r * 0.55, r * 0.55, r * 0.55)
+            {
+                if let Some(dot) = PathBuilder::from_oval(hl) {
+                    pixmap.fill_path(&dot, &stripe, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+        crate::state::ToyKind::Cookie => {
+            fill.set_color(Color::from_rgba8(216, 158, 96, a));
+            pixmap.fill_path(&circle, &fill, FillRule::Winding, Transform::identity(), None);
+            let mut chip = Paint::default();
+            chip.anti_alias = true;
+            chip.set_color(Color::from_rgba8(78, 46, 30, a));
+            for (ox, oy) in [(-0.35, -0.25), (0.30, -0.18), (-0.12, 0.30), (0.32, 0.28)] {
+                if let Some(cr) = Rect::from_xywh(toy.x + r * ox - 1.8, toy.y + r * oy - 1.8, 3.6, 3.6)
+                {
+                    if let Some(dot) = PathBuilder::from_oval(cr) {
+                        pixmap.fill_path(&dot, &chip, FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+            }
+        }
+    }
+    let st = Stroke {
+        width: 1.8,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&circle, &outline, &st, Transform::identity(), None);
 }
 
 fn draw_speech_bubble(

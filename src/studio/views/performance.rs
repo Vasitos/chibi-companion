@@ -274,6 +274,7 @@ impl Performance {
                 card(&p).show(ui, |ui| language(ui, cx));
                 card(&p).show(ui, |ui| theme_picker(ui, cx));
                 card(&p).show(ui, |ui| action_pace(ui, cx));
+                card(&p).show(ui, |ui| shortcuts_card(ui, cx));
                 card(&p).show(ui, |ui| self.alarm(ui, cx));
                 card(&p).show(ui, |ui| updates(ui, cx));
             });
@@ -481,6 +482,59 @@ fn play_alarm(cx: &Cx) {
         s.alarm_volume,
         SoundEvent::TimerDone,
     );
+}
+
+fn shortcuts_card(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    ui.horizontal_wrapped(|ui| {
+        section(ui, tr("Atajos de teclado"));
+        if ui.button(tr("Restablecer")).clicked() {
+            cx.update_settings(|s| s.shortcuts = chibi_companion::config::ShortcutConfig::default());
+            cx.toast(tr("Atajos restablecidos"));
+        }
+    });
+    muted(
+        ui,
+        &p,
+        tr("Usa una tecla (A–Z o 0–9) cuando la chibi tiene el foco para lanzar juguetes o acciones sin abrir el menú. Déjalo vacío para desactivar un atajo."),
+    );
+    ui.add_space(6.0);
+
+    let mut sc = cx.settings.shortcuts.clone();
+    let mut changed = ui
+        .checkbox(&mut sc.enabled, tr("Activar atajos de teclado"))
+        .changed();
+    if sc.enabled {
+        ui.add_space(4.0);
+        egui::Grid::new("shortcuts_grid")
+            .num_columns(2)
+            .spacing([18.0, 8.0])
+            .show(ui, |ui| {
+                let mut key_row = |label: &str, value: &mut String| {
+                    ui.label(label);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .desired_width(44.0)
+                            .char_limit(1),
+                    );
+                    if resp.changed() {
+                        *value = chibi_companion::config::ShortcutConfig::normalize_key(value);
+                        changed = true;
+                    }
+                    ui.end_row();
+                };
+                key_row(tr("Lanzar pelotita"), &mut sc.toss_ball);
+                key_row(tr("Lanzar galleta"), &mut sc.toss_cookie);
+                key_row(tr("Siguiente personaje"), &mut sc.next_character);
+                key_row(tr("Bailar"), &mut sc.dance);
+                key_row(tr("Pomodoro (iniciar / pausar)"), &mut sc.toggle_pomodoro);
+                key_row(tr("Abrir Chibi Studio"), &mut sc.open_studio);
+            });
+    }
+    if changed {
+        cx.update_settings(|s| s.shortcuts = sc.clone());
+    }
 }
 
 fn action_pace(ui: &mut Ui, cx: &mut Cx) {

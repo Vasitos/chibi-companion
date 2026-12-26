@@ -532,4 +532,24 @@ kbd { display: inline-block; min-width: 28px; padding: 1px 8px; text-align: cent
 .start-langs { margin-top: 6px; width: 100%; justify-content: space-between; }
 .start-langs button { flex: 1; }
 
+/* ---------- Interactive Microkernel Architecture Diagram (docs.html) ---------- */
+.arch-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; display: grid; gap: 18px; }
+.arch-flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+.arch-node { position: relative; text-align: left; padding: 14px 12px; border-radius: 12px; border: 1.5px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; display: grid; gap: 4px; align-content: start; transition: border-color .2s, transform .2s, box-shadow .2s, background-color .2s; }
+.arch-node:hover { border-color: var(--accent); transform: translateY(-2px); }
+.arch-node[aria-pressed="true"] { border-color: var(--accent); background: var(--hover); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent); }
+.arch-node.is-blocked { border-color: #f87171; box-shadow: 0 0 0 2px rgb(248 113 113 / .28); }
+.arch-node.is-allowed { border-color: #34d399; box-shadow: 0 0 0 2px rgb(52 211 153 / .28); }
+.arch-step { font-size: .74rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.arch-node b { font-size: .96rem; line-height: 1.25; }
+.arch-node small { font-size: .8rem; color: var(--text-muted); line-height: 1.35; }
+.arch-detail { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; display: grid; gap: 8px; }
+.arch-detail h3 { margin: 0; font-size: 1.12rem; }
+.arch-detail p { margin: 0; color: var(--text-muted); font-size: .95rem; line-height: 1.55; }
+.arch-sim { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.arch-sim-out { font-size: .9rem; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.arch-sim-out.ok { border-color: #34d399; }
+.arch-sim-out.deny { border-color: #f87171; }
+@media (max-width: 960px) { .arch-flow { grid-template-columns: 1fr; } }
+
 @media (forced-colors: active) { .palettes i, .start-themes button { forced-color-adjust: none; } }

@@ -27,9 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MSG,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::calendar::{
@@ -55,7 +55,8 @@ use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
@@ -121,6 +122,9 @@ const CMD_LINK_DISCONNECT: u32 = 195;
 const CMD_LINK_SECURITY_INFO: u32 = 196;
 const CMD_LINK_TOGGLE_ONLINE: u32 = 197;
 const CMD_LINK_FORGET: u32 = 198;
+
+const CMD_TOY_BALL: u32 = 199;
+const CMD_TOY_COOKIE: u32 = 200;
 
 const CMD_THEME_BASE: u32 = 500;
 const CMD_SOUND_PRESET_BASE: u32 = 600;
@@ -225,6 +229,7 @@ struct AppRuntime {
     updates: UpdateMonitor,
     dnd: DndController,
     calendar: CalendarMonitor,
+    weather: WeatherMonitor,
     link: ChibiLinkClient,
     tray_icon: Option<HICON>,
     last_tick: Instant,
@@ -338,6 +343,7 @@ pub fn run_app() {
             custom_dates: model.settings.calendar_custom_dates.clone(),
             enabled: model.settings.calendar_enabled,
         });
+        let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
@@ -359,6 +365,7 @@ pub fn run_app() {
             updates,
             dnd,
             calendar,
+            weather,
             link,
             tray_icon,
             last_tick: Instant::now(),
@@ -442,6 +449,46 @@ unsafe extern "system" fn wnd_proc(
         WM_RBUTTONUP => {
             show_context_menu(hwnd);
             LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if matches!(vk, 0x30..=0x39 | 0x41..=0x5A) {
+                let ch = (vk as u8) as char;
+                let cmd = APP.with(|cell| {
+                    let b = cell.borrow();
+                    let rt = b.as_ref()?;
+                    let sc = &rt.model.settings.shortcuts;
+                    if !sc.enabled {
+                        return None;
+                    }
+                    if crate::config::ShortcutConfig::matches(&sc.toss_ball, ch) {
+                        Some(CMD_TOY_BALL)
+                    } else if crate::config::ShortcutConfig::matches(&sc.toss_cookie, ch) {
+                        Some(CMD_TOY_COOKIE)
+                    } else if crate::config::ShortcutConfig::matches(&sc.dance, ch) {
+                        Some(CMD_DANCE)
+                    } else if crate::config::ShortcutConfig::matches(&sc.toggle_pomodoro, ch) {
+                        Some(CMD_STUDY_POMODORO)
+                    } else if crate::config::ShortcutConfig::matches(&sc.open_studio, ch) {
+                        Some(CMD_OPEN_STUDIO)
+                    } else if crate::config::ShortcutConfig::matches(&sc.next_character, ch) {
+                        let next_idx = rt
+                            .available_characters
+                            .iter()
+                            .position(|c| c.id == rt.character.id)
+                            .map(|i| (i + 1) % rt.available_characters.len().max(1))
+                            .unwrap_or(0);
+                        Some(CMD_CHAR_BASE + next_idx as u32)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(id) = cmd {
+                    handle_menu_command(id);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MEASUREITEM => {
             let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
@@ -595,6 +642,11 @@ unsafe fn on_tick() {
                     area,
                     announce_enabled,
                 );
+                if ev.reaction == "toy_ball" {
+                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                } else if ev.reaction == "toy_cookie" {
+                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                }
                 if is_chat && !rt.model.should_dnd() {
                     play_event_sound(
                         rt.model.settings.alarm_sound,
@@ -652,13 +704,49 @@ unsafe fn on_tick() {
                 rt.peer_loaded_char_id.clear();
             }
 
+            if rt.model.settings.weather.enabled {
+                if let Some(snap) = rt.weather.latest() {
+                    rt.model.weather_kind = Some(snap.kind);
+                    rt.model.weather_polluted = snap.us_aqi.is_some_and(|a| a >= 101)
+                        || snap.pm2_5.is_some_and(|p| p >= 35.5);
+                }
+                if let Some((kind, msg)) = rt.weather.take_pending_alert() {
+                    let area = current_work_area(&rt.model);
+                    rt.model.apply_weather_alert(kind, &msg, area);
+                }
+            } else {
+                rt.model.weather_kind = None;
+                rt.model.weather_polluted = false;
+            }
+
             if rt.model.timer_just_finished {
                 rt.model.timer_just_finished = false;
-                play_event_sound(
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
                     rt.model.settings.alarm_sound,
                     &rt.model.settings.custom_alarm_path,
                     rt.model.settings.alarm_volume,
                     SoundEvent::TimerDone,
+                );
+            }
+            if rt.model.wellness_sound_pending {
+                rt.model.wellness_sound_pending = false;
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::Wellness,
+                );
+            }
+            if rt.model.toy_catch_sound_pending {
+                rt.model.toy_catch_sound_pending = false;
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::ToyCatch,
                 );
             }
 
@@ -709,6 +797,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
         add_or_update_tray_icon(rt.hwnd, icon, &rt.character.manifest.name, true);
     }
     rt.updates.set_config((&fresh).into());
+    rt.weather.update_config(fresh.weather.clone());
     if fresh.active_character != rt.character.id {
         rt.available_characters = discover_characters(&rt.characters_dir);
         let entry = rt
@@ -908,6 +997,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let cal_menu = mb.create_submenu();
     let link_menu = mb.create_submenu();
     let gestures = mb.create_submenu();
+    let toys_menu = mb.create_submenu();
     let pace_menu = mb.create_submenu();
     let sizes = mb.create_submenu();
 
@@ -1098,6 +1188,10 @@ unsafe fn show_context_menu(hwnd: HWND) {
         mb.add_item(link_menu, CMD_LINK_FORGET, tr("Olvidar última conexión"), false);
     }
 
+    // Toys & Mini-interactions submenu
+    mb.add_item(toys_menu, CMD_TOY_BALL, tr("Lanzar pelotita"), false);
+    mb.add_item(toys_menu, CMD_TOY_COOKIE, tr("Lanzar galleta"), false);
+
     // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
     mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
     mb.add_item(gestures, CMD_JUMP, tr("Saltar de alegría"), false);
@@ -1151,6 +1245,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_submenu(menu, cal_menu, tr("Calendario y fechas"));
     mb.add_submenu(menu, link_menu, tr("Chibi Link (Conectar otro PC)"));
     mb.add_submenu(menu, gestures, tr("Gestos y acciones"));
+    mb.add_submenu(menu, toys_menu, tr("Juguetes y juegos"));
     mb.add_separator(menu);
 
     mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, tr("Detectar música"), settings.auto_music);
@@ -1674,6 +1769,31 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.settings.save();
                     rt.link.reconfigure(rt.model.settings.chibi_link.clone());
                     rt.model.say_custom(tr("Conexión anterior olvidada"), 2.6);
+                }
+
+                CMD_TOY_BALL => {
+                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                    if rt.peer_model.visible {
+                        rt.peer_model.react_to_toy(crate::state::ToyKind::Ball);
+                    }
+                    if rt.link.is_connected() {
+                        let act = rt.model.current_activity_label().to_string();
+                        let st = rt.model.link_state_key().to_string();
+                        rt.link
+                            .send_reaction("toy_ball", &act, &rt.character.id, &st);
+                    }
+                }
+                CMD_TOY_COOKIE => {
+                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                    if rt.peer_model.visible {
+                        rt.peer_model.react_to_toy(crate::state::ToyKind::Cookie);
+                    }
+                    if rt.link.is_connected() {
+                        let act = rt.model.current_activity_label().to_string();
+                        let st = rt.model.link_state_key().to_string();
+                        rt.link
+                            .send_reaction("toy_cookie", &act, &rt.character.id, &st);
+                    }
                 }
 
                 CMD_WAVE => {

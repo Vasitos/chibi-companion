@@ -57,6 +57,7 @@ This repo uses **Conventional Commits** for automatic **Semantic Release** in `.
 - **macOS and Fedora builds** in `release.yml` are currently disabled (`if: false`) to keep releases fast and conserve GitHub Actions minutes (currently shipping Windows, Ubuntu/Debian, and Arch Linux).
 - **Never manually bump `Cargo.toml` version** for releases — `release.yml` computes the next SemVer from commits since the last `v*` tag and injects it into `Cargo.toml` during each build job.
 - **`pages.yml`** only runs when `docs/web/**` changes or after a successful release (to regenerate `docs/web/releases.json`).
+- **`extensions.yml`** publishes `extensions/**` packs to the rolling `extensions-catalog` release (`--latest=false`, ~15 s, zero Rust builds). Commits that only touch `extensions/**` skip `ci.yml` and `release.yml` so new/updated packs never bump the app version.
 
 ## Verification Commands
 

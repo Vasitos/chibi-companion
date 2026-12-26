@@ -36,6 +36,16 @@ use crate::chibi_link::LinkConfig;
 use crate::i18n::{tr, trf, Language};
 use crate::sound::AlarmSoundPreset;
 use crate::theme::ThemeId;
+use crate::weather::WeatherConfig;
+use crate::wellness::WellnessConfig;
+
+/// Directory where user data (`settings.json`, `themes/`, `sound_packs/`) lives.
+pub fn data_dir() -> PathBuf {
+    Settings::settings_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -197,6 +207,47 @@ impl ActionPace {
         }
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutConfig {
+    pub enabled: bool,
+    pub toss_ball: String,
+    pub toss_cookie: String,
+    pub next_character: String,
+    pub dance: String,
+    pub toggle_pomodoro: String,
+    pub open_studio: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            toss_ball: "B".to_string(),
+            toss_cookie: "G".to_string(),
+            next_character: "N".to_string(),
+            dance: "D".to_string(),
+            toggle_pomodoro: "P".to_string(),
+            open_studio: "O".to_string(),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    pub fn normalize_key(raw: &str) -> String {
+        raw.trim()
+            .chars()
+            .find(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn matches(binding: &str, pressed: char) -> bool {
+        let norm = Self::normalize_key(binding);
+        !norm.is_empty() && norm.eq_ignore_ascii_case(&pressed.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -235,8 +286,24 @@ pub struct Settings {
     pub active_skins: HashMap<String, String>,
     /// User-added Mihon-style extension catalog URLs or local `.json` manifest paths.
     pub extension_repos: Vec<String>,
+    /// Optional active standalone theme pack ID (`.chibitheme`). Overrides character theme when set.
+    pub active_theme_pack: Option<String>,
+    /// Optional active standalone sound pack ID (`.chibisound`).
+    pub active_sound_pack: Option<String>,
+    /// Optional wellness & active break reminders extension.
+    pub wellness: WellnessConfig,
+    /// Optional desktop weather & air-quality alerts extension.
+    pub weather: WeatherConfig,
+    /// Enable desktop mini-interactions / tossable toys (ball, cookie).
+    pub toys_enabled: bool,
+    /// Active `.chibiext` plugin IDs (Microkernel Extension Host).
+    pub enabled_plugins: Vec<String>,
+    /// User-configurable single-key shortcuts when the companion window has focus.
+    pub shortcuts: ShortcutConfig,
     /// Whether the user has completed or dismissed the welcome nickname prompt for Chibi Peer.
     pub onboarding_done: bool,
+    /// Whether the user has completed or skipped the interactive Studio tour.
+    pub tour_done: bool,
 }
 
 impl Default for Settings {
@@ -273,7 +340,15 @@ impl Default for Settings {
             last_seen_version: String::new(),
             active_skins: HashMap::new(),
             extension_repos: Vec::new(),
+            active_theme_pack: None,
+            active_sound_pack: None,
+            wellness: WellnessConfig::default(),
+            weather: WeatherConfig::default(),
+            toys_enabled: true,
+            enabled_plugins: Vec::new(),
+            shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
+            tour_done: false,
         }
     }
 }
@@ -358,6 +433,14 @@ impl Settings {
         self.performance = fresh.performance.clone();
         self.release_studio_on_minimize = fresh.release_studio_on_minimize;
         self.theme = fresh.theme;
+        self.use_character_theme = fresh.use_character_theme;
+        self.active_theme_pack = fresh.active_theme_pack.clone();
+        self.active_sound_pack = fresh.active_sound_pack.clone();
+        self.wellness = fresh.wellness.clone();
+        self.weather = fresh.weather.clone();
+        self.toys_enabled = fresh.toys_enabled;
+        self.enabled_plugins = fresh.enabled_plugins.clone();
+        self.shortcuts = fresh.shortcuts.clone();
         self.action_pace = fresh.action_pace;
         self.alarm_sound = fresh.alarm_sound;
         self.custom_alarm_path = fresh.custom_alarm_path.clone();
@@ -371,6 +454,7 @@ impl Settings {
         self.active_skins = fresh.active_skins.clone();
         self.extension_repos = fresh.extension_repos.clone();
         self.onboarding_done = fresh.onboarding_done;
+        self.tour_done = fresh.tour_done;
     }
 
     /// True for new installs or users who just updated and still have the default nickname.

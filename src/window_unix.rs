@@ -26,7 +26,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
@@ -47,7 +47,8 @@ use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
@@ -158,6 +159,7 @@ struct UnixApp {
     activity: WindowsActivityDetector,
     dnd: DndController,
     calendar: CalendarMonitor,
+    weather: WeatherMonitor,
     link: ChibiLinkClient,
     settings_watcher: SettingsWatcher,
     updates: UpdateMonitor,
@@ -214,6 +216,7 @@ impl UnixApp {
             custom_dates: model.settings.calendar_custom_dates.clone(),
             enabled: model.settings.calendar_enabled,
         });
+        let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
@@ -247,6 +250,7 @@ impl UnixApp {
             activity,
             dnd,
             calendar,
+            weather,
             link,
             settings_watcher: SettingsWatcher::default(),
             updates,
@@ -467,6 +471,22 @@ impl UnixApp {
                 self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
                 self.model.settings.save();
             }
+            MenuAction::SpawnToy(kind) => {
+                self.model.spawn_toy(kind, area);
+                if self.peer_model.visible {
+                    self.peer_model.react_to_toy(kind);
+                }
+                if self.link.is_connected() {
+                    let rx = match kind {
+                        crate::state::ToyKind::Ball => "toy_ball",
+                        crate::state::ToyKind::Cookie => "toy_cookie",
+                    };
+                    let act = self.model.current_activity_label().to_string();
+                    let st = self.model.link_state_key().to_string();
+                    self.link
+                        .send_reaction(rx, &act, &self.character.id, &st);
+                }
+            }
             MenuAction::TriggerGesture(st, say) => {
                 self.model
                     .trigger_gesture(st, say, area, &self.character.manifest);
@@ -603,6 +623,7 @@ impl UnixApp {
             }
         }
         self.updates.set_config((&fresh).into());
+        self.weather.update_config(fresh.weather.clone());
         if fresh.active_character != self.character.id {
             self.available_characters = discover_characters(&resolve_characters_dir());
             self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
@@ -1048,11 +1069,49 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 if event.state != ElementState::Pressed || self.model.closing {
                     return;
                 }
-                if matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyN)) {
-                    self.cycle_character();
-                    return;
-                }
                 let area = self.current_work_area();
+                if let Key::Character(ref s) = event.logical_key {
+                    if let Some(ch) = s.chars().next() {
+                        let sc = self.model.settings.shortcuts.clone();
+                        if sc.enabled {
+                            if crate::config::ShortcutConfig::matches(&sc.toss_ball, ch) {
+                                self.execute_menu_action(MenuAction::SpawnToy(
+                                    crate::state::ToyKind::Ball,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.toss_cookie, ch) {
+                                self.execute_menu_action(MenuAction::SpawnToy(
+                                    crate::state::ToyKind::Cookie,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.next_character, ch) {
+                                self.cycle_character();
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.dance, ch) {
+                                self.execute_menu_action(MenuAction::TriggerGesture(
+                                    CompanionState::Dance,
+                                    true,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.toggle_pomodoro, ch) {
+                                if self.model.study_mode == crate::state::StudyTimerMode::Off {
+                                    self.model.start_pomodoro(area);
+                                } else {
+                                    self.model.toggle_study_pause();
+                                }
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.open_studio, ch) {
+                                self.execute_menu_action(MenuAction::OpenStudio);
+                                return;
+                            }
+                        }
+                    }
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         if self.menu.is_open() {
@@ -1304,6 +1363,11 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     area,
                     announce_enabled,
                 );
+                if ev.reaction == "toy_ball" {
+                    self.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                } else if ev.reaction == "toy_cookie" {
+                    self.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                }
                 if is_chat && !self.model.should_dnd() {
                     play_event_sound(
                         self.model.settings.alarm_sound,
@@ -1363,13 +1427,49 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 self.peer_wm_drag_since = None;
             }
 
+            if self.model.settings.weather.enabled {
+                if let Some(snap) = self.weather.latest() {
+                    self.model.weather_kind = Some(snap.kind);
+                    self.model.weather_polluted = snap.us_aqi.is_some_and(|a| a >= 101)
+                        || snap.pm2_5.is_some_and(|p| p >= 35.5);
+                }
+                if let Some((kind, msg)) = self.weather.take_pending_alert() {
+                    let area = self.current_work_area();
+                    self.model.apply_weather_alert(kind, &msg, area);
+                }
+            } else {
+                self.model.weather_kind = None;
+                self.model.weather_polluted = false;
+            }
+
             if self.model.timer_just_finished {
                 self.model.timer_just_finished = false;
-                play_event_sound(
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
                     self.model.settings.alarm_sound,
                     &self.model.settings.custom_alarm_path,
                     self.model.settings.alarm_volume,
                     SoundEvent::TimerDone,
+                );
+            }
+            if self.model.wellness_sound_pending {
+                self.model.wellness_sound_pending = false;
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
+                    self.model.settings.alarm_sound,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::Wellness,
+                );
+            }
+            if self.model.toy_catch_sound_pending {
+                self.model.toy_catch_sound_pending = false;
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
+                    self.model.settings.alarm_sound,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::ToyCatch,
                 );
             }
 
