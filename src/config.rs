@@ -206,6 +206,8 @@ pub struct Settings {
     pub active_skins: HashMap<String, String>,
     /// User-added Mihon-style extension catalog URLs or local `.json` manifest paths.
     pub extension_repos: Vec<String>,
+    /// Whether the user has completed or dismissed the welcome nickname prompt for Chibi Peer.
+    pub onboarding_done: bool,
 }
 
 impl Default for Settings {
@@ -240,6 +242,7 @@ impl Default for Settings {
             last_seen_version: String::new(),
             active_skins: HashMap::new(),
             extension_repos: Vec::new(),
+            onboarding_done: false,
         }
     }
 }
@@ -326,6 +329,16 @@ impl Settings {
         self.last_seen_version = fresh.last_seen_version.clone();
         self.active_skins = fresh.active_skins.clone();
         self.extension_repos = fresh.extension_repos.clone();
+        self.onboarding_done = fresh.onboarding_done;
+    }
+
+    /// True for new installs or users who just updated and still have the default nickname.
+    pub fn needs_nickname_welcome(&self) -> bool {
+        if self.onboarding_done {
+            return false;
+        }
+        let nick = self.chibi_link.nickname.trim();
+        nick.is_empty() || nick.eq_ignore_ascii_case("Mi Chibi")
     }
 
     /// `Err` when the file exists but cannot be read, so callers never replace
@@ -534,5 +547,18 @@ mod tests {
         assert!(dir.join("data").is_dir());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nickname_welcome_shows_only_until_completed_or_customized() {
+        let mut s = Settings::default();
+        assert!(s.needs_nickname_welcome());
+
+        s.chibi_link.nickname = "Vasitos".into();
+        assert!(!s.needs_nickname_welcome());
+
+        s.chibi_link.nickname = "Mi Chibi".into();
+        s.onboarding_done = true;
+        assert!(!s.needs_nickname_welcome());
     }
 }

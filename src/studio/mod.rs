@@ -340,6 +340,8 @@ struct StudioApp {
     can_hide: bool,
     force_quit: bool,
     was_focused: bool,
+    welcome_open: bool,
+    welcome_nickname: String,
 }
 
 impl StudioApp {
@@ -396,6 +398,14 @@ impl StudioApp {
             })
         };
 
+        let welcome_open = settings.needs_nickname_welcome();
+        let welcome_nickname = if settings.chibi_link.nickname.trim().eq_ignore_ascii_case("Mi Chibi")
+        {
+            String::new()
+        } else {
+            settings.chibi_link.nickname.clone()
+        };
+
         Self {
             link: views::chibi_link::ChibiLink::new(&settings.chibi_link),
             performance: views::performance::Performance::new(&settings),
@@ -422,6 +432,8 @@ impl StudioApp {
             can_hide,
             force_quit: false,
             was_focused: true,
+            welcome_open,
+            welcome_nickname,
         }
     }
 
@@ -757,6 +769,83 @@ impl StudioApp {
         }
     }
 
+    /// Friendly one-time welcome prompt so new or recently updated users set a recognizable
+    /// nickname for future Chibi Link / Chibi Group (Chibi Peer) sessions.
+    fn welcome_modal(&mut self, ctx: &egui::Context) {
+        if !self.welcome_open || self.cx.whats_new {
+            return;
+        }
+        let p = self.cx.palette();
+        let mut save_clicked = false;
+        let mut skip_clicked = false;
+        let modal = egui::Modal::new("welcome_nickname".into())
+            .frame(widgets::card(&p).inner_margin(egui::Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.horizontal(|ui| {
+                    ui.heading(tr("¡Bienvenido a Chibi Companion!"));
+                    widgets::badge(ui, "Chibi Peer", color(p.accent));
+                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(tr(
+                        "Elige un nombre o apodo para que tus amigos te reconozcan fácilmente en futuras sesiones de Chibi Link y Chibi Group. Podrás cambiarlo cuando quieras.",
+                    ))
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+                widgets::text_field(
+                    ui,
+                    &p,
+                    tr("Tu nombre o apodo"),
+                    &mut self.welcome_nickname,
+                );
+                let clean: String = self
+                    .welcome_nickname
+                    .trim()
+                    .chars()
+                    .take(24)
+                    .collect();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !clean.is_empty() {
+                    save_clicked = true;
+                }
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled_ui(!clean.is_empty(), |ui| {
+                            primary(ui, &p, tr("Guardar y continuar"))
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if ui.button(tr("Ahora no")).clicked() {
+                        skip_clicked = true;
+                    }
+                });
+            });
+
+        if save_clicked {
+            let clean: String = self.welcome_nickname.trim().chars().take(24).collect();
+            if !clean.is_empty() {
+                let before = self.cx.settings.chibi_link.clone();
+                if self.cx.update_settings(|s| {
+                    s.chibi_link.nickname = clean.clone();
+                    s.onboarding_done = true;
+                }) {
+                    self.link.sync(&before, &self.cx.settings.chibi_link);
+                    self.welcome_open = false;
+                    self.cx
+                        .toast(trf("¡Listo, {0}! Tu apodo ya está guardado", &[&clean]));
+                }
+            }
+        } else if skip_clicked || modal.should_close() {
+            self.welcome_open = false;
+            self.cx.update_settings(|s| s.onboarding_done = true);
+        }
+    }
+
     fn show_toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.cx.toasts.retain(|t| t.until > now);
@@ -838,6 +927,7 @@ impl eframe::App for StudioApp {
             None => {}
         }
         self.whats_new(ctx);
+        self.welcome_modal(ctx);
         self.show_toasts(ctx);
         if std::mem::take(&mut self.cx.tray_outdated) {
             if let Some(tray) = &self.tray {

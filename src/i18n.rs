@@ -879,6 +879,12 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("✨ Ánimos", "✨ Cheer", "✨ 応援"),
     ("Reacción enviada", "Reaction sent", "リアクションを送信しました"),
     ("Mensajes recientes", "Recent messages", "最近のメッセージ"),
+    ("¡Bienvenido a Chibi Companion!", "Welcome to Chibi Companion!", "Chibi Companion へようこそ！"),
+    ("Elige un nombre o apodo para que tus amigos te reconozcan fácilmente en futuras sesiones de Chibi Link y Chibi Group. Podrás cambiarlo cuando quieras.", "Choose a name or nickname so your friends can easily recognize you in future Chibi Link and Chibi Group sessions. You can change it anytime.", "今後の Chibi Link や Chibi Group のセッションで友だちがすぐ見分けられるように、名前やニックネームを設定しましょう。いつでも変更できます。"),
+    ("Tu nombre o apodo", "Your name or nickname", "名前またはニックネーム"),
+    ("Guardar y continuar", "Save and continue", "保存して続ける"),
+    ("Ahora no", "Not now", "今はしない"),
+    ("¡Listo, {0}! Tu apodo ya está guardado", "All set, {0}! Your nickname is saved", "完了です、{0}さん！ニックネームを保存しました"),
 ];
 
 #[cfg(test)]

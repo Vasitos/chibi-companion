@@ -10,6 +10,7 @@ highlights = [
   "Chibi Group (1 a 4 amigos): comparte tu código E2EE con hasta 4 personas a la vez, lee mensajes recientes y envía reacciones rápidas (Saludar, Corazón, Ánimos) desde Chibi Studio.",
   "Anuncios de actividad en vivo: activa la opción para que el chibi de tus amigos avise cuando empiezan a escuchar música, ver un video o jugar.",
   "Versión Windows Portable autoactualizable: descomprime el ZIP portátil con portable.marker para guardar tus datos y personajes en la misma carpeta y actualizar en 1 clic.",
+  "Bienvenida con apodo: los usuarios nuevos o recién actualizados pueden elegir su nombre/apodo al iniciar para identificarse fácilmente en sesiones de Chibi Peer.",
 ]
 
 [en]
@@ -20,6 +21,7 @@ highlights = [
   "Chibi Group (1–4 friends): pair up to 4 friends over E2EE at once, read recent messages, and send quick reactions (Wave, Heart, Cheer) right from Chibi Studio.",
   "Live activity announcements: optionally let your friends' chibis announce when they start listening to music, watching a video, or gaming.",
   "Self-updating Windows Portable mode: extract the portable ZIP (with portable.marker) to keep settings and characters self-contained and still update in 1 click.",
+  "Nickname welcome prompt: new and freshly updated users can pick their display name on first launch so friends easily recognize them in Chibi Peer sessions.",
 ]
 
 [ja]
@@ -30,4 +32,5 @@ highlights = [
   "Chibi Group（最大4人）：E2EE 暗号化のまま最大4人の友だちと同時連携でき、Studio から最近のメッセージ確認やクイックリアクション送信ができます。",
   "ライブ行動お知らせ機能：友だちが音楽・動画・ゲームを始めたときに、ちびキャラの吹き出しでお知らせできます（設定でオン/オフ可能）。",
   "自動更新対応の Windows ポータブル版：portable.marker 同梱の ZIP で設定とキャラを同一フォルダーに完結させつつ、1クリック自動更新が使えます。",
+  "ニックネーム設定ウェルカム画面：新規またはアップデート直後に自分の名前・ニックネームを登録でき、Chibi Peer セッションで友だちからすぐ見分けられるようになりました。",
 ]
