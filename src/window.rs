@@ -39,7 +39,10 @@ use crate::character::{
     discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
-use crate::chibi_link::{generate_pairing_code, ChibiLinkClient, TxFeedback};
+use crate::chibi_link::{
+    generate_pairing_code, save_group_snapshot, ChibiLinkClient, GroupMessageEntry,
+    GroupPeerSummary, GroupSnapshot, TxFeedback,
+};
 use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
@@ -242,6 +245,8 @@ struct AppRuntime {
     peer_drag_start_pt: POINT,
     peer_drag_offset_x: i32,
     peer_drag_offset_y: i32,
+    group_messages: Vec<GroupMessageEntry>,
+    last_group_sig: String,
 }
 
 thread_local! {
@@ -278,12 +283,16 @@ pub fn run_app() {
         let characters_dir = resolve_characters_dir();
         let available_characters = discover_characters(&characters_dir);
 
-        let character = available_characters
+        let mut character = available_characters
             .iter()
             .find(|c| c.id == settings.active_character)
             .or_else(|| available_characters.first())
             .and_then(load_character)
             .unwrap_or_else(fallback_builtin_character);
+
+        if let Some(skin) = settings.active_skins.get(&character.id) {
+            character.set_skin(Some(skin));
+        }
 
         settings.active_character = character.id.clone();
 
@@ -390,6 +399,8 @@ pub fn run_app() {
             peer_drag_start_pt: POINT::default(),
             peer_drag_offset_x: 0,
             peer_drag_offset_y: 0,
+            group_messages: Vec::new(),
+            last_group_sig: String::new(),
         };
 
         APP.with(|cell| {
@@ -560,7 +571,8 @@ unsafe fn on_tick() {
                 }
             }
 
-            let peer_st = rt.link.peer_status();
+            let active_peers = rt.link.active_peers();
+            let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
                 && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
                 && (rt.model.settings.chibi_link.last_peer_name != peer_st.name
@@ -582,14 +594,28 @@ unsafe fn on_tick() {
                 area,
             );
 
+            let mut snapshot_dirty = false;
+            let announce_enabled =
+                !rt.model.should_dnd() && rt.model.settings.chibi_link.announce_peer_activity;
             while let Some(ev) = rt.link.pop_event() {
                 let is_chat = ev.is_chat_message;
+                if is_chat {
+                    rt.group_messages.push(GroupMessageEntry {
+                        from: ev.from.clone(),
+                        text: ev.text.clone(),
+                        outgoing: false,
+                    });
+                    if rt.group_messages.len() > 30 {
+                        rt.group_messages.remove(0);
+                    }
+                    snapshot_dirty = true;
+                }
                 rt.peer_model.on_incoming_event(
                     &ev,
                     rt.model.pos_x,
                     rt.model.window_width(),
                     area,
-                    !rt.model.should_dnd(),
+                    announce_enabled,
                 );
                 if is_chat && !rt.model.should_dnd() {
                     play_event_sound(
@@ -599,6 +625,27 @@ unsafe fn on_tick() {
                         SoundEvent::LinkMessage,
                     );
                 }
+            }
+            let sig: String = active_peers
+                .iter()
+                .map(|p| format!("{}:{}:{}", p.sid, p.name, p.activity_label))
+                .collect::<Vec<_>>()
+                .join("|");
+            if snapshot_dirty || sig != rt.last_group_sig {
+                rt.last_group_sig = sig;
+                let snap = GroupSnapshot {
+                    peers: active_peers
+                        .iter()
+                        .map(|p| GroupPeerSummary {
+                            sid: p.sid.clone(),
+                            name: p.name.clone(),
+                            char_id: p.char_id.clone(),
+                            activity_label: p.activity_label.clone(),
+                        })
+                        .collect(),
+                    messages: rt.group_messages.clone(),
+                };
+                save_group_snapshot(&snap);
             }
 
             if rt.peer_model.visible {
@@ -649,9 +696,12 @@ unsafe fn on_tick() {
 }
 
 unsafe fn switch_character(rt: &mut AppRuntime, entry: &CharacterEntry, area: WorkArea) {
-    let Some(loaded) = load_character(entry) else {
+    let Some(mut loaded) = load_character(entry) else {
         return;
     };
+    if let Some(skin) = rt.model.settings.active_skins.get(&loaded.id) {
+        loaded.set_skin(Some(skin));
+    }
     rt.character = loaded;
     rt.model.settings.active_character = rt.character.id.clone();
     rt.model.settings.save();
@@ -690,6 +740,9 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
             let area = current_work_area(&rt.model);
             switch_character(rt, &entry, area);
         }
+    } else {
+        let desired_skin = fresh.active_skins.get(&rt.character.id).map(String::as_str);
+        rt.character.set_skin(desired_skin);
     }
 }
 

@@ -24,7 +24,7 @@ pub fn runtime_file(name: &str) -> PathBuf {
     Settings::settings_path().with_file_name(name)
 }
 
-fn runtime_dir() -> PathBuf {
+pub fn runtime_dir() -> PathBuf {
     let mut path = Settings::settings_path();
     path.pop();
     path

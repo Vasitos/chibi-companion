@@ -2,7 +2,8 @@
 
 use chibi_companion::calendar::validate_safe_https_url;
 use chibi_companion::chibi_link::{
-    derive_topic_and_key, generate_pairing_code, LinkConfig, DEFAULT_RELAY_URL,
+    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, LinkConfig,
+    DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
 };
 use chibi_companion::i18n::{tr, trf};
 use eframe::egui::{self, RichText, Ui};
@@ -16,12 +17,14 @@ const MAX_NICKNAME: usize = 24;
 
 pub struct ChibiLink {
     draft: LinkConfig,
+    chat_input: String,
 }
 
 impl ChibiLink {
     pub fn new(saved: &LinkConfig) -> Self {
         Self {
             draft: saved.clone(),
+            chat_input: String::new(),
         }
     }
 
@@ -111,6 +114,29 @@ impl ChibiLink {
             &p,
             tr("Compártelo solo con tu amigo: cifra de extremo a extremo todo lo que se envían."),
         );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(tr("Tamaño máximo del grupo (Chibi Group)"));
+            let mut max_p = self.draft.effective_max_peers() as u8;
+            if ui
+                .add(egui::Slider::new(&mut max_p, 1..=(MAX_GROUP_PEERS as u8)))
+                .changed()
+            {
+                self.draft.max_group_peers = max_p;
+                cx.update_settings(|s| s.chibi_link.max_group_peers = max_p);
+            }
+        });
+        let mut announce = self.draft.announce_peer_activity;
+        if ui
+            .checkbox(
+                &mut announce,
+                tr("Anunciar cuando un amigo escucha música, ve videos o juega"),
+            )
+            .changed()
+        {
+            self.draft.announce_peer_activity = announce;
+            cx.update_settings(|s| s.chibi_link.announce_peer_activity = announce);
+        }
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
             text_field(
                 ui,
@@ -132,9 +158,20 @@ impl ChibiLink {
     fn friend(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, tr("Tu amigo"));
-        let link = &cx.settings.chibi_link;
-        if link.last_peer_name.is_empty() {
+        section(ui, tr("Grupo y mensajes"));
+        let link = cx.settings.chibi_link.clone();
+        let snap = load_group_snapshot();
+        if !snap.peers.is_empty() {
+            for peer in &snap.peers {
+                ui.horizontal(|ui| {
+                    badge(ui, tr("En línea"), success(&p));
+                    ui.label(RichText::new(&peer.name).size(16.0).color(color(p.accent)));
+                    if !peer.activity_label.is_empty() {
+                        muted(ui, &p, format!("· {}", tr(&peer.activity_label)));
+                    }
+                });
+            }
+        } else if link.last_peer_name.is_empty() {
             muted(
                 ui,
                 &p,
@@ -155,6 +192,57 @@ impl ChibiLink {
                 tr("Se reconecta solo cuando los dos están en línea."),
             );
         }
+
+        if link.enabled {
+            ui.add_space(8.0);
+            text_field(ui, &p, tr("Enviar mensaje al grupo"), &mut self.chat_input);
+            ui.horizontal_wrapped(|ui| {
+                let can_send = !self.chat_input.trim().is_empty();
+                if ui
+                    .add_enabled_ui(can_send, |ui| primary(ui, &p, tr("Enviar")))
+                    .inner
+                    .clicked()
+                {
+                    let msg = self.chat_input.trim().to_string();
+                    let char_id = cx.settings.active_character.clone();
+                    self.chat_input.clear();
+                    match publish_one_shot(&link, "msg", &msg, &char_id) {
+                        Ok(()) => cx.toast(tr("Mensaje enviado")),
+                        Err(e) => cx.error(e),
+                    }
+                }
+                for (kind, label) in [
+                    ("wave", tr("👋 Saludar")),
+                    ("heart", tr("❤️ Corazón")),
+                    ("cheer", tr("✨ Ánimos")),
+                ] {
+                    if ui.button(label).clicked() {
+                        let char_id = cx.settings.active_character.clone();
+                        match publish_one_shot(&link, "react", kind, &char_id) {
+                            Ok(()) => cx.toast(tr("Reacción enviada")),
+                            Err(e) => cx.error(e),
+                        }
+                    }
+                }
+            });
+        }
+
+        if !snap.messages.is_empty() {
+            ui.add_space(8.0);
+            muted(ui, &p, tr("Mensajes recientes"));
+            for msg in snap.messages.iter().rev().take(8) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}:", msg.from))
+                            .strong()
+                            .color(color(p.accent)),
+                    );
+                    ui.label(&msg.text);
+                });
+            }
+        }
+
+        ui.add_space(8.0);
         let (enabled, saved) = (link.enabled, !link.pairing_code.is_empty());
         ui.horizontal(|ui| {
             if ui
@@ -202,6 +290,8 @@ impl ChibiLink {
 fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str> {
     let mut new = LinkConfig {
         enabled,
+        max_group_peers: draft.effective_max_peers() as u8,
+        announce_peer_activity: draft.announce_peer_activity,
         ..LinkConfig::default()
     };
     let nickname: String = draft.nickname.trim().chars().take(MAX_NICKNAME).collect();

@@ -3,6 +3,7 @@ pub mod character;
 pub mod chibi_link;
 pub mod chibipack;
 pub mod config;
+pub mod extensions;
 pub mod http_client;
 pub mod i18n;
 pub mod music;

@@ -84,6 +84,7 @@ pub enum Request {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Gallery,
+    Extensions,
     Editor,
     Creator,
     Link,
@@ -328,6 +329,7 @@ struct StudioApp {
     events: Receiver<Event>,
     view: View,
     gallery: views::gallery::Gallery,
+    extensions: views::extensions::Extensions,
     editor: views::editor::Editor,
     creator: views::creator::Creator,
     link: views::chibi_link::ChibiLink,
@@ -412,6 +414,7 @@ impl StudioApp {
             events,
             view: View::Gallery,
             gallery: Default::default(),
+            extensions: Default::default(),
             editor: Default::default(),
             creator: Default::default(),
             installer: SelfUpdater::default(),
@@ -559,6 +562,7 @@ impl StudioApp {
                 ui.add_space(14.0);
                 for (view, icon, text) in [
                     (View::Gallery, Icon::Gallery, tr("Galería")),
+                    (View::Extensions, Icon::Creator, tr("Extensiones")),
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),
@@ -817,6 +821,7 @@ impl eframe::App for StudioApp {
             )
             .show(ctx, |ui| match self.view {
                 View::Gallery => self.gallery.ui(ui, &mut self.cx),
+                View::Extensions => self.extensions.ui(ui, &mut self.cx),
                 View::Editor => self.editor.ui(ui, &mut self.cx),
                 View::Creator => self.creator.ui(ui, &mut self.cx),
                 View::Link => self.link.ui(ui, &mut self.cx),

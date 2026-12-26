@@ -27,7 +27,9 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Sender},
@@ -37,10 +39,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::calendar::validate_safe_https_url;
+use crate::config::write_atomic;
 use crate::http_client::{PersistentPoster, StreamCancelHandle};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
+pub const MAX_GROUP_PEERS: usize = 4;
 const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
 const AAD_TAG: &[u8] = b"chibi-link-e2ee-v1";
 const WIRE_PREFIX: &str = "v1:";
@@ -60,6 +64,10 @@ pub struct LinkConfig {
     pub relay_url: String,
     pub last_peer_name: String,
     pub last_peer_char_id: String,
+    /// Maximum simultaneous friend chibis in Chibi Group (clamped 1..=4 for RAM/CPU safety).
+    pub max_group_peers: u8,
+    /// Announce in a speech bubble when a linked friend starts music, video, or gaming.
+    pub announce_peer_activity: bool,
 }
 
 impl Default for LinkConfig {
@@ -71,6 +79,8 @@ impl Default for LinkConfig {
             relay_url: DEFAULT_RELAY_URL.to_string(),
             last_peer_name: String::new(),
             last_peer_char_id: String::new(),
+            max_group_peers: MAX_GROUP_PEERS as u8,
+            announce_peer_activity: true,
         }
     }
 }
@@ -81,11 +91,17 @@ impl LinkConfig {
         derive_topic_and_key(&self.pairing_code).is_ok()
     }
 
+    pub fn effective_max_peers(&self) -> usize {
+        (self.max_group_peers as usize).clamp(1, MAX_GROUP_PEERS)
+    }
+
     /// Whether switching between both configurations needs no reconnection.
     pub fn same_connection(&self, other: &LinkConfig) -> bool {
         let same_peer = LinkConfig {
             last_peer_name: other.last_peer_name.clone(),
             last_peer_char_id: other.last_peer_char_id.clone(),
+            max_group_peers: other.max_group_peers,
+            announce_peer_activity: other.announce_peer_activity,
             ..self.clone()
         };
         same_peer == *other
@@ -106,6 +122,7 @@ impl LinkConfig {
 
 #[derive(Debug, Clone, Default)]
 pub struct PeerStatus {
+    pub sid: String,
     pub name: String,
     pub activity_label: String,
     pub char_id: String,
@@ -124,14 +141,118 @@ impl PeerStatus {
 
 #[derive(Debug, Clone)]
 pub struct IncomingLinkEvent {
+    pub sender_sid: String,
     pub from: String,
     pub is_chat_message: bool,
+    pub reaction: String,
     pub text: String,
     pub activity_label: String,
     #[allow(dead_code)]
     pub char_id: String,
     #[allow(dead_code)]
     pub state_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GroupPeerSummary {
+    pub sid: String,
+    pub name: String,
+    pub char_id: String,
+    pub activity_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GroupMessageEntry {
+    pub from: String,
+    pub text: String,
+    pub outgoing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GroupSnapshot {
+    pub peers: Vec<GroupPeerSummary>,
+    pub messages: Vec<GroupMessageEntry>,
+}
+
+fn group_snapshot_path() -> PathBuf {
+    crate::process::runtime_dir().join("chibi_group_state.json")
+}
+
+pub fn save_group_snapshot(snapshot: &GroupSnapshot) {
+    if let Ok(json) = serde_json::to_vec_pretty(snapshot) {
+        let _ = write_atomic(&group_snapshot_path(), &json);
+    }
+}
+
+pub fn load_group_snapshot() -> GroupSnapshot {
+    fs::read_to_string(group_snapshot_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Returns a friendly localized announcement when a linked friend starts listening to music,
+/// watching a video/series, or gaming.
+pub fn activity_announcement_text(name: &str, activity_label: &str) -> Option<String> {
+    let lower = activity_label.to_lowercase();
+    if lower.contains("música") || lower.contains("musica") || lower.contains("music") {
+        Some(trf("{0} está escuchando música 🎵", &[&name]))
+    } else if lower.contains("video")
+        || lower.contains("serie")
+        || lower.contains("anime")
+        || lower.contains("película")
+        || lower.contains("pelicula")
+    {
+        Some(trf("{0} está viendo un video 🍿", &[&name]))
+    } else if lower.contains("jugando") || lower.contains("gamer") || lower.contains("gaming") {
+        Some(trf("{0} está jugando 🎮", &[&name]))
+    } else {
+        None
+    }
+}
+
+/// Sends a one-shot E2EE chat message or quick reaction (`"msg"` or `"react"`) using `cfg`,
+/// allowing Chibi Studio to message the group without opening a second WebSocket.
+pub fn publish_one_shot(
+    cfg: &LinkConfig,
+    kind: &str,
+    raw_text: &str,
+    char_id: &str,
+) -> Result<(), String> {
+    if !cfg.enabled {
+        return Err(tr("Activa Chibi Link primero").to_string());
+    }
+    let clean = sanitize_short(raw_text, 160);
+    if clean.is_empty() {
+        return Err(tr("El mensaje está vacío").to_string());
+    }
+    let relay = if cfg.relay_url.trim().is_empty() {
+        DEFAULT_RELAY_URL.to_string()
+    } else {
+        cfg.relay_url.trim().trim_end_matches('/').to_string()
+    };
+    let safe_relay = validate_safe_https_url(&relay)?;
+    let (topic, key) = derive_topic_and_key(&cfg.pairing_code)?;
+    let payload = WirePayload {
+        v: 1,
+        sid: random_session_id(),
+        name: sanitize_short(&cfg.nickname, 24),
+        kind: kind.to_string(),
+        act: String::new(),
+        text: clean,
+        ts: unix_now(),
+        char_id: sanitize_short(char_id, 40),
+        state: "wave".to_string(),
+    };
+    let wire = encrypt_payload(&key, &payload)
+        .ok_or_else(|| tr("No se pudo cifrar el mensaje").to_string())?;
+    let mut poster = PersistentPoster::new(safe_relay.trim_end_matches('/'), USER_AGENT, 7_000)
+        .ok_or_else(|| tr("No se pudo conectar con el servidor de retransmisión").to_string())?;
+    if poster.post(&format!("/{topic}"), &wire) {
+        Ok(())
+    } else {
+        Err(tr("No se pudo enviar el mensaje").to_string())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -348,7 +469,7 @@ pub struct ChibiLinkClient {
     topic: Option<String>,
     key: Option<[u8; 32]>,
     relay_base: String,
-    peer: Arc<Mutex<PeerStatus>>,
+    peers: Arc<Mutex<BTreeMap<String, PeerStatus>>>,
     inbox: Arc<Mutex<VecDeque<IncomingLinkEvent>>>,
     tx_feedback: Arc<Mutex<VecDeque<TxFeedback>>>,
     stream_ready: Arc<AtomicBool>,
@@ -375,7 +496,7 @@ impl ChibiLinkClient {
             topic: None,
             key: None,
             relay_base: DEFAULT_RELAY_URL.to_string(),
-            peer: Arc::new(Mutex::new(PeerStatus::default())),
+            peers: Arc::new(Mutex::new(BTreeMap::new())),
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             tx_feedback: Arc::new(Mutex::new(VecDeque::new())),
             stream_ready: Arc::new(AtomicBool::new(false)),
@@ -408,7 +529,22 @@ impl ChibiLinkClient {
 
     #[allow(dead_code)]
     pub fn peer_status(&self) -> PeerStatus {
-        self.peer.lock().map(|g| g.clone()).unwrap_or_default()
+        self.active_peers().into_iter().next().unwrap_or_default()
+    }
+
+    /// Returns up to `cfg.effective_max_peers()` currently online group members.
+    pub fn active_peers(&self) -> Vec<PeerStatus> {
+        let cap = self.cfg.effective_max_peers();
+        self.peers
+            .lock()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.is_online())
+                    .take(cap)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn pop_event(&self) -> Option<IncomingLinkEvent> {
@@ -433,8 +569,8 @@ impl ChibiLinkClient {
         self.stream_ready.store(false, Ordering::Relaxed);
         self.stream_just_opened.store(false, Ordering::Relaxed);
         self.peer_needs_reply.store(false, Ordering::Relaxed);
-        if let Ok(mut p) = self.peer.lock() {
-            *p = PeerStatus::default();
+        if let Ok(mut p) = self.peers.lock() {
+            p.clear();
         }
         if let Ok(mut q) = self.tx_feedback.lock() {
             q.clear();
@@ -499,12 +635,13 @@ impl ChibiLinkClient {
         // 2. Spawn real-time WebSocket RX worker thread with automatic cursor resume & HTTPS fallback
         let stop_bg = Arc::clone(&self.stop_flag);
         let cancel_bg = Arc::clone(&self.cancel_handle);
-        let peer_bg = Arc::clone(&self.peer);
+        let peers_bg = Arc::clone(&self.peers);
         let inbox_bg = Arc::clone(&self.inbox);
         let ready_bg = Arc::clone(&self.stream_ready);
         let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
         let my_sid = self.session_id.clone();
+        let max_peers_cap = self.cfg.effective_max_peers();
         let relay_https = self.relay_base.clone();
         let relay_ws = if let Some(rest) = relay_https.strip_prefix("https://") {
             format!("wss://{rest}")
@@ -577,21 +714,31 @@ impl ChibiLinkClient {
                             let char_id = sanitize_short(&payload.char_id, 40);
                             let state_key = sanitize_short(&payload.state, 24);
 
-                            let (was_offline, prev_act) = if let Ok(mut p) = peer_bg.lock() {
-                                let offline = !p.is_online();
-                                let old = p.activity_label.clone();
-                                p.name = display_name.clone();
-                                if !act.is_empty() {
-                                    p.activity_label = act.clone();
+                            let sender_sid = sanitize_short(&payload.sid, 32);
+                            let (was_offline, prev_act) = if let Ok(mut map) = peers_bg.lock() {
+                                // Evict stale offline peers if map is at capacity
+                                map.retain(|_, v| v.is_online());
+                                if !map.contains_key(&sender_sid) && map.len() >= max_peers_cap {
+                                    // Group capacity reached; still allow chat events below
+                                    (false, String::new())
+                                } else {
+                                    let entry = map.entry(sender_sid.clone()).or_default();
+                                    let offline = !entry.is_online();
+                                    let old = entry.activity_label.clone();
+                                    entry.sid = sender_sid.clone();
+                                    entry.name = display_name.clone();
+                                    if !act.is_empty() {
+                                        entry.activity_label = act.clone();
+                                    }
+                                    if !char_id.is_empty() {
+                                        entry.char_id = char_id.clone();
+                                    }
+                                    if !state_key.is_empty() {
+                                        entry.state_key = state_key.clone();
+                                    }
+                                    entry.last_seen = Some(Instant::now());
+                                    (offline, old)
                                 }
-                                if !char_id.is_empty() {
-                                    p.char_id = char_id.clone();
-                                }
-                                if !state_key.is_empty() {
-                                    p.state_key = state_key.clone();
-                                }
-                                p.last_seen = Some(Instant::now());
-                                (offline, old)
                             } else {
                                 (false, String::new())
                             };
@@ -604,11 +751,28 @@ impl ChibiLinkClient {
 
                             if payload.kind == "msg" && !text.is_empty() {
                                 if let Ok(mut q) = inbox_bg.lock() {
-                                    if q.len() < 16 {
+                                    if q.len() < 32 {
                                         q.push_back(IncomingLinkEvent {
+                                            sender_sid,
                                             from: display_name,
                                             is_chat_message: true,
+                                            reaction: String::new(),
                                             text,
+                                            activity_label: act,
+                                            char_id,
+                                            state_key,
+                                        });
+                                    }
+                                }
+                            } else if payload.kind == "react" && !text.is_empty() {
+                                if let Ok(mut q) = inbox_bg.lock() {
+                                    if q.len() < 32 {
+                                        q.push_back(IncomingLinkEvent {
+                                            sender_sid,
+                                            from: display_name,
+                                            is_chat_message: false,
+                                            reaction: text,
+                                            text: String::new(),
                                             activity_label: act,
                                             char_id,
                                             state_key,
@@ -620,10 +784,12 @@ impl ChibiLinkClient {
                                 && (act != prev_act || was_offline)
                             {
                                 if let Ok(mut q) = inbox_bg.lock() {
-                                    if q.len() < 16 {
+                                    if q.len() < 32 {
                                         q.push_back(IncomingLinkEvent {
+                                            sender_sid,
                                             from: display_name,
                                             is_chat_message: false,
+                                            reaction: String::new(),
                                             text: String::new(),
                                             activity_label: act,
                                             char_id,
@@ -736,6 +902,31 @@ impl ChibiLinkClient {
         }
         self.last_chat_sent = Some(Instant::now());
         self.enqueue_publish("msg", current_activity, &clean, char_id, state_key, true)
+    }
+
+    /// Sends a quick E2EE reaction (`wave`, `heart`, `cheer`) to all group peers.
+    #[allow(dead_code)]
+    pub fn send_reaction(
+        &mut self,
+        reaction: &str,
+        current_activity: &str,
+        char_id: &str,
+        state_key: &str,
+    ) -> bool {
+        if !self.is_connected() {
+            return false;
+        }
+        if let Some(last) = self.last_chat_sent {
+            if last.elapsed() < CHAT_COOLDOWN {
+                return false;
+            }
+        }
+        let clean = sanitize_short(reaction, 24);
+        if clean.is_empty() {
+            return false;
+        }
+        self.last_chat_sent = Some(Instant::now());
+        self.enqueue_publish("react", current_activity, &clean, char_id, state_key, false)
     }
 
     fn enqueue_publish(

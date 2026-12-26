@@ -365,6 +365,27 @@ pub trait HighDropReaction {
     fn high_drop_phrases(&self) -> &[String];
 }
 
+/// Optional alternate visual skin declared in `character.toml` under `[[skins]]`.
+/// Any pose image inside `<dir>` overrides the base sprite; omitted poses fall back cleanly.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkinManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub dir: String,
+}
+
+impl SkinManifest {
+    pub fn resolved_dir(&self) -> String {
+        let trimmed = self.dir.trim();
+        if trimmed.is_empty() {
+            format!("skins/{}", self.id.trim())
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
@@ -379,6 +400,8 @@ pub struct CharacterManifest {
     pub sprites: CharacterSpritesConfig,
     pub animations: HashMap<String, SpriteAnimationSpec>,
     pub phrases: CharacterPhrases,
+    #[serde(default)]
+    pub skins: Vec<SkinManifest>,
 }
 
 impl HighDropReaction for CharacterManifest {
@@ -408,6 +431,7 @@ impl Default for CharacterManifest {
             sprites: CharacterSpritesConfig::default(),
             animations: HashMap::new(),
             phrases: CharacterPhrases::default(),
+            skins: Vec::new(),
         }
     }
 }
@@ -452,6 +476,7 @@ pub struct LoadedCharacter {
     pub manifest: CharacterManifest,
     #[allow(dead_code)]
     pub dir: PathBuf,
+    pub active_skin: Option<String>,
     sprite_paths: HashMap<SpriteKey, PathBuf>,
     animations: HashMap<SpriteKey, LoadedAnimation>,
     cache: RefCell<SpriteCache>,
@@ -460,6 +485,57 @@ pub struct LoadedCharacter {
 }
 
 impl LoadedCharacter {
+    pub fn available_skins(&self) -> &[SkinManifest] {
+        &self.manifest.skins
+    }
+
+    /// Switches the active visual skin (`None` or empty restores the base sprites).
+    /// Any pose missing from the skin directory automatically falls back to base `sprites/`.
+    pub fn set_skin(&mut self, skin_id: Option<&str>) -> bool {
+        let normalized = skin_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|id| {
+                self.manifest
+                    .skins
+                    .iter()
+                    .find(|s| s.id.eq_ignore_ascii_case(id))
+                    .map(|s| s.id.clone())
+            });
+        if self.active_skin == normalized {
+            return false;
+        }
+        let skin_dir = normalized.as_deref().and_then(|id| {
+            self.manifest
+                .skins
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| self.dir.join(s.resolved_dir()))
+        });
+        let mut new_paths = HashMap::new();
+        for &(key, stem) in SpriteKey::ALL {
+            let from_skin = skin_dir
+                .as_deref()
+                .and_then(|sd| find_skin_sprite_file(sd, stem));
+            if let Some(full) =
+                from_skin.or_else(|| find_sprite_file(&self.dir, self.manifest.sprites.path(key), stem))
+            {
+                new_paths.insert(key, full);
+            }
+        }
+        if let Some(idle_path) = new_paths.get(&SpriteKey::Idle) {
+            let target_px = self.cache.borrow().target_px;
+            if let Some(idle_pm) = decode_sprite_pixmap(idle_path, target_px) {
+                let mut cache = self.cache.borrow_mut();
+                cache.idle = idle_pm;
+                cache.entries.clear();
+            }
+        }
+        self.sprite_paths = new_paths;
+        self.active_skin = normalized;
+        true
+    }
+
     pub fn target_decode_px(display_size: i32) -> u32 {
         ((display_size.max(64) as u32) * 3 / 2).clamp(256, 512)
     }
@@ -627,6 +703,11 @@ impl LoadedCharacter {
 pub fn resolve_characters_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            if crate::config::is_portable_dir(dir) {
+                let portable_chars = dir.join("characters");
+                let _ = fs::create_dir_all(&portable_chars);
+                return portable_chars;
+            }
             let candidate = dir.join("characters");
             if candidate.is_dir() {
                 return candidate;
@@ -774,6 +855,7 @@ pub fn load_character_with(
         id: entry.id.clone(),
         manifest,
         dir: entry.dir.clone(),
+        active_skin: None,
         sprite_paths,
         animations,
         cache: RefCell::new(SpriteCache {
@@ -825,6 +907,7 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         id: "mochi-cat".to_string(),
         manifest,
         dir: PathBuf::new(),
+        active_skin: None,
         sprite_paths: HashMap::new(),
         animations: HashMap::new(),
         cache: RefCell::new(SpriteCache {
@@ -836,6 +919,24 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         #[cfg(target_os = "windows")]
         tray_rgba_64: None,
     }
+}
+
+/// Resolves a pose override inside a skin directory (`skins/<id>/`).
+fn find_skin_sprite_file(skin_dir: &Path, stem: &str) -> Option<PathBuf> {
+    if !skin_dir.is_dir() {
+        return None;
+    }
+    for name in [
+        format!("{stem}.png"),
+        format!("chibi_{stem}.png"),
+        format!("{stem}.webp"),
+    ] {
+        let p = skin_dir.join(&name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Resolves the image for a pose: configured path first, then the standard names.

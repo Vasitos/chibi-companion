@@ -220,7 +220,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows installer (.exe) & portable .zip (with characters/)
+      - name: Package Windows installer (.exe) & self-updating portable .zip (Mochi + Sunny default)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -228,16 +228,19 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $stage = "dist/ChibiCompanion"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/characters" | Out-Null
           Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
-          Copy-Item -Recurse "characters" "$stage/characters"
+          Copy-Item -Recurse "characters/mochi-cat" "$stage/characters/mochi-cat"
+          Copy-Item -Recurse "characters/sunny-star" "$stage/characters/sunny-star"
           Copy-Item "README.md", "LICENSE" "$stage/"
-          $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
-          Compress-Archive -Path $stage -DestinationPath $zip -Force
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source ?? "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc "/DAppVersion=$env:PKG_VERSION" "/DStage=$PWD\dist\ChibiCompanion" "/O$PWD\dist" "/FChibiCompanion-Setup-$env:VERSION-windows-x86_64" "packaging\windows\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
+          # Portable ZIP includes portable.marker so settings/data/characters stay self-contained
+          Set-Content -Path "$stage/portable.marker" -Value "Chibi Companion Portable Mode" -NoNewline
+          $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
+          Compress-Archive -Path $stage -DestinationPath $zip -Force
           Remove-Item -Recurse -Force $stage
           Get-Item $zip, $setup
 
@@ -399,25 +402,26 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          # 1. Portable tar.gz
+          # 1. Portable tar.gz (lightweight default bundle: mochi-cat + sunny-star)
           STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
-          mkdir -p "${STAGE}"
+          mkdir -p "${STAGE}/characters"
           install -m 755 target/release/ChibiCompanion "${STAGE}/"
-          cp -r characters "${STAGE}/characters"
+          cp -r characters/mochi-cat characters/sunny-star "${STAGE}/characters/"
+          printf 'Chibi Companion Portable Mode' > "${STAGE}/portable.marker"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           rm -rf "${STAGE}"
 
-          # 2. Native .deb package
+          # 2. Native .deb package (lightweight default bundle: mochi-cat + sunny-star)
           DEB_ROOT="dist/deb-root"
           mkdir -p \
             "${DEB_ROOT}/DEBIAN" \
             "${DEB_ROOT}/usr/bin" \
-            "${DEB_ROOT}/usr/share/chibi-companion" \
+            "${DEB_ROOT}/usr/share/chibi-companion/characters" \
             "${DEB_ROOT}/usr/share/doc/chibi-companion"
 
           install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
-          cp -r characters "${DEB_ROOT}/usr/share/chibi-companion/characters"
+          cp -r characters/mochi-cat characters/sunny-star "${DEB_ROOT}/usr/share/chibi-companion/characters/"
           cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
           install -Dm644 packaging/linux/chibi-companion.desktop "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop"
           install -Dm644 packaging/linux/chibipack.xml "${DEB_ROOT}/usr/share/mime/packages/chibipack.xml"
@@ -647,11 +651,12 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          # 1. Portable tar.gz
+          # 1. Portable tar.gz (lightweight default bundle: mochi-cat + sunny-star)
           STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
-          mkdir -p "${STAGE}"
+          mkdir -p "${STAGE}/characters"
           install -m 755 target/release/ChibiCompanion "${STAGE}/"
-          cp -r characters "${STAGE}/characters"
+          cp -r characters/mochi-cat characters/sunny-star "${STAGE}/characters/"
+          printf 'Chibi Companion Portable Mode' > "${STAGE}/portable.marker"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
           rm -rf "${STAGE}"
@@ -660,9 +665,9 @@ jobs:
           id -u builder >/dev/null 2>&1 || useradd -m builder
           ARCH_BUILD="/tmp/arch-pkg"
           rm -rf "${ARCH_BUILD}"
-          mkdir -p "${ARCH_BUILD}/stage"
+          mkdir -p "${ARCH_BUILD}/stage/characters"
           install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/"
-          cp -r characters "${ARCH_BUILD}/stage/characters"
+          cp -r characters/mochi-cat characters/sunny-star "${ARCH_BUILD}/stage/characters/"
           cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
           cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${ARCH_BUILD}/stage/"
 
@@ -724,6 +729,106 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Checkout repository for official character extensions
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Build official .chibipack extensions & extensions.json catalog
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PYEOF'
+          import hashlib, json, os, pathlib, struct, tomllib, zipfile
+
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          out_dir = pathlib.Path("release-assets")
+          app_icon = pathlib.Path("assets/app-icon.png").read_bytes()
+          catalog_entries = []
+
+          # Build official .chibipack extensions for all repo characters except defaults
+          for char_dir in sorted(pathlib.Path("characters").iterdir()):
+              if not char_dir.is_dir():
+                  continue
+              cid = char_dir.name
+              if cid.startswith("_") or cid.startswith(".") or cid in ("mochi-cat", "sunny-star"):
+                  continue
+              manifest_path = char_dir / "character.toml"
+              if not manifest_path.is_file():
+                  continue
+              manifest_bytes = manifest_path.read_bytes()
+              manifest = tomllib.loads(manifest_bytes.decode("utf-8"))
+
+              files = {"character.toml": manifest_bytes, "icon.png": app_icon}
+              sprites_dir = char_dir / "sprites"
+              if sprites_dir.is_dir():
+                  for p in sorted(sprites_dir.iterdir()):
+                      if p.is_file() and p.suffix.lower() in (".png", ".webp"):
+                          files[f"sprites/{p.name}"] = p.read_bytes()
+              skins_dir = char_dir / "skins"
+              if skins_dir.is_dir():
+                  for skin in sorted(skins_dir.iterdir()):
+                      if skin.is_dir():
+                          for p in sorted(skin.iterdir()):
+                              if p.is_file() and p.suffix.lower() in (".png", ".webp"):
+                                  files[f"skins/{skin.name}/{p.name}"] = p.read_bytes()
+
+              h = hashlib.sha256()
+              for rel in sorted(files.keys()):
+                  rel_b = rel.encode("utf-8")
+                  data_b = files[rel]
+                  h.update(struct.pack("<Q", len(rel_b)))
+                  h.update(rel_b)
+                  h.update(struct.pack("<Q", len(data_b)))
+                  h.update(data_b)
+              content_sha = h.hexdigest()
+
+              sprite_count = sum(1 for k in files if k.startswith("sprites/") or k.startswith("skins/"))
+              meta = {
+                  "format_version": 1,
+                  "id": cid,
+                  "name": manifest.get("name", cid),
+                  "author": manifest.get("author", "Vasitos"),
+                  "version": str(manifest.get("version", "1.0")),
+                  "sprite_count": sprite_count,
+                  "sha256": content_sha,
+              }
+
+              pack_name = f"{cid}.chibipack"
+              pack_path = out_dir / pack_name
+              with zipfile.ZipFile(pack_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.writestr("pack_meta.json", json.dumps(meta, indent=2))
+                  for rel in sorted(files.keys()):
+                      zf.writestr(rel, files[rel])
+
+              pack_bytes = pack_path.read_bytes()
+              pack_sha = hashlib.sha256(pack_bytes).hexdigest()
+              skins = [s.get("name", s.get("id", "")) for s in manifest.get("skins", []) if isinstance(s, dict)]
+              catalog_entries.append({
+                  "id": cid,
+                  "name": meta["name"],
+                  "author": meta["author"],
+                  "version": meta["version"],
+                  "description": manifest.get("description", ""),
+                  "sprite_count": sprite_count,
+                  "skins": skins,
+                  "size_bytes": len(pack_bytes),
+                  "sha256": pack_sha,
+                  "download_url": f"https://github.com/{repo}/releases/download/{version}/{pack_name}",
+              })
+
+          catalog = {
+              "format_version": 1,
+              "repo_name": "Chibi Companion Official",
+              "release_tag": version,
+              "extensions": catalog_entries,
+          }
+          (out_dir / "extensions.json").write_text(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(f"Built {len(catalog_entries)} official extension packs into extensions.json")
+          PYEOF
+
       - name: Verify completeness & generate SHA256SUMS.txt
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -742,6 +847,7 @@ jobs:
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"
             "chibi-companion-${ARCH_VERSION}-1-arch-x86_64.pkg.tar.zst"
             "ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz"
+            "extensions.json"
           )
 
           for f in "${EXPECTED[@]}"; do
@@ -751,7 +857,7 @@ jobs:
             fi
           done
 
-          sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt
+          sha256sum "${EXPECTED[@]}" *.chibipack > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload assets & atomically publish release

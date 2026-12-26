@@ -8,9 +8,9 @@ use rand::Rng;
 use std::f32::consts::TAU;
 
 use crate::character::SpriteKey;
-use crate::chibi_link::{IncomingLinkEvent, PeerStatus};
+use crate::chibi_link::{activity_announcement_text, IncomingLinkEvent, PeerStatus};
 use crate::config::PerformanceConfig;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::state::{CompanionModel, Particle, ParticleKind, WorkArea};
 
 /// Same pull as the companion's own `Fall` state.
@@ -38,6 +38,7 @@ pub struct PeerChibiModel {
     pub pad_top: i32,
     pub pad_bottom: i32,
 
+    pub sid: String,
     pub name: String,
     pub char_id: String,
     pub state_key: String,
@@ -86,6 +87,7 @@ impl PeerChibiModel {
             pad_x: 76,
             pad_top: 84,
             pad_bottom: 34, // Space below feet for the cute online nameplate badge
+            sid: String::new(),
             name: String::new(),
             char_id: String::new(),
             state_key: "idle".to_string(),
@@ -145,15 +147,32 @@ impl PeerChibiModel {
     }
 
     pub fn place_beside(&mut self, my_x: f32, my_win_w: i32, area: WorkArea) {
+        self.place_beside_slot(0, my_x, my_win_w, area);
+    }
+
+    /// Places a group member in slot `0..4`, alternating left and right of the main chibi.
+    pub fn place_beside_slot(&mut self, slot: usize, my_x: f32, my_win_w: i32, area: WorkArea) {
         let gap = (self.size as f32 * 0.92).max(140.0);
+        let ring = (slot / 2 + 1) as f32;
         let my_cx = my_x + my_win_w as f32 * 0.5;
-        let left_cx = my_cx - gap;
-        let right_cx = my_cx + gap;
-        let half_w = self.window_width() as f32 * 0.5;
-        let target_cx = if left_cx - half_w >= (area.left - self.pad_x + 8) as f32 {
-            left_cx
+        let prefer_left = slot % 2 == 0;
+        let primary_cx = if prefer_left {
+            my_cx - gap * ring
         } else {
-            right_cx
+            my_cx + gap * ring
+        };
+        let alt_cx = if prefer_left {
+            my_cx + gap * ring
+        } else {
+            my_cx - gap * ring
+        };
+        let half_w = self.window_width() as f32 * 0.5;
+        let min_cx = (area.left - self.pad_x + 8) as f32 + half_w;
+        let max_cx = (area.right + self.pad_x - 8) as f32 - half_w;
+        let target_cx = if primary_cx >= min_cx && primary_cx <= max_cx {
+            primary_cx
+        } else {
+            alt_cx
         };
         self.pos_x = target_cx - half_w;
         self.pos_y = self.floor_y(area);
@@ -233,6 +252,9 @@ impl PeerChibiModel {
 
         let just_appeared = !self.visible;
         self.visible = true;
+        if !peer.sid.is_empty() {
+            self.sid = peer.sid.clone();
+        }
         if !peer.name.is_empty() {
             self.name = peer.name.clone();
         }
@@ -291,9 +313,22 @@ impl PeerChibiModel {
             self.squash_x = 0.88;
             self.squash_y = 1.15;
             self.spawn_burst(ParticleKind::Heart, 6);
+        } else if !ev.reaction.is_empty() {
+            let (msg, kind) = match ev.reaction.as_str() {
+                "heart" => (trf("{0} envió un corazón ❤️", &[&self.name]), ParticleKind::Heart),
+                "cheer" => (trf("{0} te manda ánimos ✨", &[&self.name]), ParticleKind::Sparkle),
+                _ => (trf("{0} te saluda 👋", &[&self.name]), ParticleKind::Sparkle),
+            };
+            self.bubble_text = msg;
+            self.bubble_timer = 5.5;
+            self.wave_boost_timer = 3.0;
+            self.squash_x = 0.88;
+            self.squash_y = 1.15;
+            self.spawn_burst(kind, 7);
         } else if show_presence_bubble && !ev.activity_label.is_empty() {
-            self.bubble_text = tr(&ev.activity_label).to_string();
-            self.bubble_timer = 4.2;
+            self.bubble_text = activity_announcement_text(&self.name, &ev.activity_label)
+                .unwrap_or_else(|| tr(&ev.activity_label).to_string());
+            self.bubble_timer = 5.0;
             self.squash_x = 0.92;
             self.squash_y = 1.10;
             self.spawn_burst(ParticleKind::Sparkle, 4);
@@ -609,6 +644,7 @@ mod tests {
 
     fn status(activity: &str, state: &str) -> PeerStatus {
         PeerStatus {
+            sid: "peer1".into(),
             name: "Lenis".into(),
             activity_label: activity.into(),
             char_id: "rias".into(),
@@ -728,8 +764,10 @@ mod tests {
         }
 
         let message = IncomingLinkEvent {
+            sender_sid: "peer1".into(),
             from: "Lenis".into(),
             is_chat_message: true,
+            reaction: String::new(),
             text: "¡Hola!".into(),
             activity_label: "Disponible".into(),
             char_id: "rias".into(),
@@ -739,6 +777,34 @@ mod tests {
         assert_eq!((m.bubble_text.as_str(), m.nameplate().as_str()), ("¡Hola!", "Lenis"));
         assert!(m.bubble_timer > 0.0);
         assert_eq!(m.current_sprite().0, SpriteKey::Wave);
+
+        // Quick reaction triggers celebratory bubble
+        let react = IncomingLinkEvent {
+            sender_sid: "peer1".into(),
+            from: "Lenis".into(),
+            is_chat_message: false,
+            reaction: "heart".into(),
+            text: String::new(),
+            activity_label: "Disponible".into(),
+            char_id: "rias".into(),
+            state_key: "happy".into(),
+        };
+        m.on_incoming_event(&react, 1500.0, 342, AREA, true);
+        assert!(m.bubble_text.contains("Lenis"));
+
+        // Activity announcement when friend starts music/gaming/video
+        let music = IncomingLinkEvent {
+            sender_sid: "peer1".into(),
+            from: "Lenis".into(),
+            is_chat_message: false,
+            reaction: String::new(),
+            text: String::new(),
+            activity_label: "Escuchando música".into(),
+            char_id: "rias".into(),
+            state_key: "music".into(),
+        };
+        m.on_incoming_event(&music, 1500.0, 342, AREA, true);
+        assert!(m.bubble_text.contains("Lenis"));
 
         m.sync_peer_status(false, &status("Jugando", "gaming"), 1500.0, 342, AREA);
         assert!(!m.visible);

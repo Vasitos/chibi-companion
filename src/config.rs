@@ -1,7 +1,23 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+/// Presence of this file next to the executable activates self-contained Portable mode:
+/// settings, runtime locks, and characters live in `<exe_dir>/data/` and `<exe_dir>/characters/`.
+pub const PORTABLE_MARKER: &str = "portable.marker";
+
+pub fn is_portable_dir(dir: &Path) -> bool {
+    dir.join(PORTABLE_MARKER).is_file()
+}
+
+pub fn is_portable_mode() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(is_portable_dir))
+        .unwrap_or(false)
+}
 
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
@@ -186,6 +202,10 @@ pub struct Settings {
     pub language: Language,
     /// Version whose What's New the user has already seen.
     pub last_seen_version: String,
+    /// Selected visual skin per character (`char_id -> skin_id`). Missing/empty = default skin.
+    pub active_skins: HashMap<String, String>,
+    /// User-added Mihon-style extension catalog URLs or local `.json` manifest paths.
+    pub extension_repos: Vec<String>,
 }
 
 impl Default for Settings {
@@ -218,19 +238,34 @@ impl Default for Settings {
             dismissed_update_version: String::new(),
             language: Language::Auto,
             last_seen_version: String::new(),
+            active_skins: HashMap::new(),
+            extension_repos: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    pub(crate) fn settings_path_for_exe_dir(dir: &Path) -> Option<PathBuf> {
+        if is_portable_dir(dir) {
+            let data_dir = dir.join("data");
+            if fs::create_dir_all(&data_dir).is_ok() {
+                return Some(data_dir.join("settings.json"));
+            }
+        }
+        let candidate = dir.join("settings.json");
+        let probe = dir.join(".chibi_write_probe");
+        if fs::write(&probe, b"ok").is_ok() {
+            let _ = fs::remove_file(&probe);
+            return Some(candidate);
+        }
+        None
+    }
+
     pub fn settings_path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let candidate = dir.join("settings.json");
-                let probe = dir.join(".chibi_write_probe");
-                if fs::write(&probe, b"ok").is_ok() {
-                    let _ = fs::remove_file(&probe);
-                    return candidate;
+                if let Some(path) = Self::settings_path_for_exe_dir(dir) {
+                    return path;
                 }
             }
         }
@@ -289,6 +324,8 @@ impl Settings {
         self.dismissed_update_version = fresh.dismissed_update_version.clone();
         self.language = fresh.language;
         self.last_seen_version = fresh.last_seen_version.clone();
+        self.active_skins = fresh.active_skins.clone();
+        self.extension_repos = fresh.extension_repos.clone();
     }
 
     /// `Err` when the file exists but cannot be read, so callers never replace
@@ -474,5 +511,28 @@ mod tests {
         assert_eq!(w.check().map(|s| s.size), Some(240));
         assert!(w.check().is_none());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn portable_marker_routes_settings_into_data_dir() {
+        let dir = std::env::temp_dir().join(format!("chibi_portable_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(!is_portable_dir(&dir));
+        assert_eq!(
+            Settings::settings_path_for_exe_dir(&dir),
+            Some(dir.join("settings.json"))
+        );
+
+        fs::write(dir.join(PORTABLE_MARKER), b"portable").unwrap();
+        assert!(is_portable_dir(&dir));
+        assert_eq!(
+            Settings::settings_path_for_exe_dir(&dir),
+            Some(dir.join("data").join("settings.json"))
+        );
+        assert!(dir.join("data").is_dir());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

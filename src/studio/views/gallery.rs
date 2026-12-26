@@ -95,10 +95,11 @@ impl Gallery {
                 let available = ui.available_width() - 8.0;
                 let columns = (((available + gap) / (CARD_WIDTH + gap)) as usize).max(1);
                 let width = (available - gap * (columns - 1) as f32) / columns as f32;
+                let can_uninstall = self.cards.len() > 1;
                 for row in self.cards.chunks_mut(columns) {
                     ui.horizontal_top(|ui| {
                         for c in row {
-                            c.ui(ui, cx, width.min(CARD_WIDTH * 1.5));
+                            c.ui(ui, cx, width.min(CARD_WIDTH * 1.5), can_uninstall);
                         }
                     });
                 }
@@ -107,7 +108,7 @@ impl Gallery {
 }
 
 impl Card {
-    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32) {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, can_uninstall: bool) {
         let p = cx.palette();
         let active = cx.settings.active_character == self.entry.id;
         let mut frame = card(&p);
@@ -117,11 +118,11 @@ impl Card {
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.set_width(width - 38.0);
-            ui.vertical(|ui| self.contents(ui, cx, active));
+            ui.vertical(|ui| self.contents(ui, cx, active, can_uninstall));
         });
     }
 
-    fn contents(&mut self, ui: &mut Ui, cx: &mut Cx, active: bool) {
+    fn contents(&mut self, ui: &mut Ui, cx: &mut Cx, active: bool, can_uninstall: bool) {
         let p = cx.palette();
         let mut chosen = false;
         ui.vertical_centered(|ui| {
@@ -160,8 +161,55 @@ impl Card {
             if self.manifest.supports_high_drop_reaction() {
                 badge(ui, tr("Caída alta"), warning(&p));
             }
+            if !self.manifest.skins.is_empty() {
+                badge(
+                    ui,
+                    &trf("{0} skins", &[&self.manifest.skins.len()]),
+                    color(p.accent),
+                );
+            }
         });
-        ui.horizontal(|ui| {
+        if !self.manifest.skins.is_empty() {
+            let current_skin = cx
+                .settings
+                .active_skins
+                .get(&self.entry.id)
+                .cloned()
+                .unwrap_or_default();
+            let current_label = self
+                .manifest
+                .skins
+                .iter()
+                .find(|s| s.id == current_skin)
+                .map(|s| s.name.as_str())
+                .unwrap_or_else(|| tr("Original"));
+            egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
+                .selected_text(format!("{}: {}", tr("Skin"), current_label))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current_skin.is_empty(), tr("Original"))
+                        .clicked()
+                    {
+                        let id = self.entry.id.clone();
+                        cx.update_settings(|s| {
+                            s.active_skins.remove(&id);
+                        });
+                    }
+                    for skin in &self.manifest.skins {
+                        if ui
+                            .selectable_label(current_skin == skin.id, &skin.name)
+                            .clicked()
+                        {
+                            let id = self.entry.id.clone();
+                            let sid = skin.id.clone();
+                            cx.update_settings(|s| {
+                                s.active_skins.insert(id, sid);
+                            });
+                        }
+                    }
+                });
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 10.0;
             if active {
                 if ui.button(tr("Mostrar")).clicked() {
@@ -183,6 +231,34 @@ impl Card {
                 .clicked()
             {
                 cx.export_dialog(&self.entry);
+            }
+            if ui
+                .add_enabled(can_uninstall && !cx.is_busy(), egui::Button::new(tr("Quitar")))
+                .on_hover_text(tr("Desinstalar este personaje"))
+                .clicked()
+            {
+                match chibipack::uninstall_character(&self.entry.id, &cx.characters_dir) {
+                    Ok(()) => {
+                        let removed_id = self.entry.id.clone();
+                        let remaining = discover_characters(&cx.characters_dir);
+                        if cx.settings.active_character == removed_id {
+                            if let Some(first) = remaining.first() {
+                                let next_id = first.id.clone();
+                                cx.update_settings(|s| {
+                                    s.active_character = next_id;
+                                    s.active_skins.remove(&removed_id);
+                                });
+                            }
+                        } else {
+                            cx.update_settings(|s| {
+                                s.active_skins.remove(&removed_id);
+                            });
+                        }
+                        cx.gallery_dirty = true;
+                        cx.toast(trf("«{0}» eliminado", &[&self.manifest.name]));
+                    }
+                    Err(e) => cx.error(e),
+                }
             }
         });
     }

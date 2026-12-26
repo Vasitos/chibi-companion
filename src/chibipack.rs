@@ -18,8 +18,8 @@ use crate::i18n::{tr, trf};
 
 pub const EXTENSION: &str = "chibipack";
 const FORMAT_VERSION: u32 = 1;
-const MAX_ENTRIES: usize = 64;
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ENTRIES: usize = 192;
+const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_PX: u32 = 4096;
 const META: &str = "pack_meta.json";
 const MANIFEST: &str = "character.toml";
@@ -63,6 +63,31 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         if is_file && is_image_name(&name) {
             let bytes = fs::read(entry.path()).map_err(|e| format!("{name}: {e}"))?;
             files.insert(name, bytes);
+        }
+    }
+
+    // Optional alternate visual skins under `skins/<skin_id>/*.png|webp`.
+    if let Ok(skins_root) = fs::read_dir(char_dir.join("skins")) {
+        for skin_entry in skins_root.flatten() {
+            if !skin_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let skin_id = skin_entry.file_name().to_string_lossy().to_string();
+            if validate_id(&skin_id).is_err() {
+                continue;
+            }
+            if let Ok(skin_files) = fs::read_dir(skin_entry.path()) {
+                for f in skin_files.flatten() {
+                    if !f.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                        continue;
+                    }
+                    let name = format!("skins/{skin_id}/{}", f.file_name().to_string_lossy());
+                    if is_image_name(&name) {
+                        let bytes = fs::read(f.path()).map_err(|e| format!("{name}: {e}"))?;
+                        files.insert(name, bytes);
+                    }
+                }
+            }
         }
     }
 
@@ -110,6 +135,20 @@ pub fn import_chibipack(pack_path: &Path, characters_dir: &Path) -> Result<PackM
     Ok(meta)
 }
 
+/// Removes an installed character folder while always protecting the last remaining character.
+pub fn uninstall_character(char_id: &str, characters_dir: &Path) -> Result<(), String> {
+    validate_id(char_id)?;
+    let installed = crate::character::discover_characters(characters_dir);
+    if installed.len() <= 1 {
+        return Err(tr("No puedes quitar el último personaje instalado").to_string());
+    }
+    let target = characters_dir.join(char_id);
+    if !target.is_dir() {
+        return Err(trf("No se encontró el personaje «{0}»", &[&char_id]));
+    }
+    fs::remove_dir_all(&target).map_err(|e| trf("No se pudo eliminar «{0}»: {1}", &[&char_id, &e]))
+}
+
 /// Ids become folder names, so only portable characters are allowed.
 pub fn validate_id(id: &str) -> Result<(), String> {
     let ok = id.len() <= 64
@@ -130,7 +169,11 @@ pub fn validate_id(id: &str) -> Result<(), String> {
 fn write_files(root: &Path, files: &PackFiles) -> std::io::Result<()> {
     fs::create_dir_all(root.join("sprites"))?;
     for (name, bytes) in files {
-        fs::write(root.join(name), bytes)?;
+        let dest = root.join(name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dest, bytes)?;
     }
     Ok(())
 }
@@ -173,7 +216,7 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         if entry.is_symlink() {
             return Err(trf("Enlace simbólico no permitido: {0}", &[&name]));
         }
-        if entry.is_dir() && name == "sprites/" {
+        if entry.is_dir() && is_allowed_dir_entry(&name) {
             continue;
         }
         if name != META && name != MANIFEST && name != ICON && !is_image_name(&name) {
@@ -259,7 +302,12 @@ fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
         .animations
         .values()
         .flat_map(|a| a.frames.iter().map(String::as_str));
-    if let Some(bad) = sprites.chain(frames).find(|p| !is_inside_pack(p)) {
+    let skin_dirs: Vec<String> = manifest.skins.iter().map(|s| s.resolved_dir()).collect();
+    if let Some(bad) = sprites
+        .chain(frames)
+        .chain(skin_dirs.iter().map(String::as_str))
+        .find(|p| !is_inside_pack(p))
+    {
         return Err(trf("Ruta no permitida en character.toml: {0}", &[&bad]));
     }
     Ok(manifest)
@@ -273,13 +321,34 @@ fn is_inside_pack(path: &str) -> bool {
         && !path.split('/').any(|part| part == "..")
 }
 
-/// `sprites/<name>.png|webp`, with no nesting and only portable characters.
+fn is_allowed_dir_entry(name: &str) -> bool {
+    if name == "sprites/" || name == "skins/" {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("skins/").and_then(|s| s.strip_suffix('/')) {
+        return !rest.contains('/') && validate_id(rest).is_ok();
+    }
+    false
+}
+
+/// `sprites/<name>.png|webp` or `skins/<skin_id>/<name>.png|webp`, with only portable characters.
 fn is_image_name(name: &str) -> bool {
-    let Some(file) = name.strip_prefix("sprites/") else {
+    let file = if let Some(f) = name.strip_prefix("sprites/") {
+        f
+    } else if let Some(rest) = name.strip_prefix("skins/") {
+        let Some((skin_id, f)) = rest.split_once('/') else {
+            return false;
+        };
+        if validate_id(skin_id).is_err() || f.contains('/') {
+            return false;
+        }
+        f
+    } else {
         return false;
     };
     let lower = file.to_ascii_lowercase();
     !file.starts_with('.')
+        && !file.contains('/')
         && (lower.ends_with(".png") || lower.ends_with(".webp"))
         && file
             .chars()
@@ -518,17 +587,46 @@ mod tests {
     fn rejects_too_many_entries_and_zip_bombs() {
         let dir = TempDir::new("limits");
         let mut files = valid_files();
-        for i in 0..64 {
+        for i in 0..MAX_ENTRIES {
             files.insert(format!("sprites/p{i}.png"), png(8, 8));
         }
         write_pack(&dir, &files);
         assert!(import_error(&dir).contains("Demasiados"));
 
         let mut files = valid_files();
-        files.insert("sprites/bomb.png".into(), vec![0; 33 * 1024 * 1024]);
+        files.insert("sprites/bomb.png".into(), vec![0; 65 * 1024 * 1024]);
         write_pack(&dir, &files);
         assert!(fs::metadata(dir.pack()).unwrap().len() < 1024 * 1024);
         assert!(import_error(&dir).contains("32 MiB"));
+    }
+
+    #[test]
+    fn multi_skin_export_import_and_uninstall_protection() {
+        let dir = TempDir::new("skins");
+        let src = dir.0.join("src/demo");
+        fs::create_dir_all(src.join("sprites")).unwrap();
+        fs::create_dir_all(src.join("skins/gold")).unwrap();
+        fs::write(
+            src.join("character.toml"),
+            "name = \"Demo\"\n[[skins]]\nid = \"gold\"\nname = \"Gold\"\n",
+        )
+        .unwrap();
+        fs::write(src.join("sprites/idle.png"), png(8, 8)).unwrap();
+        fs::write(src.join("skins/gold/idle.png"), png(10, 10)).unwrap();
+
+        let meta = export_chibipack(&src, &dir.pack()).unwrap();
+        assert_eq!(meta.sprite_count, 2);
+
+        let first = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        assert!(dir.characters().join(&first.id).join("skins/gold/idle.png").is_file());
+
+        // Cannot uninstall the last remaining character
+        assert!(uninstall_character(&first.id, &dir.characters()).is_err());
+
+        // With 2 installed characters, removing one succeeds
+        let second = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        uninstall_character(&second.id, &dir.characters()).unwrap();
+        assert!(!dir.characters().join(&second.id).exists());
     }
 
     #[test]

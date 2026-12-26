@@ -5,6 +5,7 @@ const API = 'https://api.github.com/repos/Vasitos/chibi-companion/releases/lates
 
 const ASSETS = {
   windows_installer: /^ChibiCompanion-Setup-.*windows-x86_64\.exe$/,
+  windows_portable: /^ChibiCompanion-(?!Setup-).*windows-x86_64\.zip$/,
   windows_exe: /^ChibiCompanion-(?!Setup-).*windows-x86_64\.exe$/,
   macos_dmg: /\.dmg$/,
   macos_zip: /macos-universal\.zip$/,
@@ -16,7 +17,7 @@ const ASSETS = {
 
 /** Archivos de cada plataforma, del preferido al alternativo. */
 export const PLATFORMS = {
-  windows: ['windows_installer', 'windows_exe'],
+  windows: ['windows_installer', 'windows_exe', 'windows_portable'],
   macos: ['macos_dmg', 'macos_zip'],
   ubuntu: ['linux_deb'],
   fedora: ['linux_rpm'],

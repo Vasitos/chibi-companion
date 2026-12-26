@@ -38,7 +38,9 @@ use crate::character::{
     discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
-use crate::chibi_link::ChibiLinkClient;
+use crate::chibi_link::{
+    save_group_snapshot, ChibiLinkClient, GroupMessageEntry, GroupPeerSummary, GroupSnapshot,
+};
 use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
@@ -143,6 +145,8 @@ struct UnixApp {
     peer_press_local: Option<(f32, f32)>,
     /// When the window manager took over the drag; `None` if we move the window.
     peer_wm_drag_since: Option<Instant>,
+    group_messages: Vec<GroupMessageEntry>,
+    last_group_sig: String,
 
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -173,12 +177,16 @@ impl UnixApp {
         let characters_dir = resolve_characters_dir();
         let available_characters = discover_characters(&characters_dir);
 
-        let character = available_characters
+        let mut character = available_characters
             .iter()
             .find(|c| c.id == settings.active_character)
             .or_else(|| available_characters.first())
             .and_then(load_character)
             .unwrap_or_else(fallback_builtin_character);
+
+        if let Some(skin) = settings.active_skins.get(&character.id) {
+            character.set_skin(Some(skin));
+        }
 
         settings.active_character = character.id.clone();
 
@@ -228,6 +236,8 @@ impl UnixApp {
             peer_cursor_local: (0.0, 0.0),
             peer_press_local: None,
             peer_wm_drag_since: None,
+            group_messages: Vec::new(),
+            last_group_sig: String::new(),
             available_characters,
             character,
             model,
@@ -374,7 +384,10 @@ impl UnixApp {
         match action {
             MenuAction::SelectCharacter(id) => {
                 if let Some(entry) = self.available_characters.iter().find(|c| c.id == id) {
-                    if let Some(loaded) = load_character(entry) {
+                    if let Some(mut loaded) = load_character(entry) {
+                        if let Some(skin) = self.model.settings.active_skins.get(&loaded.id) {
+                            loaded.set_skin(Some(skin));
+                        }
                         self.character = loaded;
                         self.model.settings.active_character = self.character.id.clone();
                         self.model.settings.save();
@@ -585,6 +598,9 @@ impl UnixApp {
         if fresh.active_character != self.character.id {
             self.available_characters = discover_characters(&resolve_characters_dir());
             self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
+        } else {
+            let desired_skin = fresh.active_skins.get(&self.character.id).map(String::as_str);
+            self.character.set_skin(desired_skin);
         }
     }
 
@@ -1198,7 +1214,8 @@ impl ApplicationHandler for UnixApp {
             self.link
                 .maybe_publish_presence(act_label, &self.character.id, state_key);
 
-            let peer_st = self.link.peer_status();
+            let active_peers = self.link.active_peers();
+            let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
                 && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
                 && (self.model.settings.chibi_link.last_peer_name != peer_st.name
@@ -1219,14 +1236,28 @@ impl ApplicationHandler for UnixApp {
                 self.model.window_width(),
                 area,
             );
+            let mut snapshot_dirty = false;
+            let announce_enabled =
+                !self.model.should_dnd() && self.model.settings.chibi_link.announce_peer_activity;
             while let Some(ev) = self.link.pop_event() {
                 let is_chat = ev.is_chat_message;
+                if is_chat {
+                    self.group_messages.push(GroupMessageEntry {
+                        from: ev.from.clone(),
+                        text: ev.text.clone(),
+                        outgoing: false,
+                    });
+                    if self.group_messages.len() > 30 {
+                        self.group_messages.remove(0);
+                    }
+                    snapshot_dirty = true;
+                }
                 self.peer_model.on_incoming_event(
                     &ev,
                     self.model.pos_x,
                     self.model.window_width(),
                     area,
-                    !self.model.should_dnd(),
+                    announce_enabled,
                 );
                 if is_chat && !self.model.should_dnd() {
                     play_event_sound(
@@ -1236,6 +1267,27 @@ impl ApplicationHandler for UnixApp {
                         SoundEvent::LinkMessage,
                     );
                 }
+            }
+            let sig: String = active_peers
+                .iter()
+                .map(|p| format!("{}:{}:{}", p.sid, p.name, p.activity_label))
+                .collect::<Vec<_>>()
+                .join("|");
+            if snapshot_dirty || sig != self.last_group_sig {
+                self.last_group_sig = sig;
+                let snap = GroupSnapshot {
+                    peers: active_peers
+                        .iter()
+                        .map(|p| GroupPeerSummary {
+                            sid: p.sid.clone(),
+                            name: p.name.clone(),
+                            char_id: p.char_id.clone(),
+                            activity_label: p.activity_label.clone(),
+                        })
+                        .collect(),
+                    messages: self.group_messages.clone(),
+                };
+                save_group_snapshot(&snap);
             }
 
             if self.peer_model.visible {

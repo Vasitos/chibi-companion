@@ -53,7 +53,7 @@ const exe = 'ChibiCompanion-v9.1.0-windows-x86_64.exe';
 const setup = 'ChibiCompanion-Setup-v9.1.0-windows-x86_64.exe';
 const dmg = 'ChibiCompanion-v9.1.0-macos-universal.dmg';
 const pick = (platform, ...names) => downloadFor(platform, readManifest(toManifest(release(...names))).assets)?.replace(base, '');
-assert.equal(pick('windows', ...old), undefined);
+assert.equal(pick('windows', ...old), old[6]);
 assert.equal(pick('windows', ...old, exe), exe);
 assert.equal(pick('windows', ...old, exe, setup), setup);
 assert.equal(pick('macos', ...old), old[5]);
