@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { CHARACTERS } from '../js/characters.js';
 import { STATES } from '../js/states.js';
 import { buildToml, slug } from '../js/toml.js';
-import { assetsFor, detectPlatform, PLATFORMS, readRelease } from '../js/release.js';
+import { detectPlatform, downloadFor, readManifest, toManifest } from '../js/release.js';
 
 const root = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
@@ -40,24 +40,32 @@ assert(toml.indexOf('default_size') < toml.indexOf('[sprites]'));
 assert.equal(slug('  Ñandú Azul!! '), 'nandu-azul');
 assert.equal(slug('猫'), 'mi-chibi');
 
-// Releases: nombres reales de v3.8.1, que no trae .exe, y enlaces ajenos descartados.
-const base = 'https://github.com/Vasitos/chibi-companion/releases/download/v3.8.1/';
-const names = [
-  'chibi-companion-3.8.1-1-arch-x86_64.pkg.tar.zst', 'chibi-companion-3.8.1-1.fedora.x86_64.rpm', 'chibi-companion_3.8.1_ubuntu_amd64.deb',
-  'ChibiCompanion-v3.8.1-linux-arch-x86_64.tar.gz', 'ChibiCompanion-v3.8.1-linux-fedora-x86_64.tar.gz', 'ChibiCompanion-v3.8.1-linux-ubuntu-x86_64.tar.gz',
-  'ChibiCompanion-v3.8.1-macos-universal.zip', 'ChibiCompanion-v3.8.1-windows-x86_64.zip', 'SHA256SUMS.txt',
+// Releases: siempre el instalador nativo; .zip solo en macOS sin .dmg, y nunca .tar.gz ni enlaces ajenos.
+const base = 'https://github.com/Vasitos/chibi-companion/releases/download/v9.1.0/';
+const release = (...names) => ({ tag_name: 'v9.1.0', assets: names.map((name) => ({ name, browser_download_url: base + name })) });
+const old = [
+  'chibi-companion-9.1.0-1-arch-x86_64.pkg.tar.zst', 'chibi-companion-9.1.0-1.fedora.x86_64.rpm', 'chibi-companion_9.1.0_ubuntu_amd64.deb',
+  'ChibiCompanion-v9.1.0-linux-arch-x86_64.tar.gz', 'ChibiCompanion-v9.1.0-linux-ubuntu-x86_64.tar.gz',
+  'ChibiCompanion-v9.1.0-macos-universal.zip', 'ChibiCompanion-v9.1.0-windows-x86_64.zip', 'SHA256SUMS.txt',
 ];
-const json = { tag_name: 'v3.8.1', assets: names.map((name) => ({ name, size: 1, browser_download_url: base + name })) };
-json.assets.push({ name: 'x-windows-x86_64.exe', size: 1, browser_download_url: 'https://example.com/x.exe' });
-const { assets } = readRelease(json);
-const first = (p) => assetsFor(p, assets)[0].name;
-assert.equal(first('windows'), names[7]);
-assert.equal(first('macos'), names[6]);
-assert.equal(first('ubuntu'), names[2]);
-assert.equal(first('fedora'), names[1]);
-assert.equal(first('arch'), names[0]);
-for (const p of Object.keys(PLATFORMS)) if (p !== 'windows' && p !== 'macos') assert.equal(assetsFor(p, assets).length, 2);
-assert.throws(() => readRelease({ message: 'rate limit' }));
+const exe = 'ChibiCompanion-v9.1.0-windows-x86_64.exe';
+const setup = 'ChibiCompanion-Setup-v9.1.0-windows-x86_64.exe';
+const dmg = 'ChibiCompanion-v9.1.0-macos-universal.dmg';
+const pick = (platform, ...names) => downloadFor(platform, readManifest(toManifest(release(...names))).assets)?.replace(base, '');
+assert.equal(pick('windows', ...old), undefined);
+assert.equal(pick('windows', ...old, exe), exe);
+assert.equal(pick('windows', ...old, exe, setup), setup);
+assert.equal(pick('macos', ...old), old[5]);
+assert.equal(pick('macos', ...old, dmg), dmg);
+assert.equal(pick('ubuntu', ...old), old[2]);
+assert.equal(pick('fedora', ...old), old[1]);
+assert.equal(pick('arch', ...old), old[0]);
+assert.throws(() => readManifest(toManifest({ message: 'rate limit' })));
+assert.throws(() => readManifest({ version: 'v9.1.0', assets: { windows_exe: 'https://example.com/x.exe' } }));
+// La plantilla del repo tiene las mismas claves que genera pages.yml y está vacía: activa la consulta a la API.
+const template = JSON.parse(read('releases.json'));
+assert.deepEqual(Object.keys(template.assets), Object.keys(toManifest({}).assets));
+assert.throws(() => readManifest(template));
 
 const ua = (userAgent, extra = {}) => detectPlatform({ userAgent, maxTouchPoints: 0, ...extra });
 assert.equal(ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows');

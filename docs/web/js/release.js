@@ -1,20 +1,30 @@
-// Descargas: se consulta la última release al cargar. Sin red, los enlaces del HTML ya llevan a GitHub.
+// Descargas: releases.json se genera en cada despliegue (pages.yml) con toManifest().
+// Si aún es la plantilla vacía o no carga, se consulta la API pública.
 const REPO = 'https://github.com/Vasitos/chibi-companion/';
 const API = 'https://api.github.com/repos/Vasitos/chibi-companion/releases/latest';
-const CACHE_KEY = 'chibi-release';
-const CACHE_MS = 10 * 60 * 1000;
+
+const ASSETS = {
+  windows_installer: /^ChibiCompanion-Setup-.*windows-x86_64\.exe$/,
+  windows_exe: /^ChibiCompanion-(?!Setup-).*windows-x86_64\.exe$/,
+  macos_dmg: /\.dmg$/,
+  macos_zip: /macos-universal\.zip$/,
+  linux_deb: /\.deb$/,
+  linux_rpm: /\.rpm$/,
+  linux_arch: /\.pkg\.tar\.zst$/,
+  sha256sums: /^SHA256SUMS\.txt$/,
+};
 
 /** Archivos de cada plataforma, del preferido al alternativo. */
 export const PLATFORMS = {
-  windows: [/windows-x86_64\.exe$/, /windows-x86_64\.zip$/],
-  macos: [/macos-universal\.zip$/],
-  ubuntu: [/ubuntu_amd64\.deb$/, /linux-ubuntu-x86_64\.tar\.gz$/],
-  fedora: [/\.rpm$/, /linux-fedora-x86_64\.tar\.gz$/],
-  arch: [/\.pkg\.tar\.zst$/, /linux-arch-x86_64\.tar\.gz$/],
+  windows: ['windows_installer', 'windows_exe'],
+  macos: ['macos_dmg', 'macos_zip'],
+  ubuntu: ['linux_deb'],
+  fedora: ['linux_rpm'],
+  arch: ['linux_arch'],
 };
 
-export const assetsFor = (platform, assets) =>
-  PLATFORMS[platform].flatMap((re) => assets.find((a) => re.test(a.name)) ?? []);
+/** Enlace directo para la plataforma, o undefined si la versión no lo trae. */
+export const downloadFor = (platform, assets) => PLATFORMS[platform].map((key) => assets[key]).find(Boolean);
 
 /** Devuelve una clave de PLATFORMS, o null en móviles y sistemas sin versión. */
 export function detectPlatform(nav) {
@@ -32,27 +42,37 @@ export function detectPlatform(nav) {
   return null;
 }
 
-export function readRelease(json) {
-  const assets = (json.assets ?? [])
-    .filter((a) => String(a.browser_download_url).startsWith(`${REPO}releases/download/`))
-    .map((a) => ({ name: a.name, size: a.size, url: a.browser_download_url }));
-  if (!/^v?\d+\.\d+/.test(json.tag_name) || !assets.length) throw new Error('Respuesta de GitHub no utilizable');
-  return { tag: json.tag_name, assets };
+/** Convierte una release de la API de GitHub al formato de releases.json. */
+export const toManifest = (release) => ({
+  version: release.tag_name,
+  published_at: release.published_at,
+  notes: release.body ?? '',
+  assets: Object.fromEntries(Object.entries(ASSETS).map(([key, re]) =>
+    [key, release.assets?.find((a) => re.test(a.name))?.browser_download_url ?? null])),
+});
+
+/** Descarta enlaces ajenos al proyecto y falla si no queda nada que descargar. */
+export function readManifest(json) {
+  const assets = Object.fromEntries(Object.keys(ASSETS).map((key) => {
+    const url = json.assets?.[key];
+    return [key, String(url).startsWith(`${REPO}releases/download/`) ? url : null];
+  }));
+  if (!/^v?\d+\.\d+/.test(json.version) || !Object.keys(PLATFORMS).some((p) => downloadFor(p, assets))) {
+    throw new Error('No hay descargas publicadas');
+  }
+  return { ...json, assets };
+}
+
+async function getJson(url) {
+  const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(6000) });
+  if (!res.ok) throw new Error(`${url} respondió ${res.status}`);
+  return res.json();
 }
 
 export async function latestRelease() {
   try {
-    const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY));
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.release;
-  } catch { /* caché ilegible o bloqueada: se consulta de nuevo */ }
-  const res = await fetch(API, {
-    headers: { Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) throw new Error(`GitHub respondió ${res.status}`);
-  const release = readRelease(await res.json());
-  try {
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), release }));
-  } catch { /* sin almacenamiento: solo se pierde la caché */ }
-  return release;
+    return readManifest(await getJson('./releases.json'));
+  } catch {
+    return readManifest(toManifest(await getJson(API)));
+  }
 }

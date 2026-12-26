@@ -6,6 +6,12 @@ on:
     paths:
       - 'docs/web/**'
       - '.github/workflows/pages.yml'
+  release:
+    types: [published]
+  # release.yml publishes with GITHUB_TOKEN, and GitHub does not send `release` events for that.
+  workflow_run:
+    workflows: ["Release (Windows, macOS & Linux — Ubuntu, Fedora, Arch)"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +25,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -26,7 +33,21 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }} # a release event would check out the tag
       - uses: actions/configure-pages@v5
+      - name: Generate releases.json from the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # If this fails, the empty template is deployed and the page asks the public API instead.
+        run: |
+          { gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "${RUNNER_TEMP}/latest.json" &&
+            node --input-type=module -e "
+              import { readFileSync, writeFileSync } from 'node:fs';
+              import { readManifest, toManifest } from './docs/web/js/release.js';
+              const manifest = readManifest(toManifest(JSON.parse(readFileSync(process.argv[1], 'utf8'))));
+              writeFileSync('docs/web/releases.json', JSON.stringify(manifest, null, 2));
+            " "${RUNNER_TEMP}/latest.json"; } || echo "::warning::releases.json was not generated"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs/web

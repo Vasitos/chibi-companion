@@ -39,7 +39,6 @@
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-5 4v-4H4V5Z"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h11v11H9zM15 9V4H4v11h5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
-  <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9"/></symbol>
 </svg>
 
 <main id="contenido">
@@ -49,24 +48,26 @@
   <p class="hero-name" id="hero-name" aria-hidden="true">AKALI</p>
   <header class="hero-top">
     <a class="logo" href="#inicio"><img src="./assets/icon.png" width="40" height="40" alt="">Chibi Companion</a>
-    <a class="ghost" href="https://github.com/Vasitos/chibi-companion"><span><span class="long">Código en </span>GitHub</span> <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
   </header>
   <div class="hero-copy">
     <h1>Una chibi que vive en tu barra de tareas</h1>
     <p class="lead">Se pone audífonos cuando suena tu música, estudia mientras programas y se queja si la sueltas desde muy alto. Es gratis, está escrita en Rust y corre en Windows, macOS y Linux.</p>
     <div class="get">
-      <a class="cta" id="cta" href="https://github.com/Vasitos/chibi-companion/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="cta-label">Descargar última versión</span></a>
+      <a class="cta" id="cta" href="#descargar"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="cta-label">Descargar última versión</span></a>
       <label class="picker"><span class="vh">Sistema operativo</span>
         <select id="platform">
           <option value="windows">Windows</option>
           <option value="macos">macOS</option>
-          <option value="ubuntu">Ubuntu / Debian</option>
-          <option value="fedora">Fedora</option>
-          <option value="arch">Arch Linux</option>
+          <option value="linux">Linux</option>
         </select>
       </label>
     </div>
-    <p class="get-note" id="cta-note" role="status">Los archivos están en GitHub Releases, con sus sumas SHA-256.</p>
+    <div class="seg" id="distro" role="group" aria-label="Distribución de Linux" hidden>
+      <button type="button" data-distro="ubuntu" aria-pressed="true">Ubuntu / Debian</button>
+      <button type="button" data-distro="fedora" aria-pressed="false">Fedora</button>
+      <button type="button" data-distro="arch" aria-pressed="false">Arch</button>
+    </div>
+    <p class="get-note" id="cta-note" role="status">Se descarga directo, sin cuentas ni formularios.</p>
   </div>
   <fieldset class="cast" id="cast">
     <legend>Elige quién te acompaña</legend>
@@ -388,15 +389,15 @@ hard_land = [
         <article role="tabpanel" id="doc-instalacion" aria-labelledby="t-instalacion" tabindex="0">
           <h3>Instalación</h3>
           <h4>Windows</h4>
-          <p>Descarga el <code>.zip</code> x86_64, descomprímelo en una carpeta tuya y abre <code>ChibiCompanion.exe</code>. No necesita permisos de administrador. Si la release incluye un <code>.exe</code> suelto, también puedes ejecutarlo directamente.</p>
+          <p>Descarga el <code>.exe</code> y ábrelo desde tu carpeta de descargas.</p>
           <h4>macOS</h4>
-          <p>El <code>.zip</code> es universal: sirve para Apple Silicon e Intel. Descomprímelo y abre <code>ChibiCompanion.app</code>.</p>
+          <p>La descarga es universal: sirve para Apple Silicon e Intel. Si es un <code>.dmg</code>, ábrelo y arrastra la app a Aplicaciones. Si es un <code>.zip</code>, descomprímelo y abre <code>ChibiCompanion.app</code>.</p>
           <h4>Linux</h4>
           <p>Ejecuta el comando de tu distribución en la carpeta de descargas:</p>
           <div class="copyable"><pre class="code"><code id="cmd-deb">sudo apt install ./chibi-companion_*_ubuntu_amd64.deb</code></pre><button type="button" class="copy" data-copy="cmd-deb">Copiar para Ubuntu y Debian</button></div>
           <div class="copyable"><pre class="code"><code id="cmd-rpm">sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm</code></pre><button type="button" class="copy" data-copy="cmd-rpm">Copiar para Fedora</button></div>
           <div class="copyable"><pre class="code"><code id="cmd-arch">sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst</code></pre><button type="button" class="copy" data-copy="cmd-arch">Copiar para Arch Linux</button></div>
-          <p>También hay un <code>.tar.gz</code> portable para cada una. Para que detecte tu actividad en Linux, instala <code>playerctl</code> (música) y <code>xdotool</code> (ventana activa en X11).</p>
+          <p>Para que detecte tu actividad en Linux, instala <code>playerctl</code> (música) y <code>xdotool</code> (ventana activa en X11).</p>
           <h4>Verificar la descarga</h4>
           <div class="copyable"><pre class="code"><code id="cmd-sha">sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre><button type="button" class="copy" data-copy="cmd-sha">Copiar para Linux</button></div>
           <h4>Compilar desde el código</h4>
@@ -467,7 +468,7 @@ hard_land = [
 
         <article role="tabpanel" id="doc-actualizaciones" aria-labelledby="t-actualizaciones" tabindex="0" hidden>
           <h3>Actualizaciones</h3>
-          <p>La app consulta GitHub Releases al iniciar y cada 6 horas. Puedes cambiar el intervalo o desactivarlo. Si hay una versión nueva te avisa la chibi; si no está en pantalla, verás una notificación del sistema.</p>
+          <p>La app busca versiones nuevas al iniciar y cada 6 horas. Puedes cambiar el intervalo o desactivarlo. Si hay una versión nueva te avisa la chibi; si no está en pantalla, verás una notificación del sistema.</p>
           <h4>Actualizar ahora</h4>
           <p>Descarga la versión, comprueba su SHA-256 con <code>SHA256SUMS.txt</code>, reemplaza los ejecutables y reinicia Studio. Tus personajes y ajustes no se tocan.</p>
           <h4>Paquetes de Linux</h4>
@@ -520,21 +521,22 @@ hard_land = [
 <section id="descargar" class="download" data-section>
   <div class="wrap">
     <h2>Llévatela a tu escritorio</h2>
-    <p class="lead" id="dl-status" role="status">Elige tu sistema. La lista completa está en GitHub Releases.</p>
+    <p class="lead" id="dl-status" role="status">Elige tu sistema y se descarga al momento.</p>
     <div class="dl" id="dl">
-      <article data-os="windows"><div><h3>Windows</h3><p>64 bits. Portable, sin permisos de administrador.</p></div>
-        <ul class="files" data-platform="windows"><li><a href="https://github.com/Vasitos/chibi-companion/releases/latest">Abrir la última release</a></li></ul></article>
+      <article data-os="windows"><div><h3>Windows</h3><p>64 bits.</p></div>
+        <ul class="files" data-platform="windows"><li><a href="#descargar">Descargar</a></li></ul></article>
       <article data-os="macos"><div><h3>macOS</h3><p>Universal: Apple Silicon e Intel.</p></div>
-        <ul class="files" data-platform="macos"><li><a href="https://github.com/Vasitos/chibi-companion/releases/latest">Abrir la última release</a></li></ul></article>
-      <article data-os="linux"><div><h3>Linux</h3><p>Paquete nativo o <code>.tar.gz</code> portable, x86_64.</p></div>
-        <div class="files"><div><h4>Ubuntu y Debian</h4><ul data-platform="ubuntu"><li><a href="https://github.com/Vasitos/chibi-companion/releases/latest">Abrir la última release</a></li></ul></div>
-        <div><h4>Fedora</h4><ul data-platform="fedora"><li><a href="https://github.com/Vasitos/chibi-companion/releases/latest">Abrir la última release</a></li></ul></div>
-        <div><h4>Arch Linux</h4><ul data-platform="arch"><li><a href="https://github.com/Vasitos/chibi-companion/releases/latest">Abrir la última release</a></li></ul></div></div></article>
+        <ul class="files" data-platform="macos"><li><a href="#descargar">Descargar</a></li></ul></article>
+      <article data-os="linux"><div><h3>Linux</h3><p>Paquete nativo para tu distribución, x86_64.</p></div>
+        <div class="files"><div><h4>Ubuntu y Debian</h4><ul data-platform="ubuntu"><li><a href="#descargar">Descargar</a></li></ul></div>
+        <div><h4>Fedora</h4><ul data-platform="fedora"><li><a href="#descargar">Descargar</a></li></ul></div>
+        <div><h4>Arch Linux</h4><ul data-platform="arch"><li><a href="#descargar">Descargar</a></li></ul></div></div></article>
     </div>
-    <p class="sums"><a id="sums" href="https://github.com/Vasitos/chibi-companion/releases/latest">SHA256SUMS.txt</a> para verificar los archivos. <a href="#doc-instalacion">Guía de instalación</a>. <a href="https://github.com/Vasitos/chibi-companion/releases">Versiones anteriores</a>.</p>
+    <p class="sums"><a href="#doc-instalacion">Guía de instalación</a>. <span id="sums-line" hidden><a id="sums" href="#descargar">SHA256SUMS.txt</a> para verificar los archivos.</span></p>
   </div>
   <footer class="wrap foot">
-    <p>Chibi Companion es software libre con licencia <a href="https://github.com/Vasitos/chibi-companion/blob/main/LICENSE">MIT</a>. Se aceptan <a href="https://github.com/Vasitos/chibi-companion/blob/main/CONTRIBUTING.md">contribuciones</a> y personajes nuevos.</p>
+    <p class="foot-credit">Hecho con <span class="foot-heart" aria-hidden="true">♥</span> por <a class="foot-pill" href="https://vasitos.dev/" target="_blank" rel="noopener noreferrer">Vasitos</a></p>
+    <p>Chibi Companion es software libre con licencia <a href="https://github.com/Vasitos/chibi-companion/blob/main/LICENSE">MIT</a>. Se aceptan <a href="https://github.com/Vasitos/chibi-companion/blob/main/CONTRIBUTING.md">contribuciones</a> y personajes nuevos. <a href="https://github.com/Vasitos/chibi-companion">Código fuente</a>.</p>
     <p>Akali, Rias y otros personajes de los packs comunitarios pertenecen a sus dueños. Este proyecto no está afiliado a ellos.</p>
   </footer>
 </section>

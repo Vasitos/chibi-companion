@@ -2,7 +2,7 @@ import { CHARACTERS } from './characters.js';
 import { STATES } from './states.js';
 import { Chibi, PRESETS } from './chibi.js';
 import { buildToml, slug } from './toml.js';
-import { assetsFor, detectPlatform, latestRelease, PLATFORMS } from './release.js';
+import { detectPlatform, downloadFor, latestRelease, PLATFORMS } from './release.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -672,44 +672,78 @@ for (const b of $$('[data-copy]')) b.addEventListener('click', () => copy($(`#${
   const cta = $('#cta');
   const label = $('#cta-label');
   const note = $('#cta-note');
-  const releasesPage = cta.href;
   const picker = $('#platform');
+  const distros = $$('#distro button');
   const detected = detectPlatform(navigator);
-  const mb = (bytes) => `${comma(bytes / 1048576, 1)} MB`;
-  const ext = (name) => name.match(/\.(tar\.gz|pkg\.tar\.zst|\w+)$/)[0];
+  const fileName = (url) => decodeURIComponent(url.split('/').pop());
+  const ext = (url) => url.match(/\.(pkg\.tar\.zst|\w+)$/)[0];
 
-  if (detected) {
-    picker.value = detected;
-    $(`.dl [data-platform="${detected}"]`).closest('article').classList.add('is-yours');
+  const FAILED = 'No pudimos preparar la descarga. Revisa tu conexión y recarga la página.';
+  let release = null;
+  let chosen = Boolean(detected);
+  let distro = 'ubuntu';
+  const platform = () => (picker.value === 'linux' ? distro : picker.value);
+  const say = (text) => { for (const n of [note, $('#dl-status')]) n.textContent = text; };
+
+  function paintChoice() {
+    $('#distro').hidden = picker.value !== 'linux';
+    for (const b of distros) b.setAttribute('aria-pressed', String(b.dataset.distro === distro));
+    if (!release || !chosen) return; // al llegar la versión se aplica la elección
+    const url = downloadFor(platform(), release.assets);
+    label.textContent = `Descargar última versión (${release.version})`;
+    cta.href = url ?? '#descargar';
+    note.textContent = url ? fileName(url) : 'Esta versión aún no incluye un instalador para ese sistema.';
   }
 
-  latestRelease().then((release) => {
-    const paint = () => {
-      const [asset] = assetsFor(picker.value, release.assets);
-      label.textContent = `Descargar última versión (${release.tag})`;
-      cta.href = asset?.url ?? releasesPage;
-      note.textContent = asset ? `${innerWidth > 820 ? asset.name : `Archivo ${ext(asset.name)}`}, ${mb(asset.size)}` : 'Esta versión no incluye un archivo para ese sistema.';
-    };
-    picker.addEventListener('change', paint);
-    paint();
-    if (!detected) {
-      label.textContent = 'Ver descargas para tu computadora';
-      cta.href = '#descargar';
-      note.textContent = `La versión ${release.tag} es para Windows, macOS y Linux.`;
-    }
-    for (const platform of Object.keys(PLATFORMS)) {
-      const linux = platform !== 'windows' && platform !== 'macos';
-      const items = assetsFor(platform, release.assets).map((a) => el('li', {},
-        el('a', { href: a.url, title: `Descargar ${a.name}` }, el('span', { textContent: linux ? ext(a.name) : `Descargar ${ext(a.name)}` }), el('small', { textContent: mb(a.size) }))));
-      if (items.length) $(`.dl [data-platform="${platform}"]`).replaceChildren(...items);
-    }
-    const sums = release.assets.find((a) => a.name === 'SHA256SUMS.txt');
-    if (sums) $('#sums').href = sums.url;
-    $('#dl-status').textContent = `Versión ${release.tag}, publicada en GitHub Releases.`;
-  }).catch(() => {
-    note.textContent = 'No pudimos consultar GitHub. El botón abre la página de la última versión.';
-    $('#dl-status').textContent = 'No pudimos consultar GitHub ahora. Los enlaces abren la página de la última versión.';
+  if (detected) {
+    if (detected in { windows: 1, macos: 1 }) picker.value = detected;
+    else { picker.value = 'linux'; distro = detected; }
+    $(`.dl [data-platform="${detected}"]`).closest('article').classList.add('is-yours');
+  } else {
+    // Un teléfono no puede instalarla: se le enseñan las opciones para su computadora.
+    label.textContent = 'Ver descargas para tu computadora';
+    note.textContent = 'Funciona en Windows, macOS y Linux.';
+  }
+  paintChoice();
+
+  picker.addEventListener('change', () => { chosen = true; paintChoice(); });
+  for (const b of distros) b.addEventListener('click', () => { distro = b.dataset.distro; paintChoice(); });
+
+  // El archivo baja sin salir de la página, aunque se pulse antes de conocer la versión.
+  document.addEventListener('click', async (e) => {
+    const link = e.target.closest('#cta, .dl a');
+    if (!link) return;
+    const started = (url) => say(`Descargando ${fileName(url)}. Al terminar, ${url.endsWith('.zip') ? 'descomprímelo y abre ChibiCompanion' : 'ábrelo desde tu carpeta de descargas'}.`);
+    if (!link.hash) return started(link.href);
+    if (link === cta && (release || !chosen)) return; // sin archivo que bajar, lleva a la sección
+    e.preventDefault();
+    const wanted = link.closest('[data-platform]')?.dataset.platform ?? platform();
+    say('Preparando tu descarga…');
+    try { await ready; } catch { return say(FAILED); }
+    const url = downloadFor(wanted, release.assets);
+    if (!url) return say('Esta versión aún no incluye un instalador para ese sistema.');
+    started(url);
+    location.href = url;
   });
+
+  const ready = latestRelease().then((latest) => {
+    release = latest;
+    paintChoice();
+    for (const name of Object.keys(PLATFORMS)) {
+      const list = $(`.dl [data-platform="${name}"]`);
+      const url = downloadFor(name, release.assets);
+      const text = url && (list.closest('[data-os=linux]') ? ext(url) : `Descargar ${ext(url)}`);
+      list.replaceChildren(el('li', {}, url
+        ? el('a', { href: url, title: `Descargar ${fileName(url)}` }, el('span', { textContent: text }))
+        : el('p', { textContent: 'Aún no disponible en esta versión.' })));
+    }
+    if (release.assets.sha256sums) {
+      $('#sums').href = release.assets.sha256sums;
+      $('#sums-line').hidden = false;
+    }
+    $('#dl-status').textContent = `Versión ${release.version}. Elige tu sistema y se descarga al momento.`;
+  });
+  ready.catch(() => say(FAILED));
 }
 
 /* ================= Barra de tareas ================= */
