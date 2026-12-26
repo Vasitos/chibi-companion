@@ -10,6 +10,7 @@ highlights = [
   "Sonidos de alarma (presets + audio propio + volumen) y ritmo de acciones (3 s a 5 min) configurables desde Chibi Studio.",
   "Multilenguaje en la app (Español, English y 日本語) con detección automática del idioma del sistema.",
   "Menos consumo en Windows (~200 MB → ~20 MB en segundo plano): al cerrar Chibi Studio se libera la memoria OpenGL manteniendo tu chibi y la bandeja activos.",
+  "Menú clic derecho en Linux/macOS mejorado: ahora incluye submenú de Chibi Link y se cierra automáticamente al hacer clic o mover el cursor fuera.",
 ]
 
 [en]
@@ -20,6 +21,7 @@ highlights = [
   "Alarm sounds (built-in presets, custom audio, volume) and Action Pace (3 s to 5 min) right inside Chibi Studio.",
   "Multi-language app support (Español, English, and 日本語) with automatic OS language detection.",
   "Lower RAM on Windows (~200 MB → ~20 MB idle): closing Chibi Studio frees OpenGL memory while keeping your chibi and system tray running.",
+  "Improved Linux/macOS right-click menu: now includes a Chibi Link submenu and closes automatically when clicking or moving away.",
 ]
 
 [ja]
@@ -30,4 +32,5 @@ highlights = [
   "アラーム音（プリセット・カスタム音声・音量）と行動ペース（3秒〜5分）を Chibi Studio から設定可能に。",
   "アプリ本体の多言語対応（日本語・English・Español）：OS言語を自動検出し、設定からいつでも切替可能。",
   "Windows のメモリ消費を大幅削減（約200 MB → 待機時約20 MB）：Studioを閉じるとOpenGLメモリを解放し、ちびキャラとトレイだけ軽快に動作します。",
+  "Linux / macOS の右クリックメニューを改善：Chibi Link サブメニューを追加し、外をクリックまたはカーソルを離すと自動で閉じるようになりました。",
 ]

@@ -58,6 +58,8 @@ fn build_menu_snapshot<'a>(
     characters: &'a [CharacterEntry],
     character: &'a LoadedCharacter,
     model: &'a CompanionModel,
+    link: &ChibiLinkClient,
+    peer_name: &'a str,
 ) -> MenuSnapshot<'a> {
     MenuSnapshot {
         characters,
@@ -69,6 +71,9 @@ fn build_menu_snapshot<'a>(
         size_px: model.settings.size,
         gravity: model.settings.gravity,
         autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
+        link_connected: link.is_connected(),
+        link_has_saved: model.settings.chibi_link.has_saved_connection(),
+        link_peer_name: peer_name,
     }
 }
 
@@ -116,6 +121,7 @@ struct UnixApp {
     last_tick: Instant,
     last_frame_blank: bool,
     menu: UnixContextMenu,
+    menu_left_at: Option<Instant>,
     last_click_time: Option<Instant>,
     cursor_local: (f32, f32),
     left_down: bool,
@@ -198,6 +204,7 @@ impl UnixApp {
             last_tick: Instant::now(),
             last_frame_blank: false,
             menu: UnixContextMenu::new(),
+            menu_left_at: None,
             last_click_time: None,
             cursor_local: (0.0, 0.0),
             left_down: false,
@@ -384,6 +391,66 @@ impl UnixApp {
                 }
                 self.menu.update_canvas(nw as f32, nh as f32);
             }
+            MenuAction::ToggleChibiLink => {
+                if self.model.settings.chibi_link.has_saved_connection() {
+                    let next_on = !self.link.is_connected();
+                    self.model.settings.chibi_link.enabled = next_on;
+                    self.model.settings.save();
+                    self.link.reconfigure(self.model.settings.chibi_link.clone());
+                    if next_on {
+                        let act_label = self.model.current_activity_label();
+                        let skey = self.model.link_state_key();
+                        self.link
+                            .maybe_publish_presence(act_label, &self.character.id, skey);
+                        let last = self.model.settings.chibi_link.last_peer_name.trim();
+                        let msg = if !last.is_empty() {
+                            trf("Buscando a {0}...", &[&last])
+                        } else {
+                            tr("¡Chibi Link reconectando!").to_string()
+                        };
+                        self.model
+                            .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
+                    } else {
+                        self.model.show_important_bubble(
+                            tr("Chibi Link en pausa; el código sigue guardado"),
+                            2.8,
+                            ParticleKind::Sparkle,
+                        );
+                    }
+                } else if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
+                    self.model.say_custom(&msg, 4.0);
+                }
+            }
+            MenuAction::CheckChibiLinkPeer => {
+                let st = self.link.peer_status();
+                let msg = if st.is_online() {
+                    let act = tr(&st.activity_label);
+                    if !st.name.is_empty() {
+                        format!("{} · {}", st.name, act)
+                    } else {
+                        act.to_string()
+                    }
+                } else if self.link.is_connected() {
+                    tr("Conectado (esperando amigo...)").to_string()
+                } else {
+                    tr("Desconectado (sin tráfico)").to_string()
+                };
+                self.model
+                    .show_important_bubble(&msg, 3.2, ParticleKind::Sparkle);
+            }
+            MenuAction::ForgetChibiLink => {
+                self.model.settings.chibi_link.enabled = false;
+                self.model.settings.chibi_link.pairing_code.clear();
+                self.model.settings.chibi_link.last_peer_name.clear();
+                self.model.settings.chibi_link.last_peer_char_id.clear();
+                self.model.settings.save();
+                self.link.reconfigure(self.model.settings.chibi_link.clone());
+                self.model.show_important_bubble(
+                    tr("Desconectado (sin tráfico)"),
+                    2.6,
+                    ParticleKind::Sparkle,
+                );
+            }
             MenuAction::ToggleGravity => {
                 self.model.settings.gravity = !self.model.settings.gravity;
                 self.model.settings.save();
@@ -447,17 +514,13 @@ impl UnixApp {
             self.model.pos_y.round() as i32,
         );
         let menu_open = self.menu.is_open();
-        let snap = MenuSnapshot {
-            characters: &self.available_characters,
-            active_character_id: &self.character.id,
-            active_character_name: &self.character.manifest.name,
-            active_theme: self.model.settings.theme,
-            study_mode: self.model.study_mode,
-            study_running: self.model.study_running,
-            size_px: self.model.settings.size,
-            gravity: self.model.settings.gravity,
-            autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
-        };
+        let snap = build_menu_snapshot(
+            &self.available_characters,
+            &self.character,
+            &self.model,
+            &self.link,
+            &self.peer_model.name,
+        );
         let palette = self.model.settings.theme.palette();
 
         if let Some(backend) = self.backend.as_mut() {
@@ -643,8 +706,26 @@ impl ApplicationHandler for UnixApp {
                     self.model.pos_y = pos.y as f32;
                 }
             }
+            WindowEvent::Focused(false) => {
+                if self.menu.is_open() {
+                    self.menu.close();
+                    self.menu_left_at = None;
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if self.menu.is_open() {
+                    self.menu_left_at = Some(Instant::now());
+                }
+            }
+            WindowEvent::CursorEntered { .. } => {
+                self.menu_left_at = None;
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_local = (position.x as f32, position.y as f32);
+                self.menu_left_at = None;
                 if self.model.closing {
                     return;
                 }
@@ -653,6 +734,8 @@ impl ApplicationHandler for UnixApp {
                         &self.available_characters,
                         &self.character,
                         &self.model,
+                        &self.link,
+                        &self.peer_model.name,
                     );
                     let changed =
                         self.menu
@@ -743,6 +826,8 @@ impl ApplicationHandler for UnixApp {
                             &self.available_characters,
                             &self.character,
                             &self.model,
+                            &self.link,
+                            &self.peer_model.name,
                         );
                         let action = self.menu.on_left_click(
                             self.cursor_local.0,
@@ -798,6 +883,7 @@ impl ApplicationHandler for UnixApp {
                     let w = self.model.window_width().max(1) as f32;
                     let h = self.model.window_height().max(1) as f32;
                     self.menu.toggle(w, h);
+                    self.menu_left_at = None;
                     if let Some(win) = &self.window {
                         win.request_redraw();
                     }
@@ -971,6 +1057,18 @@ impl ApplicationHandler for UnixApp {
         let now = Instant::now();
         let frame_interval = self.frame_interval();
         let elapsed = now.saturating_duration_since(self.last_tick);
+        if self.menu.is_open()
+            && self
+                .menu_left_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(650))
+        {
+            self.menu.close();
+            self.menu_left_at = None;
+            if let Some(win) = &self.window {
+                win.request_redraw();
+            }
+        }
+
         if elapsed >= frame_interval {
             let dt = elapsed.as_secs_f32();
             self.last_tick = now;

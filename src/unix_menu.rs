@@ -28,6 +28,7 @@ pub enum MenuPage {
     Themes,
     Gestures,
     Size,
+    ChibiLink,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,9 @@ pub enum MenuAction {
     SelectTheme(ThemeId),
     TriggerGesture(CompanionState, bool),
     SetSize(i32),
+    ToggleChibiLink,
+    CheckChibiLinkPeer,
+    ForgetChibiLink,
     ToggleGravity,
     ToggleAutostart,
     OpenStudio,
@@ -75,6 +79,9 @@ pub struct MenuSnapshot<'a> {
     pub size_px: i32,
     pub gravity: bool,
     pub autostart: bool,
+    pub link_connected: bool,
+    pub link_has_saved: bool,
+    pub link_peer_name: &'a str,
 }
 
 pub struct UnixContextMenu {
@@ -137,6 +144,7 @@ impl UnixContextMenu {
             MenuPage::Themes => tr("Tema y paleta"),
             MenuPage::Gestures => tr("Gestos y poses"),
             MenuPage::Size => tr("Tamaño del chibi"),
+            MenuPage::ChibiLink => "Chibi Link",
         }
     }
 
@@ -180,6 +188,17 @@ impl UnixContextMenu {
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Size),
+                    },
+                    MenuItem {
+                        label: if !snap.link_peer_name.is_empty() && snap.link_connected {
+                            format!("Chibi Link: {}", truncate_label(snap.link_peer_name, 10))
+                        } else {
+                            "Chibi Link".to_string()
+                        },
+                        active: snap.link_connected,
+                        submenu: true,
+                        danger: false,
+                        effect: ItemEffect::Navigate(MenuPage::ChibiLink),
                     },
                     MenuItem {
                         label: if snap.gravity {
@@ -393,6 +412,54 @@ impl UnixContextMenu {
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::SetSize(px)),
+                    });
+                }
+                items
+            }
+            MenuPage::ChibiLink => {
+                let mut items = vec![back_item()];
+                if snap.link_has_saved {
+                    items.push(MenuItem {
+                        label: if snap.link_connected {
+                            tr("Desconectar Chibi Link").to_string()
+                        } else {
+                            tr("Conectar").to_string()
+                        },
+                        active: snap.link_connected,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::ToggleChibiLink),
+                    });
+                }
+                items.push(MenuItem {
+                    label: if snap.link_connected {
+                        if !snap.link_peer_name.is_empty() {
+                            truncate_label(snap.link_peer_name, 22)
+                        } else {
+                            tr("Conectado (esperando amigo...)").to_string()
+                        }
+                    } else {
+                        tr("Desconectado (sin tráfico)").to_string()
+                    },
+                    active: snap.link_connected,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::CheckChibiLinkPeer),
+                });
+                items.push(MenuItem {
+                    label: tr("Abrir Chibi Studio").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::OpenStudio),
+                });
+                if snap.link_has_saved {
+                    items.push(MenuItem {
+                        label: tr("Olvidar última conexión").to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: true,
+                        effect: ItemEffect::Action(MenuAction::ForgetChibiLink),
                     });
                 }
                 items
@@ -735,6 +802,9 @@ mod tests {
             size_px: 195,
             gravity: true,
             autostart: false,
+            link_connected: false,
+            link_has_saved: false,
+            link_peer_name: "",
         };
         let mut menu = UnixContextMenu::new();
         menu.toggle(347.0, 323.0);
@@ -773,6 +843,9 @@ mod tests {
             size_px: 120,
             gravity: true,
             autostart: false,
+            link_connected: false,
+            link_has_saved: false,
+            link_peer_name: "",
         };
         for (from_end, expected) in [(3, MenuAction::OpenStudio), (1, MenuAction::Quit)] {
             let mut menu = UnixContextMenu::new();
@@ -798,6 +871,9 @@ mod tests {
             size_px: 195,
             gravity: true,
             autostart: false,
+            link_connected: false,
+            link_has_saved: false,
+            link_peer_name: "",
         };
         let mut menu = UnixContextMenu::new();
         menu.toggle(347.0, 323.0);
@@ -809,5 +885,45 @@ mod tests {
         let act = menu.on_left_click(2.0, 2.0, &snap);
         assert!(act.is_none());
         assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn menu_navigates_to_chibi_link_and_toggles() {
+        let chars = sample_chars();
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "rias",
+            active_character_name: "Rias",
+            active_theme: ThemeId::Dark,
+            study_mode: StudyTimerMode::Off,
+            study_running: false,
+            size_px: 195,
+            gravity: true,
+            autostart: false,
+            link_connected: true,
+            link_has_saved: true,
+            link_peer_name: "Lenis",
+        };
+        let mut menu = UnixContextMenu::new();
+        menu.toggle(347.0, 323.0);
+        let items = menu.build_items(&snap);
+        let link_idx = items
+            .iter()
+            .position(|it| it.label.starts_with("Chibi Link"))
+            .expect("Chibi Link entry in root menu");
+        let (x, y, _, h) = menu.layout_rect(items.len());
+        let row = UnixContextMenu::row_height(h, items.len());
+        let act = menu.on_left_click(x + 40.0, y + HEADER_HEIGHT + PAD_Y + row * (link_idx as f32 + 0.5), &snap);
+        assert!(act.is_none());
+        assert_eq!(menu.page, MenuPage::ChibiLink);
+
+        // Row 1 is ToggleChibiLink (row 0 is Back)
+        let sub_items = menu.build_items(&snap);
+        let (sx, sy, _, sh) = menu.layout_rect(sub_items.len());
+        let srow = UnixContextMenu::row_height(sh, sub_items.len());
+        assert_eq!(
+            menu.on_left_click(sx + 40.0, sy + HEADER_HEIGHT + PAD_Y + srow * 1.5, &snap),
+            Some(MenuAction::ToggleChibiLink)
+        );
     }
 }
