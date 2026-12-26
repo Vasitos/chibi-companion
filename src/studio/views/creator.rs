@@ -9,6 +9,7 @@ use chibi_companion::character::{
     SpriteKey,
 };
 use chibi_companion::i18n::{tr, trf};
+use chibi_companion::theme::{CharacterThemeManifest, ThemeIconStyle, ThemeMotif};
 use chibi_companion::{chibipack, sprite_prep};
 use eframe::egui::{self, Ui};
 
@@ -103,6 +104,15 @@ pub struct Creator {
     description: String,
     personality: PersonalityPreset,
     license: Option<LicensePreset>,
+    custom_theme_enabled: bool,
+    theme_name: String,
+    theme_is_dark: bool,
+    theme_bg: [u8; 3],
+    theme_accent: [u8; 3],
+    theme_motif: ThemeMotif,
+    theme_animated_bg: bool,
+    theme_icon_style: ThemeIconStyle,
+    theme_corner_radius: u8,
     clean_white: bool,
     pose: SpriteKey,
     /// File stem (`idle`, `dance_1`…) -> source drawing.
@@ -123,6 +133,15 @@ impl Default for Creator {
             description: String::new(),
             personality: PersonalityPreset::Cheerful,
             license: None,
+            custom_theme_enabled: false,
+            theme_name: String::new(),
+            theme_is_dark: true,
+            theme_bg: [32, 24, 42],
+            theme_accent: [232, 121, 184],
+            theme_motif: ThemeMotif::Default,
+            theme_animated_bg: false,
+            theme_icon_style: ThemeIconStyle::Default,
+            theme_corner_radius: 12,
             clean_white: true,
             pose: SpriteKey::Idle,
             images: BTreeMap::new(),
@@ -286,12 +305,52 @@ impl Creator {
             if value.is_empty() { default } else { value }.to_string()
         };
         let author = or(&self.author, tr("Anónimo"));
+        let theme = self.custom_theme_enabled.then(|| {
+            let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+            let shift = |c: [u8; 3], d: i16| -> [u8; 3] {
+                [
+                    (c[0] as i16 + d).clamp(0, 255) as u8,
+                    (c[1] as i16 + d).clamp(0, 255) as u8,
+                    (c[2] as i16 + d).clamp(0, 255) as u8,
+                ]
+            };
+            let step = if self.theme_is_dark { 14 } else { -12 };
+            let surface = shift(self.theme_bg, step);
+            let hover = shift(self.theme_bg, step * 2);
+            let border = shift(self.theme_bg, step * 3);
+            let accent_hover = shift(self.theme_accent, 20);
+            CharacterThemeManifest {
+                name: or(&self.theme_name, &or(&self.name, &self.id)),
+                is_dark: self.theme_is_dark,
+                motif: self.theme_motif,
+                animated_background: self.theme_animated_bg
+                    && self.theme_motif != ThemeMotif::Default,
+                icon_style: self.theme_icon_style,
+                corner_radius: Some(self.theme_corner_radius.clamp(6, 18)),
+                font: None,
+                particle_colors: if self.theme_motif != ThemeMotif::Default {
+                    vec![hex(self.theme_accent), hex(accent_hover)]
+                } else {
+                    Vec::new()
+                },
+                bg: Some(hex(self.theme_bg)),
+                surface: Some(hex(surface)),
+                hover: Some(hex(hover)),
+                border: Some(hex(border)),
+                accent: Some(hex(self.theme_accent)),
+                accent_hover: Some(hex(accent_hover)),
+                bubble_bg: Some(hex(surface)),
+                bubble_border: Some(hex(self.theme_accent)),
+                ..Default::default()
+            }
+        });
         CharacterManifest {
             name: or(&self.name, &self.id),
             author: author.clone(),
             description: self.description.trim().to_string(),
             animations: animations(self.images.keys()),
             phrases: self.personality.phrases(),
+            theme,
             license: self.license.map(|l| l.build(&author)),
             ..Default::default()
         }
@@ -544,6 +603,65 @@ impl Creator {
                 );
             }
         }
+
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(tr("Tema personalizado (opcional)"))
+            .default_open(self.custom_theme_enabled)
+            .show(ui, |ui| {
+                ui.checkbox(
+                    &mut self.custom_theme_enabled,
+                    tr("Incluir tema propio en este .chibipack"),
+                );
+                if self.custom_theme_enabled {
+                    ui.add_space(4.0);
+                    text_field(ui, &p, tr("Nombre del tema"), &mut self.theme_name);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.theme_is_dark, true, tr("Modo oscuro"));
+                        ui.selectable_value(&mut self.theme_is_dark, false, tr("Modo claro"));
+                        ui.add_space(8.0);
+                        ui.label(tr("Fondo:"));
+                        ui.color_edit_button_srgb(&mut self.theme_bg);
+                        ui.label(tr("Acento:"));
+                        ui.color_edit_button_srgb(&mut self.theme_accent);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Motivo:"));
+                        for (m, label) in [
+                            (ThemeMotif::Default, tr("Ninguno")),
+                            (ThemeMotif::Petals, tr("Pétalos")),
+                            (ThemeMotif::Flowers, tr("Flores")),
+                            (ThemeMotif::Leaves, tr("Hojas")),
+                            (ThemeMotif::Stars, tr("Estrellas")),
+                            (ThemeMotif::Hearts, tr("Corazones")),
+                            (ThemeMotif::Sparkles, tr("Destellos")),
+                        ] {
+                            ui.selectable_value(&mut self.theme_motif, m, label);
+                        }
+                    });
+                    if self.theme_motif != ThemeMotif::Default {
+                        ui.checkbox(
+                            &mut self.theme_animated_bg,
+                            tr("Animar motivo en el fondo"),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Iconos:"));
+                        ui.selectable_value(
+                            &mut self.theme_icon_style,
+                            ThemeIconStyle::Default,
+                            tr("Estándar"),
+                        );
+                        ui.selectable_value(
+                            &mut self.theme_icon_style,
+                            ThemeIconStyle::Floral,
+                            tr("Floral"),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(tr("Bordes:"));
+                        ui.add(egui::Slider::new(&mut self.theme_corner_radius, 6..=18).suffix(" px"));
+                    });
+                }
+            });
 
         ui.add_space(4.0);
         egui::CollapsingHeader::new(tr("Opciones avanzadas"))

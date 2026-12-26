@@ -24,8 +24,6 @@ peek = "sprites/peek.png"
 [theme]
 name = "Golden Starlight"
 is_dark = true
-motif = "stars"
-particle_colors = ["#FBBF24", "#FCD34D", "#FEF08A"]
 bg = "#191729"
 surface = "#26233D"
 hover = "#363257"

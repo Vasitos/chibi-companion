@@ -812,6 +812,11 @@ jobs:
                           for p in sorted(skin.iterdir()):
                               if p.is_file() and p.suffix.lower() in (".png", ".webp"):
                                   files[f"skins/{skin.name}/{p.name}"] = p.read_bytes()
+              theme_dir = char_dir / "theme"
+              if theme_dir.is_dir():
+                  for p in sorted(theme_dir.iterdir()):
+                      if p.is_file() and p.suffix.lower() in (".ttf", ".otf"):
+                          files[f"theme/{p.name}"] = p.read_bytes()
 
               h = hashlib.sha256()
               for rel in sorted(files.keys()):

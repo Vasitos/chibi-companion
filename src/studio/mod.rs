@@ -149,6 +149,41 @@ fn load_character_theme(characters_dir: &std::path::Path, active_id: &str) -> Op
     load_manifest(&dir, active_id).theme
 }
 
+fn load_character_theme_font(
+    characters_dir: &std::path::Path,
+    active_id: &str,
+    theme: Option<&CharacterThemeManifest>,
+) -> Option<Vec<u8>> {
+    let rel = theme?.font.as_deref()?.trim();
+    if rel.is_empty() || rel.contains("..") || rel.starts_with('/') || rel.contains('\\') {
+        return None;
+    }
+    let path = characters_dir.join(active_id).join(rel);
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    std::fs::read(&path).ok()
+}
+
+fn apply_active_theme(
+    ctx: &egui::Context,
+    characters_dir: &std::path::Path,
+    settings: &Settings,
+    theme: Option<&CharacterThemeManifest>,
+    include_japanese: bool,
+) {
+    let palette = resolve_palette(settings.theme, settings.use_character_theme, theme);
+    let (radius, font) = if settings.use_character_theme {
+        let r = theme.and_then(|t| t.corner_radius);
+        let f = load_character_theme_font(characters_dir, &settings.active_character, theme);
+        (r, f)
+    } else {
+        (None, None)
+    };
+    theme_bridge::apply_theme(ctx, palette, radius, font, include_japanese);
+}
+
 /// State and services shared by every view.
 pub struct Cx {
     remote: Remote,
@@ -176,11 +211,26 @@ impl Cx {
 
     pub fn refresh_character_theme(&mut self) {
         let prev = self.palette();
+        let prev_font = self
+            .active_character_theme
+            .as_ref()
+            .and_then(|t| t.font.clone());
         self.active_character_theme =
             load_character_theme(&self.characters_dir, &self.settings.active_character);
         let next = self.palette();
-        if next != prev {
-            theme_bridge::apply_palette(&self.remote.ctx, next);
+        let next_font = self
+            .active_character_theme
+            .as_ref()
+            .and_then(|t| t.font.clone());
+        if next != prev || next_font != prev_font {
+            let jp = i18n::current() == i18n::Lang::Ja;
+            apply_active_theme(
+                &self.remote.ctx,
+                &self.characters_dir,
+                &self.settings,
+                self.active_character_theme.as_ref(),
+                jp,
+            );
         }
     }
 
@@ -220,6 +270,8 @@ impl Cx {
 
     fn set_settings(&mut self, settings: Settings) {
         let prev_palette = self.palette();
+        let prev_use_char = self.settings.use_character_theme;
+        let prev_char = self.settings.active_character.clone();
         if settings.language != self.settings.language {
             i18n::set_language(settings.language);
         }
@@ -230,8 +282,18 @@ impl Cx {
         self.updates.set_config((&settings).into());
         self.settings = settings;
         let next_palette = self.palette();
-        if next_palette != prev_palette {
-            theme_bridge::apply_palette(&self.remote.ctx, next_palette);
+        if next_palette != prev_palette
+            || self.settings.use_character_theme != prev_use_char
+            || self.settings.active_character != prev_char
+        {
+            let jp = i18n::current() == i18n::Lang::Ja;
+            apply_active_theme(
+                &self.remote.ctx,
+                &self.characters_dir,
+                &self.settings,
+                self.active_character_theme.as_ref(),
+                jp,
+            );
         }
     }
 
@@ -376,16 +438,14 @@ impl StudioApp {
         let characters_dir = resolve_characters_dir();
         let active_character_theme =
             load_character_theme(&characters_dir, &settings.active_character);
-        let initial_palette = resolve_palette(
-            settings.theme,
-            settings.use_character_theme,
-            active_character_theme.as_ref(),
-        );
-        theme_bridge::apply_palette(&cc.egui_ctx, initial_palette);
         let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
-        if japanese_font_checked {
-            theme_bridge::add_japanese_font(&cc.egui_ctx);
-        }
+        apply_active_theme(
+            &cc.egui_ctx,
+            &characters_dir,
+            &settings,
+            active_character_theme.as_ref(),
+            japanese_font_checked,
+        );
 
         let (tx, events) = channel();
         let remote = Remote {
@@ -743,6 +803,15 @@ impl StudioApp {
                     );
                 });
                 ui.add_space(14.0);
+                let icon_style = if self.cx.settings.use_character_theme {
+                    self.cx
+                        .active_character_theme
+                        .as_ref()
+                        .map(|t| t.icon_style)
+                        .unwrap_or_default()
+                } else {
+                    chibi_companion::theme::ThemeIconStyle::Default
+                };
                 let ext_updates = self.extensions.pending_updates().len();
                 for (view, icon, text) in [
                     (View::Gallery, Icon::Gallery, tr("Galería")),
@@ -753,7 +822,7 @@ impl StudioApp {
                     (View::Performance, Icon::Performance, tr("Rendimiento")),
                     (View::Settings, Icon::Settings, tr("Ajustes")),
                 ] {
-                    let resp = nav_item(ui, &p, icon, text, self.view == view);
+                    let resp = nav_item(ui, &p, icon, icon_style, text, self.view == view);
                     if view == View::Extensions && ext_updates > 0 {
                         let r = resp.rect;
                         let badge_rect = egui::Rect::from_center_size(
@@ -779,11 +848,28 @@ impl StudioApp {
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    if nav_item(ui, &p, Icon::Info, tr("Información"), self.about_open).clicked() {
+                    if nav_item(
+                        ui,
+                        &p,
+                        Icon::Info,
+                        icon_style,
+                        tr("Información"),
+                        self.about_open,
+                    )
+                    .clicked()
+                    {
                         self.about_open = true;
                     }
                     if self.cx.settings.release_studio_on_minimize
-                        && nav_item(ui, &p, Icon::Minimize, tr("Minimizar Studio"), false).clicked()
+                        && nav_item(
+                            ui,
+                            &p,
+                            Icon::Minimize,
+                            icon_style,
+                            tr("Minimizar Studio"),
+                            false,
+                        )
+                        .clicked()
                     {
                         self.request_leave(ctx, Leave::Minimize);
                     }
@@ -1234,25 +1320,28 @@ impl eframe::App for StudioApp {
         self.update_banner(ctx);
         self.extension_update_banner(ctx);
         let p = self.cx.palette();
-        let active_motif = if self.cx.settings.use_character_theme {
-            self.cx
-                .active_character_theme
-                .as_ref()
-                .map(|t| t.motif)
-                .unwrap_or_default()
+        let active_theme = if self.cx.settings.use_character_theme {
+            self.cx.active_character_theme.as_ref()
+        } else {
+            None
+        };
+        let show_bg_motif = active_theme.is_some_and(|t| {
+            t.animated_background && t.motif != chibi_companion::theme::ThemeMotif::Default
+        });
+        let active_motif = if show_bg_motif {
+            active_theme.map(|t| t.motif).unwrap_or_default()
         } else {
             chibi_companion::theme::ThemeMotif::Default
         };
-        let motif_colors: Vec<String> = if self.cx.settings.use_character_theme {
-            self.cx
-                .active_character_theme
-                .as_ref()
+        let motif_colors: Vec<String> = if show_bg_motif {
+            active_theme
                 .map(|t| t.particle_colors.clone())
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
-        let animate_motif = self.was_focused && self.cx.settings.performance.particles_enabled;
+        let animate_motif =
+            show_bg_motif && self.was_focused && self.cx.settings.performance.particles_enabled;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

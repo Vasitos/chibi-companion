@@ -130,27 +130,98 @@ pub fn paint_theme_motif(
 
         match motif {
             ThemeMotif::Petals | ThemeMotif::Leaves => {
+                // Smooth cubic-Bézier tessellated petal/leaf mesh with real concave sakura notch
+                // and inner-to-outer soft gradient vertex shading (inspired by Vasitos-Kiku-Ui).
                 let (sin, cos) = rot.sin_cos();
-                let pt = |px: f32, py: f32| {
+                let xf = |px: f32, py: f32| {
                     let sy = py * flip;
                     egui::pos2(center.x + px * cos - sy * sin, center.y + px * sin + sy * cos)
                 };
-                let notch = if motif == ThemeMotif::Petals {
-                    -size * 0.42
-                } else {
-                    -size * 0.98
+                let cubic = |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32| {
+                    let u = 1.0 - t;
+                    let x = u * u * u * p0.0
+                        + 3.0 * u * u * t * p1.0
+                        + 3.0 * u * t * t * p2.0
+                        + t * t * t * p3.0;
+                    let y = u * u * u * p0.1
+                        + 3.0 * u * u * t * p1.1
+                        + 3.0 * u * t * t * p2.1
+                        + t * t * t * p3.1;
+                    (x, y)
                 };
-                let pts = vec![
-                    pt(0.0, size * 0.92),
-                    pt(size * 0.56, size * 0.42),
-                    pt(size * 0.66, -size * 0.28),
-                    pt(size * 0.24, -size * 0.78),
-                    pt(0.0, notch),
-                    pt(-size * 0.24, -size * 0.78),
-                    pt(-size * 0.66, -size * 0.28),
-                    pt(-size * 0.56, size * 0.42),
+                let mut outline = Vec::with_capacity(22);
+                let s = size;
+                if motif == ThemeMotif::Petals {
+                    // Right lobe: bottom tip -> right curve -> upper right tip
+                    for i in 0..=7 {
+                        let t = i as f32 / 7.0;
+                        let (px, py) = cubic(
+                            (0.0, s * 0.90),
+                            (s * 0.95, s * 0.35),
+                            (s * 0.80, -s * 0.55),
+                            (s * 0.18, -s * 0.75),
+                            t,
+                        );
+                        outline.push(xf(px, py));
+                    }
+                    // Concave sakura notch at top center
+                    outline.push(xf(0.0, -s * 0.44));
+                    // Left lobe: upper left tip -> left curve -> bottom tip
+                    for i in 0..=7 {
+                        let t = i as f32 / 7.0;
+                        let (px, py) = cubic(
+                            (-s * 0.18, -s * 0.75),
+                            (-s * 0.80, -s * 0.55),
+                            (-s * 0.95, s * 0.35),
+                            (0.0, s * 0.90),
+                            t,
+                        );
+                        outline.push(xf(px, py));
+                    }
+                } else {
+                    for i in 0..=8 {
+                        let t = i as f32 / 8.0;
+                        let (px, py) = cubic(
+                            (0.0, s * 0.95),
+                            (s * 0.85, s * 0.30),
+                            (s * 0.75, -s * 0.45),
+                            (0.0, -s * 0.95),
+                            t,
+                        );
+                        outline.push(xf(px, py));
+                    }
+                    for i in 1..=8 {
+                        let t = i as f32 / 8.0;
+                        let (px, py) = cubic(
+                            (0.0, -s * 0.95),
+                            (-s * 0.75, -s * 0.45),
+                            (-s * 0.85, s * 0.30),
+                            (0.0, s * 0.95),
+                            t,
+                        );
+                        outline.push(xf(px, py));
+                    }
+                }
+                // Fan-triangulate from the soft-lit interior center so the concave notch renders crisply
+                let inner_rgb = [
+                    base_rgb[0].saturating_add(36),
+                    base_rgb[1].saturating_add(30),
+                    base_rgb[2].saturating_add(34),
                 ];
-                painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+                let inner_col = color(inner_rgb).gamma_multiply((alpha + 0.12).min(0.65));
+                let mut mesh = egui::Mesh::default();
+                let center_pos = xf(0.0, s * 0.08);
+                mesh.colored_vertex(center_pos, inner_col);
+                for &pt in &outline {
+                    mesh.colored_vertex(pt, fill);
+                }
+                let n = outline.len() as u32;
+                for i in 0..n {
+                    let next = (i + 1) % n;
+                    mesh.add_triangle(0, 1 + i, 1 + next);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+                painter.add(egui::Shape::closed_line(outline, stroke));
             }
             ThemeMotif::Flowers => {
                 for i in 0..5 {
@@ -254,8 +325,15 @@ pub enum Icon {
     Minimize,
 }
 
-/// Sidebar entry: hand-drawn icon plus label.
-pub fn nav_item(ui: &mut Ui, p: &ThemePalette, icon: Icon, text: &str, selected: bool) -> Response {
+/// Sidebar entry: hand-drawn icon (standard or themed floral) plus label.
+pub fn nav_item(
+    ui: &mut Ui,
+    p: &ThemePalette,
+    icon: Icon,
+    icon_style: chibi_companion::theme::ThemeIconStyle,
+    text: &str,
+    selected: bool,
+) -> Response {
     let size = Vec2::new(ui.available_width(), 42.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -274,7 +352,10 @@ pub fn nav_item(ui: &mut Ui, p: &ThemePalette, icon: Icon, text: &str, selected:
     }
     let tint = color(if selected { p.accent_text } else { p.text });
     let center = egui::pos2(rect.left() + 24.0, rect.center().y);
-    draw_icon(painter, icon, center, tint);
+    match icon_style {
+        chibi_companion::theme::ThemeIconStyle::Floral => draw_floral_icon(painter, icon, center, tint),
+        chibi_companion::theme::ThemeIconStyle::Default => draw_icon(painter, icon, center, tint),
+    }
     painter.text(
         egui::pos2(rect.left() + 44.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -283,6 +364,74 @@ pub fn nav_item(ui: &mut Ui, p: &ThemePalette, icon: Icon, text: &str, selected:
         tint,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn draw_floral_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) {
+    let line = Stroke::new(1.6_f32, tint);
+    let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
+    match icon {
+        Icon::Gallery => {
+            // 4-petal sakura blossom
+            for i in 0..4 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+                painter.circle_stroke(at(a.cos() * 4.5, a.sin() * 4.5), 3.2, line);
+            }
+            painter.circle_filled(c, 1.8, tint);
+        }
+        Icon::Creator => {
+            // Sprouting bud / leaf with plus spark
+            painter.line_segment([at(0.0, 7.5), at(0.0, -3.5)], line);
+            painter.circle_stroke(at(-3.5, -1.5), 3.0, line);
+            painter.circle_stroke(at(3.5, -1.5), 3.0, line);
+            painter.circle_filled(at(0.0, -6.5), 1.6, tint);
+        }
+        Icon::Editor => {
+            // Botanical quill / petal pen
+            let pts = vec![at(-6.5, 6.5), at(-1.0, 2.0), at(6.5, -6.5), at(2.0, -1.0)];
+            painter.add(egui::Shape::closed_line(pts, line));
+            painter.circle_filled(at(-6.5, 6.5), 1.4, tint);
+        }
+        Icon::Link => {
+            // Twin blossoms linked by a vine
+            painter.circle_stroke(at(-4.5, 3.2), 3.6, line);
+            painter.circle_stroke(at(4.5, -3.2), 3.6, line);
+            painter.line_segment([at(-1.8, 1.2), at(1.8, -1.2)], line);
+            painter.circle_filled(at(-4.5, 3.2), 1.2, tint);
+            painter.circle_filled(at(4.5, -3.2), 1.2, tint);
+        }
+        Icon::Performance => {
+            // 5-petal star pulse
+            let pts = [
+                at(-7.5, 0.5),
+                at(-3.0, 0.5),
+                at(-0.5, -6.5),
+                at(2.0, 6.0),
+                at(4.5, 0.5),
+                at(7.5, 0.5),
+            ];
+            painter.add(egui::Shape::line(pts.to_vec(), line));
+            painter.circle_filled(at(-0.5, -6.5), 1.5, tint);
+        }
+        Icon::Settings => {
+            // Floral sliders with tiny blossom knobs
+            for (y, knob) in [(-5.0, 3.2), (0.0, -3.2), (5.0, 1.2)] {
+                painter.line_segment([at(-7.5, y), at(7.5, y)], line);
+                painter.circle_filled(at(knob, y), 2.8, tint);
+            }
+        }
+        Icon::Info => {
+            // 5-petal blossom badge with info dot
+            for i in 0..5 {
+                let a = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                painter.circle_stroke(at(a.cos() * 5.2, a.sin() * 5.2), 2.6, line);
+            }
+            painter.circle_filled(c, 1.8, tint);
+        }
+        Icon::Minimize => {
+            painter.line_segment([at(-6.5, 4.5), at(6.5, 4.5)], line);
+            painter.circle_filled(at(0.0, 1.5), 1.5, tint);
+        }
+    }
 }
 
 fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) {

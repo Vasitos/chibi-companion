@@ -94,6 +94,19 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         }
     }
 
+    // Optional theme font asset under `theme/*.ttf|otf`.
+    if let Ok(theme_dir) = fs::read_dir(char_dir.join("theme")) {
+        for f in theme_dir.flatten() {
+            if !f.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let name = format!("theme/{}", f.file_name().to_string_lossy());
+            if is_theme_font_name(&name) {
+                add_path(name, f.path())?;
+            }
+        }
+    }
+
     if !paths.contains_key(IDLE) {
         return Err(tr("Falta el sprite obligatorio sprites/idle.png").to_string());
     }
@@ -123,6 +136,8 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
             .ok_or(tr("El pack supera 64 MiB descomprimido"))?;
         if name == MANIFEST {
             manifest = Some(validate_manifest(&bytes)?);
+        } else if is_theme_font_name(&name) {
+            validate_theme_font(&name, &bytes)?;
         } else {
             validate_image(&name, &bytes, &mut seen)?;
             sprite_count += usize::from(is_image_name(&name));
@@ -320,7 +335,12 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         if entry.is_dir() && is_allowed_dir_entry(&name) {
             continue;
         }
-        if name != META && name != MANIFEST && name != ICON && !is_image_name(&name) {
+        if name != META
+            && name != MANIFEST
+            && name != ICON
+            && !is_image_name(&name)
+            && !is_theme_font_name(&name)
+        {
             return Err(trf("Archivo no permitido en el pack: {0}", &[&name]));
         }
         // Count real bytes: the size declared in the ZIP header cannot be trusted.
@@ -375,7 +395,11 @@ fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
     }
     let mut seen = std::collections::HashSet::new();
     for (name, bytes) in files.iter().filter(|(n, _)| n.as_str() != MANIFEST) {
-        validate_image(name, bytes, &mut seen)?;
+        if is_theme_font_name(name) {
+            validate_theme_font(name, bytes)?;
+        } else {
+            validate_image(name, bytes, &mut seen)?;
+        }
     }
     validate_manifest(files.get(MANIFEST).ok_or(tr("Falta character.toml"))?)
 }
@@ -434,7 +458,7 @@ fn is_inside_pack(path: &str) -> bool {
 }
 
 fn is_allowed_dir_entry(name: &str) -> bool {
-    if name == "sprites/" || name == "skins/" {
+    if name == "sprites/" || name == "skins/" || name == "theme/" {
         return true;
     }
     if let Some(rest) = name
@@ -444,6 +468,35 @@ fn is_allowed_dir_entry(name: &str) -> bool {
         return !rest.contains('/') && validate_id(rest).is_ok();
     }
     false
+}
+
+/// Optional lightweight custom font under `theme/<name>.ttf|otf`.
+fn is_theme_font_name(name: &str) -> bool {
+    let Some(file) = name.strip_prefix("theme/") else {
+        return false;
+    };
+    let lower = file.to_ascii_lowercase();
+    !file.starts_with('.')
+        && !file.contains('/')
+        && (lower.ends_with(".ttf") || lower.ends_with(".otf"))
+        && file
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn validate_theme_font(name: &str, bytes: &[u8]) -> Result<(), String> {
+    const MAX_FONT_BYTES: usize = 2 * 1024 * 1024;
+    if bytes.len() < 12 || bytes.len() > MAX_FONT_BYTES {
+        return Err(trf("Archivo no permitido en el pack: {0}", &[&name]));
+    }
+    let valid_magic = matches!(
+        &bytes[..4],
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf"
+    );
+    if !valid_magic {
+        return Err(trf("Archivo no permitido en el pack: {0}", &[&name]));
+    }
+    Ok(())
 }
 
 /// `sprites/<name>.png|webp` or `skins/<skin_id>/<name>.png|webp`, with only portable characters.

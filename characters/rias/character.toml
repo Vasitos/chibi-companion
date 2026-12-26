@@ -32,8 +32,6 @@ music = "sprites/music.png"
 [theme]
 name = "Crimson Gremory"
 is_dark = true
-motif = "flowers"
-particle_colors = ["#F43F5E", "#FB7185", "#FDA4AF"]
 bg = "#1F1219"
 surface = "#2E1A24"
 hover = "#422534"

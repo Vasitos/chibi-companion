@@ -168,6 +168,15 @@ pub enum ThemeMotif {
     Sparkles,
 }
 
+/// Optional custom icon style declared in `[theme].icon_style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeIconStyle {
+    #[default]
+    Default,
+    Floral,
+}
+
 /// Optional character-specific visual theme declared under `[theme]` in `character.toml`.
 /// Every color field is an optional `#RRGGBB` hex string; omitted fields inherit from the
 /// matching built-in Dark or Light palette so partial or legacy packs never break.
@@ -178,6 +187,14 @@ pub struct CharacterThemeManifest {
     pub name: String,
     pub is_dark: bool,
     pub motif: ThemeMotif,
+    /// Opt-in animated floating motif in Studio background (false by default).
+    pub animated_background: bool,
+    /// Optional custom Studio icon style (e.g. `"floral"` for Kiku).
+    pub icon_style: ThemeIconStyle,
+    /// Optional card/widget corner roundness in logical px (clamped 6..=18).
+    pub corner_radius: Option<u8>,
+    /// Optional lightweight TTF/OTF font path inside the pack (e.g. `"theme/font.ttf"`).
+    pub font: Option<String>,
     pub particle_colors: Vec<String>,
     pub bg: Option<String>,
     pub surface: Option<String>,
@@ -199,6 +216,10 @@ impl Default for CharacterThemeManifest {
             name: String::new(),
             is_dark: true,
             motif: ThemeMotif::Default,
+            animated_background: false,
+            icon_style: ThemeIconStyle::Default,
+            corner_radius: None,
+            font: None,
             particle_colors: Vec::new(),
             bg: None,
             surface: None,

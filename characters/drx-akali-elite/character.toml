@@ -44,8 +44,6 @@ walk = { frames = ["sprites/walk.png", "sprites/run.png"], fps = 3.5 }
 [theme]
 name = "DRX Worlds Elite"
 is_dark = true
-motif = "stars"
-particle_colors = ["#38BDF8", "#7DD3FC", "#E0F2FE"]
 bg = "#101726"
 surface = "#19243A"
 hover = "#243554"
