@@ -123,7 +123,7 @@ pub fn paint_theme_motif(
         let alpha = 0.34 + (idx % 3) as f32 * 0.08;
         let fill = color(base_rgb).gamma_multiply(alpha);
         let stroke = Stroke::new(
-            0.9,
+            0.9_f32,
             color(base_rgb).gamma_multiply((alpha * 0.75).min(0.45)),
         );
         let center = egui::pos2(x, y);

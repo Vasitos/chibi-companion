@@ -14,23 +14,22 @@ use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, title};
 use crate::studio::{Cx, Purpose, Request};
 
-const CARD_WIDTH: f32 = 270.0;
+const CARD_WIDTH: f32 = 260.0;
 const THUMB: f32 = 148.0;
 /// Largest side of a thumbnail texture; the decoded sprites are up to 512.
 const THUMB_PX: u32 = 160;
-const COLLAPSED_TAGS: usize = 2;
 
 struct Card {
     entry: CharacterEntry,
     manifest: CharacterManifest,
     sprites: usize,
     thumb: Option<TextureHandle>,
-    tags_expanded: bool,
 }
 
 #[derive(Default)]
 pub struct Gallery {
     cards: Vec<Card>,
+    details_id: Option<String>,
 }
 
 impl Gallery {
@@ -41,7 +40,6 @@ impl Gallery {
                 manifest: load_manifest(&entry.dir, &entry.id),
                 sprites: count_sprites(&entry.dir),
                 thumb: None,
-                tags_expanded: false,
                 entry,
             })
             .collect();
@@ -88,6 +86,7 @@ impl Gallery {
             return;
         }
 
+        let mut open_details: Option<String> = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -103,16 +102,132 @@ impl Gallery {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for c in row {
-                            c.ui(ui, cx, card_w, can_uninstall);
+                            if c.ui(ui, cx, card_w, can_uninstall) {
+                                open_details = Some(c.entry.id.clone());
+                            }
                         }
                     });
                 }
             });
+        if let Some(id) = open_details {
+            self.details_id = Some(id);
+        }
+        self.details_modal(ui.ctx(), cx);
+    }
+
+    fn details_modal(&mut self, ctx: &egui::Context, cx: &Cx) {
+        let Some(id) = self.details_id.clone() else {
+            return;
+        };
+        let Some(c) = self.cards.iter().find(|c| c.entry.id == id) else {
+            self.details_id = None;
+            return;
+        };
+        let p = cx.palette();
+        let mut close = false;
+        let modal = egui::Modal::new("character_details".into())
+            .frame(card(&p).inner_margin(egui::Margin::same(22)))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.horizontal(|ui| {
+                    ui.heading(&c.manifest.name);
+                    if cx.settings.active_character == c.entry.id {
+                        badge(ui, tr("Activo"), success(&p));
+                    }
+                });
+                let meta = format!(
+                    "{} · v{} · {} sprites",
+                    trf("por {0}", &[&c.manifest.author]),
+                    c.manifest.version,
+                    c.sprites
+                );
+                muted(ui, &p, meta);
+                if !c.manifest.description.trim().is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&c.manifest.description).color(color(p.text)),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    if !c.manifest.animations.is_empty() {
+                        badge(ui, tr("Animado"), color(p.accent));
+                    }
+                    if c.manifest.supports_high_drop_reaction() {
+                        badge(ui, tr("Caída alta"), warning(&p));
+                    }
+                    if !c.manifest.skins.is_empty() {
+                        badge(
+                            ui,
+                            &trf("{0} skins", &[&c.manifest.skins.len()]),
+                            color(p.accent),
+                        );
+                    }
+                    if let Some(theme) = &c.manifest.theme {
+                        let label = if theme.name.trim().is_empty() {
+                            tr("Tema propio").to_string()
+                        } else {
+                            trf("Tema: {0}", &[&theme.name])
+                        };
+                        badge(ui, &label, color(p.accent_hover));
+                    }
+                });
+
+                ui.separator();
+                ui.label(RichText::new(tr("Licencia y permisos")).strong());
+                if let Some(lic) = &c.manifest.license {
+                    let lic_title = if lic.holder.trim().is_empty() {
+                        lic.name.clone()
+                    } else {
+                        format!("{} · {}", lic.name, lic.holder)
+                    };
+                    muted(ui, &p, lic_title);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                        let perm = |ui: &mut Ui, ok: bool, label: &str| {
+                            let tint = if ok { success(&p) } else { color(p.text_muted) };
+                            let mark = if ok { "✓" } else { "✕" };
+                            badge(ui, &format!("{mark} {label}"), tint);
+                        };
+                        perm(ui, lic.allow_in_app, tr("Uso en app"));
+                        perm(ui, lic.allow_other_apps, tr("Otras apps"));
+                        perm(ui, lic.allow_derivatives, tr("Derivados"));
+                        perm(ui, lic.allow_redistribution, tr("Redistribución"));
+                        perm(ui, lic.allow_commercial, tr("Comercial"));
+                    });
+                    if !lic.summary.trim().is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&lic.summary)
+                                    .small()
+                                    .color(color(p.text_muted)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                } else {
+                    muted(ui, &p, tr("Sin licencia especificada"));
+                }
+
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary(ui, &p, tr("Cerrar")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || modal.should_close() {
+            self.details_id = None;
+        }
     }
 }
 
 impl Card {
-    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, can_uninstall: bool) {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, can_uninstall: bool) -> bool {
         let p = cx.palette();
         let active = cx.settings.active_character == self.entry.id;
         let mut frame = card(&p);
@@ -121,6 +236,7 @@ impl Card {
         }
         let inner_w = (width - 38.0).max(160.0);
         let mut clicked_card = false;
+        let mut open_details = false;
         ui.allocate_ui_with_layout(
             egui::vec2(width, 0.0),
             egui::Layout::top_down(egui::Align::Min),
@@ -133,7 +249,14 @@ impl Card {
                     ui.set_max_width(inner_w);
                     ui.vertical(|ui| {
                         ui.set_max_width(inner_w);
-                        self.contents(ui, cx, active, can_uninstall, inner_w)
+                        self.contents(
+                            ui,
+                            cx,
+                            active,
+                            can_uninstall,
+                            inner_w,
+                            &mut open_details,
+                        )
                     })
                     .inner
                 });
@@ -145,7 +268,7 @@ impl Card {
                         ui.painter().rect_stroke(
                             rect,
                             egui::CornerRadius::same(14),
-                            egui::Stroke::new(1.5, color(p.accent).gamma_multiply(0.65)),
+                            egui::Stroke::new(1.5_f32, color(p.accent).gamma_multiply(0.65)),
                             egui::StrokeKind::Inside,
                         );
                         if ui.input(|i| i.pointer.primary_clicked()) {
@@ -158,6 +281,7 @@ impl Card {
         if clicked_card {
             cx.activate(&self.entry.id, &self.manifest.name);
         }
+        open_details
     }
 
     fn contents(
@@ -167,6 +291,7 @@ impl Card {
         active: bool,
         can_uninstall: bool,
         inner_w: f32,
+        open_details: &mut bool,
     ) -> bool {
         let p = cx.palette();
         let mut chosen = false;
@@ -190,7 +315,12 @@ impl Card {
                     .paint_at(ui, rect);
             }
         });
-        ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5)).truncate());
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5).strong()).truncate());
+            if active {
+                badge(ui, tr("Activo"), success(&p));
+            }
+        });
         let author = trf(
             "por {0} · {1} sprites",
             &[&self.manifest.author, &self.sprites],
@@ -198,97 +328,6 @@ impl Card {
         ui.add(
             egui::Label::new(RichText::new(author).small().color(color(p.text_muted))).truncate(),
         );
-        let mut tags: Vec<(String, egui::Color32, Option<String>)> = Vec::new();
-        if active {
-            tags.push((tr("Activo").to_string(), success(&p), None));
-        }
-        if !self.manifest.animations.is_empty() {
-            tags.push((tr("Animado").to_string(), color(p.accent), None));
-        }
-        if self.manifest.supports_high_drop_reaction() {
-            tags.push((tr("Caída alta").to_string(), warning(&p), None));
-        }
-        if !self.manifest.skins.is_empty() {
-            tags.push((
-                trf("{0} skins", &[&self.manifest.skins.len()]),
-                color(p.accent),
-                None,
-            ));
-        }
-        if let Some(theme) = &self.manifest.theme {
-            let label = if theme.name.trim().is_empty() {
-                tr("Tema propio").to_string()
-            } else {
-                theme.name.clone()
-            };
-            tags.push((label, color(p.accent_hover), Some(tr("Tema del personaje").to_string())));
-        }
-        if let Some(lic) = &self.manifest.license {
-            let label = if lic.name.trim().is_empty() {
-                lic.id.clone()
-            } else {
-                lic.name.clone()
-            };
-            let tip = (!lic.summary.trim().is_empty()).then(|| lic.summary.clone());
-            tags.push((label, color(p.text_muted), tip));
-        }
-
-        let visible_count = if self.tags_expanded || tags.len() <= COLLAPSED_TAGS {
-            tags.len()
-        } else {
-            COLLAPSED_TAGS
-        };
-        let hidden = tags.len().saturating_sub(visible_count);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(inner_w);
-            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-            for (label, tint, tip) in &tags[..visible_count] {
-                let resp = badge(ui, label, *tint);
-                if let Some(tip) = tip {
-                    resp.on_hover_text(tip);
-                }
-            }
-            if hidden > 0 {
-                let hidden_tip = tags[visible_count..]
-                    .iter()
-                    .map(|(l, _, _)| l.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let btn = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(format!("+{hidden} …"))
-                                .size(11.5)
-                                .strong()
-                                .color(color(p.text_muted)),
-                        )
-                        .corner_radius(egui::CornerRadius::same(10)),
-                    )
-                    .on_hover_text(hidden_tip)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                child_hovered |= btn.hovered();
-                if btn.clicked() {
-                    self.tags_expanded = true;
-                }
-            } else if self.tags_expanded && tags.len() > COLLAPSED_TAGS {
-                let btn = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("−")
-                                .size(11.5)
-                                .strong()
-                                .color(color(p.text_muted)),
-                        )
-                        .corner_radius(egui::CornerRadius::same(10)),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                child_hovered |= btn.hovered();
-                if btn.clicked() {
-                    self.tags_expanded = false;
-                }
-            }
-        });
         if !self.manifest.skins.is_empty() {
             let current_skin = cx
                 .settings
@@ -346,6 +385,11 @@ impl Card {
             }
             if chosen {
                 cx.activate(&self.entry.id, &self.manifest.name);
+            }
+            let details_btn = ui.button(tr("Detalles"));
+            child_hovered |= details_btn.hovered();
+            if details_btn.clicked() {
+                *open_details = true;
             }
             let edit_btn = ui.button(tr("Editar"));
             child_hovered |= edit_btn.hovered();

@@ -948,6 +948,9 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("«{0}» actualizado a v{1}", "“{0}” updated to v{1}", "「{0}」を v{1} に更新しました"),
     ("Actualizando…", "Updating…", "更新中…"),
     ("Instalado · v{0}", "Installed · v{0}", "導入済み · v{0}"),
+    ("Detalles", "Details", "詳細"),
+    ("Cerrar", "Close", "閉じる"),
+    ("Sin licencia especificada", "No license specified", "ライセンス未指定"),
 ];
 
 #[cfg(test)]
