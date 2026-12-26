@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
 
 use crate::config::PerformanceConfig;
+use crate::i18n::tr;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -268,71 +269,71 @@ impl Default for CharacterPhrases {
     fn default() -> Self {
         Self {
             intro: vec![
-                "¡Holaa! ¡Ya llegué!".to_string(),
-                "¡Holi~! Lista para acompañarte".to_string(),
-                "¡Hola! Qué gusto verte~".to_string(),
+                tr("¡Holaa! ¡Ya llegué!").to_string(),
+                tr("¡Holi~! Lista para acompañarte").to_string(),
+                tr("¡Hola! Qué gusto verte~").to_string(),
             ],
             outro: vec![
-                "¡Adiós~! ¡Nos vemos pronto!".to_string(),
-                "¡Hasta luego~! ¡Cuídate!".to_string(),
-                "¡Bye bye~!".to_string(),
+                tr("¡Adiós~! ¡Nos vemos pronto!").to_string(),
+                tr("¡Hasta luego~! ¡Cuídate!").to_string(),
+                tr("¡Bye bye~!").to_string(),
             ],
             wave: vec![
-                "¡Holaa~!".to_string(),
-                "¡Aquí estoy!".to_string(),
-                "¡Ánimo hoy!".to_string(),
+                tr("¡Holaa~!").to_string(),
+                tr("¡Aquí estoy!").to_string(),
+                tr("¡Ánimo hoy!").to_string(),
             ],
             happy: vec![
-                "¡Jeje~!".to_string(),
-                "¡Yaaay!".to_string(),
-                "¡Tú puedes!".to_string(),
+                tr("¡Jeje~!").to_string(),
+                tr("¡Yaaay!").to_string(),
+                tr("¡Tú puedes!").to_string(),
             ],
             wink: vec![
-                "¡Con estilo!".to_string(),
-                "Todo bajo control~".to_string(),
-                "Obvio~ :3".to_string(),
+                tr("¡Con estilo!").to_string(),
+                tr("Todo bajo control~").to_string(),
+                tr("Obvio~ :3").to_string(),
             ],
             dance: vec![
-                "¡A bailar!".to_string(),
-                "¡Vibing~!".to_string(),
-                "¡Ritmito!".to_string(),
+                tr("¡A bailar!").to_string(),
+                tr("¡Vibing~!").to_string(),
+                tr("¡Ritmito!").to_string(),
             ],
             pet: vec![
-                "¡Jeje, cosquillas!".to_string(),
-                "¡Aww, gracias!".to_string(),
-                "¡Más mimos~!".to_string(),
+                tr("¡Jeje, cosquillas!").to_string(),
+                tr("¡Aww, gracias!").to_string(),
+                tr("¡Más mimos~!").to_string(),
             ],
             drag: vec![
-                "¡Ey, cuidado!".to_string(),
-                "¡Estoy volando!".to_string(),
-                "¡Wiii~!".to_string(),
+                tr("¡Ey, cuidado!").to_string(),
+                tr("¡Estoy volando!").to_string(),
+                tr("¡Wiii~!").to_string(),
             ],
             wake: vec![
-                "Mmm... ¡ya desperté!".to_string(),
-                "¡Ups, me dormí!".to_string(),
+                tr("Mmm... ¡ya desperté!").to_string(),
+                tr("¡Ups, me dormí!").to_string(),
             ],
             peek_caught: vec![
-                "¡Ups, me atrapaste!".to_string(),
-                "¡Yo no vi nada~!".to_string(),
-                "¡Solo miraba un poquito!".to_string(),
+                tr("¡Ups, me atrapaste!").to_string(),
+                tr("¡Yo no vi nada~!").to_string(),
+                tr("¡Solo miraba un poquito!").to_string(),
             ],
             angry: vec![
-                "¡Oye, deja de picarme tanto!".to_string(),
-                "¡Ya basta, qué travieso!".to_string(),
-                "¡Hmph! ¡Me vas a marear!".to_string(),
+                tr("¡Oye, deja de picarme tanto!").to_string(),
+                tr("¡Ya basta, qué travieso!").to_string(),
+                tr("¡Hmph! ¡Me vas a marear!").to_string(),
             ],
             pout: vec![
-                "Hmph... no me hagas eso~".to_string(),
-                "Mmmph... ¡qué malo!".to_string(),
-                "¡Hazme caso bien~!".to_string(),
+                tr("Hmph... no me hagas eso~").to_string(),
+                tr("Mmmph... ¡qué malo!").to_string(),
+                tr("¡Hazme caso bien~!").to_string(),
             ],
             snack: vec![
-                "¡Mmm, qué rica galleta!".to_string(),
-                "¡Hora de la merienda~!".to_string(),
+                tr("¡Mmm, qué rica galleta!").to_string(),
+                tr("¡Hora de la merienda~!").to_string(),
             ],
             tea: vec![
-                "Un tecito caliente~".to_string(),
-                "¡Qué paz y calma~!".to_string(),
+                tr("Un tecito caliente~").to_string(),
+                tr("¡Qué paz y calma~!").to_string(),
             ],
             hard_land: Vec::new(),
         }
@@ -816,8 +817,8 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
     let mut manifest = CharacterManifest::default();
     manifest.name = "Mochi Cat (base)".to_string();
     manifest.phrases.intro = vec![
-        "¡Hola! Agrega personajes en characters/".to_string(),
-        "Clic derecho → Abrir carpeta characters/".to_string(),
+        tr("¡Hola! Agrega personajes en characters/").to_string(),
+        tr("Clic derecho → Abrir carpeta characters/").to_string(),
     ];
 
     LoadedCharacter {

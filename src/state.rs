@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::character::{CharacterManifest, HighDropReaction, SpriteKey};
 use crate::config::{ActionPace, PerformanceConfig, Settings};
+use crate::i18n::{self, tr, trf};
 use crate::updater::{choose_announcer, Announcer};
 use crate::music::{ActivityKind, ActivityStatus};
 
@@ -384,7 +385,8 @@ impl CompanionModel {
         }
     }
 
-    /// High-level privacy-safe Spanish activity label shared over E2EE Chibi Link
+    /// High-level privacy-safe activity label shared over E2EE Chibi Link, always in
+    /// Spanish: each side translates it when showing it
     /// (never leaks window titles, file names, or URLs).
     pub fn current_activity_label(&self) -> &'static str {
         match self.study_mode {
@@ -447,7 +449,7 @@ impl CompanionModel {
     /// The character announces a new release, unless the user chose to ignore it.
     pub fn announce_update(&mut self, tag: &str) {
         if choose_announcer(tag, &self.settings.dismissed_update_version, true) == Announcer::Chibi {
-            let text = format!("¡Nueva versión {tag} disponible!");
+            let text = trf("¡Nueva versión {0} disponible!", &[&tag]);
             self.show_important_bubble(&text, 8.0, ParticleKind::Sparkle);
         }
     }
@@ -474,7 +476,7 @@ impl CompanionModel {
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
-        self.say_custom("¡A enfocarnos!", 2.4);
+        self.say_custom(tr("¡A enfocarnos!"), 2.4);
     }
 
     #[allow(dead_code)]
@@ -500,7 +502,7 @@ impl CompanionModel {
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
-        self.say_custom("¡Temporizador listo!", 2.4);
+        self.say_custom(tr("¡Temporizador listo!"), 2.4);
     }
 
     pub fn start_stopwatch(&mut self, area: WorkArea) {
@@ -514,7 +516,7 @@ impl CompanionModel {
         self.enter_state(CompanionState::Studying, 9999.0, area);
         self.trigger_squash(0.92, 1.10);
         self.spawn_burst(ParticleKind::Sparkle, 4);
-        self.say_custom("¡Tiempo en marcha!", 2.4);
+        self.say_custom(tr("¡Tiempo en marcha!"), 2.4);
     }
 
     pub fn toggle_study_pause(&mut self) {
@@ -554,7 +556,7 @@ impl CompanionModel {
         if self.state == CompanionState::Studying {
             self.enter_state(CompanionState::Idle, 3.5, area);
         }
-        self.say_custom("¡Buen trabajo~!", 2.2);
+        self.say_custom(tr("¡Buen trabajo~!"), 2.2);
     }
 
     pub fn study_hud_info(&self) -> Option<StudyHudInfo> {
@@ -571,9 +573,9 @@ impl CompanionModel {
             StudyTimerMode::PomodoroFocus => {
                 let p = 1.0 - (self.study_secs / self.pomodoro_focus_secs()).clamp(0.0, 1.0);
                 let (accent, accent_soft, subtitle) = if is_paused {
-                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
+                    ([247, 197, 102, 255], [255, 224, 158, 255], tr("PAUSADO"))
                 } else {
-                    ([255, 107, 139, 255], [255, 176, 194, 255], "ENFOQUE")
+                    ([255, 107, 139, 255], [255, 176, 194, 255], tr("ENFOQUE"))
                 };
                 Some(StudyHudInfo {
                     subtitle,
@@ -588,9 +590,9 @@ impl CompanionModel {
             StudyTimerMode::PomodoroBreak => {
                 let p = 1.0 - (self.study_secs / self.pomodoro_break_secs()).clamp(0.0, 1.0);
                 let (accent, accent_soft, subtitle) = if is_paused {
-                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
+                    ([247, 197, 102, 255], [255, 224, 158, 255], tr("PAUSADO"))
                 } else {
-                    ([76, 224, 168, 255], [160, 245, 214, 255], "DESCANSO")
+                    ([76, 224, 168, 255], [160, 245, 214, 255], tr("DESCANSO"))
                 };
                 Some(StudyHudInfo {
                     subtitle,
@@ -606,11 +608,11 @@ impl CompanionModel {
                 let denom = self.countdown_total_secs.max(1.0);
                 let p = 1.0 - (self.study_secs / denom).clamp(0.0, 1.0);
                 let (accent, accent_soft, subtitle) = if self.study_secs <= 0.0 {
-                    ([82, 224, 170, 255], [176, 248, 220, 255], "LISTO")
+                    ([82, 224, 170, 255], [176, 248, 220, 255], tr("LISTO"))
                 } else if is_paused {
-                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
+                    ([247, 197, 102, 255], [255, 224, 158, 255], tr("PAUSADO"))
                 } else {
-                    ([192, 132, 252, 255], [228, 196, 255, 255], "TEMPORIZADOR")
+                    ([192, 132, 252, 255], [228, 196, 255, 255], tr("TEMPORIZADOR"))
                 };
                 Some(StudyHudInfo {
                     subtitle,
@@ -625,9 +627,9 @@ impl CompanionModel {
             StudyTimerMode::Stopwatch => {
                 let sweep = (self.study_secs % 60.0) / 60.0;
                 let (accent, accent_soft, subtitle) = if is_paused {
-                    ([247, 197, 102, 255], [255, 224, 158, 255], "PAUSADO")
+                    ([247, 197, 102, 255], [255, 224, 158, 255], tr("PAUSADO"))
                 } else {
-                    ([124, 168, 255, 255], [190, 212, 255, 255], "TIEMPO")
+                    ([124, 168, 255, 255], [190, 212, 255, 255], tr("TIEMPO"))
                 };
                 Some(StudyHudInfo {
                     subtitle,
@@ -648,15 +650,36 @@ impl CompanionModel {
         rand::thread_rng().gen_range(min_s..max_s)
     }
 
-    pub fn set_action_pace(&mut self, pace: ActionPace) {
-        self.settings.action_pace = pace;
-        self.settings.save();
+    fn restart_idle_wait(&mut self) {
         if self.state == CompanionState::Idle {
             self.state_timer = 0.0;
             self.state_duration = self.next_idle_duration();
         }
+    }
+
+    /// Applies what Chibi Studio changed; returns whether Chibi Link must reconnect.
+    pub fn adopt_studio_settings(&mut self, fresh: &Settings) -> bool {
+        let new_pace = self.settings.action_pace != fresh.action_pace;
+        let relink = !self
+            .settings
+            .chibi_link
+            .same_connection(&fresh.chibi_link);
+        if self.settings.language != fresh.language {
+            i18n::set_language(fresh.language);
+        }
+        self.settings.adopt_studio_fields(fresh);
+        if new_pace {
+            self.restart_idle_wait();
+        }
+        relink
+    }
+
+    pub fn set_action_pace(&mut self, pace: ActionPace) {
+        self.settings.action_pace = pace;
+        self.settings.save();
+        self.restart_idle_wait();
         self.show_important_bubble(
-            &format!("Ritmo: {}", pace.display_name()),
+            &trf("Ritmo: {0}", &[&pace.display_name()]),
             2.6,
             ParticleKind::Sparkle,
         );
@@ -874,7 +897,7 @@ impl CompanionModel {
                 self.enter_state(CompanionState::Cry, 3.6, area);
                 self.trigger_squash(1.06, 0.94);
                 if show_phrase {
-                    self.say_custom("Sniff... ¿por qué eres así?", 3.0);
+                    self.say_custom(tr("Sniff... ¿por qué eres así?"), 3.0);
                 }
             }
             CompanionState::Dance => {
@@ -1029,7 +1052,7 @@ impl CompanionModel {
             }
         } else if was_shaken {
             self.enter_state(CompanionState::Angry, 2.6, area);
-            self.say_custom("¡Ey, me mareaste!", 2.6);
+            self.say_custom(tr("¡Ey, me mareaste!"), 2.6);
         } else {
             self.trigger_squash(1.14, 0.86);
             if self.study_mode != StudyTimerMode::Off {
@@ -1139,7 +1162,7 @@ impl CompanionModel {
                         self.enter_state(CompanionState::Jump, 3.2, area);
                         self.spawn_burst(ParticleKind::Heart, 7);
                         self.spawn_burst(ParticleKind::Sparkle, 6);
-                        self.say_custom("¡Tiempo terminado!", 4.0);
+                        self.say_custom(tr("¡Tiempo terminado!"), 4.0);
                     }
                 }
                 StudyTimerMode::PomodoroFocus => {
@@ -1153,7 +1176,7 @@ impl CompanionModel {
                         self.spawn_burst(ParticleKind::Heart, 7);
                         self.spawn_burst(ParticleKind::Sparkle, 5);
                         let bmin = self.settings.pomodoro_break_mins;
-                        self.say_custom(&format!("¡Descanso de {bmin} min!"), 4.0);
+                        self.say_custom(&trf("¡Descanso de {0} min!", &[&bmin]), 4.0);
                     }
                 }
                 StudyTimerMode::PomodoroBreak => {
@@ -1165,7 +1188,7 @@ impl CompanionModel {
                         self.enter_state(CompanionState::Studying, 9999.0, area);
                         self.spawn_burst(ParticleKind::Sparkle, 5);
                         let fmin = self.settings.pomodoro_focus_mins;
-                        self.say_custom(&format!("¡A enfocarnos {fmin} min!"), 3.5);
+                        self.say_custom(&trf("¡A enfocarnos {0} min!", &[&fmin]), 3.5);
                     }
                 }
                 StudyTimerMode::Off => {}
@@ -1498,7 +1521,7 @@ impl CompanionModel {
                         self.trigger_squash(1.22, 0.78);
                         self.spawn_burst(ParticleKind::Sparkle, 3);
                         self.enter_state(CompanionState::Angry, 2.6, area);
-                        self.say_custom("¡Ey, me mareaste!", 2.6);
+                        self.say_custom(tr("¡Ey, me mareaste!"), 2.6);
                     } else {
                         self.trigger_squash(1.22, 0.78);
                         self.spawn_burst(ParticleKind::Sparkle, 3);
@@ -1972,6 +1995,32 @@ impl CompanionModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_changes_apply_at_once_and_reconnect_the_link_only_when_needed() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut model = CompanionModel::new(Settings::default(), area, &Default::default());
+        model.state = CompanionState::Idle;
+        model.state_duration = 300.0;
+
+        let mut fresh = Settings::default();
+        fresh.action_pace = ActionPace::VeryFast;
+        fresh.alarm_volume = 20;
+        fresh.chibi_link.last_peer_name = "Lenis".into();
+        assert!(!model.adopt_studio_settings(&fresh));
+        assert!(model.state_duration <= 4.0);
+        assert_eq!(model.settings.alarm_volume, 20);
+        assert_eq!(model.settings.chibi_link, fresh.chibi_link);
+
+        fresh.chibi_link.nickname = "Ana".into();
+        assert!(model.adopt_studio_settings(&fresh));
+        assert!(!model.adopt_studio_settings(&fresh));
+    }
 
     #[test]
     fn enters_silent_music_mode_and_popcorn_mode() {

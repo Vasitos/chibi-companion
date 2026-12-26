@@ -1,5 +1,7 @@
 //! Chibi Studio: browse, create, edit and share characters. Closing the window hides
-//! it to the system tray; it only repaints on input or while a preview is playing.
+//! it to the system tray, except on Windows: there the process ends to free its OpenGL
+//! memory and the companion's own tray icon reopens it. It only repaints on input or
+//! while a preview is playing.
 
 mod file_icon;
 mod preview;
@@ -9,7 +11,7 @@ mod views;
 mod widgets;
 
 use std::future::Future;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -18,14 +20,16 @@ use std::time::{Duration, Instant};
 use chibi_companion::character::{resolve_characters_dir, CharacterEntry, SpriteKey};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::config::{write_atomic, PerformancePreset, Settings};
+use chibi_companion::i18n::{self, tr, trf};
 use chibi_companion::process::{self, StudioInstance};
+use chibi_companion::release_notes::{is_news, release_notes};
 use chibi_companion::theme::ThemePalette;
 use chibi_companion::updater::install::{
     clean_abandoned_downloads, clean_old_version, InstallState, Package, SelfUpdater, UPDATED_FLAG,
 };
 use chibi_companion::updater::{
     choose_announcer, notify_os_update, open_release_page, Announcer, UpdateInfo, UpdateMonitor,
-    UpdateStatus,
+    UpdateStatus, CURRENT_VERSION, RELEASES_PAGE,
 };
 use chibi_companion::APP_ICON_PNG;
 use eframe::egui::{self, RichText, ViewportCommand};
@@ -36,6 +40,8 @@ use widgets::{muted, nav_item, primary, Icon};
 
 const PORT_FILE: &str = ".chibi-studio.port";
 const LAUNCHING: &str = "Llamando a tu chibi…";
+/// Sent to the running Studio to close it; connecting without it shows its window.
+const QUIT_MESSAGE: &[u8] = b"quit";
 
 /// Results of background work, tray clicks and file dialogs.
 pub enum Event {
@@ -65,6 +71,7 @@ pub enum Purpose {
     EditorSprite { pose: SpriteKey, frame: bool },
     CreatorFolder,
     CreatorPose(SpriteKey),
+    AlarmSound,
 }
 
 /// Navigation asked for by a view.
@@ -79,6 +86,7 @@ enum View {
     Gallery,
     Editor,
     Creator,
+    Link,
     Performance,
 }
 
@@ -119,7 +127,12 @@ impl Remote {
                 let _ = set_preset(preset);
                 self.send(Event::SettingsChanged);
             }
-            TrayCommand::Quit => tray::exit_process(|| self.send(Event::Quit)),
+            TrayCommand::Quit => {
+                if let Err(e) = process::stop_companions() {
+                    eprintln!("Chibi Studio: {e}");
+                }
+                tray::exit_process(|| self.send(Event::Quit));
+            }
         }
     }
 }
@@ -142,7 +155,11 @@ pub struct Cx {
     pub request: Option<Request>,
     pub gallery_dirty: bool,
     pub updates: UpdateMonitor,
+    /// Whether the What's New window is open.
+    pub whats_new: bool,
     toasts: Vec<Toast>,
+    /// The language changed after the tray menu was built.
+    tray_outdated: bool,
     /// Label of the running background task or open dialog; one at a time.
     busy: Option<&'static str>,
 }
@@ -187,6 +204,10 @@ impl Cx {
     }
 
     fn set_settings(&mut self, settings: Settings) {
+        if settings.language != self.settings.language {
+            i18n::set_language(settings.language);
+            self.tray_outdated = true;
+        }
         if settings.theme != self.settings.theme {
             theme_bridge::apply(&self.remote.ctx, settings.theme);
         }
@@ -197,8 +218,8 @@ impl Cx {
     pub fn launch_companion(&mut self) {
         self.background(LAUNCHING, || {
             let text = |launched| match launched {
-                true => "¡Aquí está tu chibi!".to_string(),
-                false => "Tu chibi ya está en pantalla".to_string(),
+                true => tr("¡Aquí está tu chibi!").to_string(),
+                false => tr("Tu chibi ya está en pantalla").to_string(),
             };
             Event::Companion(process::ensure_companion().map(text))
         });
@@ -210,14 +231,14 @@ impl Cx {
         if self.update_settings(|s| s.active_character = id.clone()) {
             self.background(LAUNCHING, move || {
                 let shown = process::replace_companion(&id);
-                Event::Companion(shown.map(|_| format!("{name} ya está en pantalla")))
+                Event::Companion(shown.map(|_| trf("{0} ya está en pantalla", &[&name])))
             });
         }
     }
 
     fn import_pack(&mut self, path: PathBuf) {
         let dir = self.characters_dir.clone();
-        self.background("Importando personaje…", move || {
+        self.background(tr("Importando personaje…"), move || {
             Event::Imported(chibipack::import_chibipack(&path, &dir))
         });
     }
@@ -241,7 +262,7 @@ impl Cx {
         purpose: Purpose,
         dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
     ) {
-        self.background("Esperando el diálogo de archivos…", move || {
+        self.background(tr("Esperando el diálogo de archivos…"), move || {
             let picked = pollster::block_on(dialog);
             Event::Picked(purpose, picked.map(|f| f.path().to_path_buf()))
         });
@@ -249,7 +270,7 @@ impl Cx {
 
     pub fn export_dialog(&mut self, entry: &CharacterEntry) {
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Exportar personaje")
+            .set_title(tr("Exportar personaje"))
             .add_filter("Chibi pack", &[chibipack::EXTENSION])
             .set_file_name(format!("{}.{}", entry.id, chibipack::EXTENSION));
         self.pick(Purpose::ExportPack(entry.dir.clone()), dialog.save_file());
@@ -258,8 +279,8 @@ impl Cx {
 
 pub fn image_dialog() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
-        .set_title("Elegir imagen")
-        .add_filter("Imágenes", &["png", "jpg", "jpeg", "webp"])
+        .set_title(tr("Elegir imagen"))
+        .add_filter(tr("Imágenes"), &["png", "jpg", "jpeg", "webp"])
 }
 
 pub fn pose_stem(key: SpriteKey) -> &'static str {
@@ -269,36 +290,36 @@ pub fn pose_stem(key: SpriteKey) -> &'static str {
 
 pub fn pose_label(key: SpriteKey) -> &'static str {
     match key {
-        SpriteKey::Idle => "Reposo (idle)",
-        SpriteKey::Blink => "Parpadeo",
-        SpriteKey::SittingIdle => "Sentado",
-        SpriteKey::Wave => "Saludo",
-        SpriteKey::Walk => "Caminar",
-        SpriteKey::Run => "Correr",
-        SpriteKey::Happy => "Feliz",
-        SpriteKey::Jump => "Salto",
-        SpriteKey::Wink => "Guiño",
-        SpriteKey::Shy => "Tímido",
-        SpriteKey::Pout => "Puchero",
-        SpriteKey::Angry => "Enfadado",
-        SpriteKey::Surprised => "Sorpresa",
-        SpriteKey::Cry => "Llanto",
-        SpriteKey::Sleep => "Dormir",
-        SpriteKey::Relax => "Relax",
-        SpriteKey::Drinking => "Beber",
-        SpriteKey::Snack => "Merienda",
-        SpriteKey::Drag => "Arrastrado",
-        SpriteKey::Fall => "Caída",
-        SpriteKey::Climb => "Trepar",
-        SpriteKey::Music => "Música",
-        SpriteKey::MusicHype => "Música intensa",
-        SpriteKey::Popcorn => "Palomitas",
-        SpriteKey::Study => "Estudio",
-        SpriteKey::Curious => "Curioso",
-        SpriteKey::Peek => "Espiar",
-        SpriteKey::Gaming => "Gamer",
-        SpriteKey::Dance => "Baile",
-        SpriteKey::HardLand => "Caída alta",
+        SpriteKey::Idle => tr("Reposo (idle)"),
+        SpriteKey::Blink => tr("Parpadeo"),
+        SpriteKey::SittingIdle => tr("Sentado"),
+        SpriteKey::Wave => tr("Saludo"),
+        SpriteKey::Walk => tr("Caminar"),
+        SpriteKey::Run => tr("Correr"),
+        SpriteKey::Happy => tr("Feliz"),
+        SpriteKey::Jump => tr("Salto"),
+        SpriteKey::Wink => tr("Guiño"),
+        SpriteKey::Shy => tr("Tímido"),
+        SpriteKey::Pout => tr("Puchero"),
+        SpriteKey::Angry => tr("Enfadado"),
+        SpriteKey::Surprised => tr("Sorpresa"),
+        SpriteKey::Cry => tr("Llanto"),
+        SpriteKey::Sleep => tr("Dormir"),
+        SpriteKey::Relax => tr("Relax"),
+        SpriteKey::Drinking => tr("Beber"),
+        SpriteKey::Snack => tr("Merienda"),
+        SpriteKey::Drag => tr("Arrastrado"),
+        SpriteKey::Fall => tr("Caída"),
+        SpriteKey::Climb => tr("Trepar"),
+        SpriteKey::Music => tr("Música"),
+        SpriteKey::MusicHype => tr("Música intensa"),
+        SpriteKey::Popcorn => tr("Palomitas"),
+        SpriteKey::Study => tr("Estudio"),
+        SpriteKey::Curious => tr("Curioso"),
+        SpriteKey::Peek => tr("Espiar"),
+        SpriteKey::Gaming => tr("Gamer"),
+        SpriteKey::Dance => tr("Baile"),
+        SpriteKey::HardLand => tr("Caída alta"),
     }
 }
 
@@ -309,6 +330,7 @@ struct StudioApp {
     gallery: views::gallery::Gallery,
     editor: views::editor::Editor,
     creator: views::creator::Creator,
+    link: views::chibi_link::ChibiLink,
     performance: views::performance::Performance,
     installer: SelfUpdater,
     /// `None` when the desktop has no tray: closing the window then really quits.
@@ -327,6 +349,7 @@ impl StudioApp {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
         theme_bridge::apply(&cc.egui_ctx, settings.theme);
+        theme_bridge::add_japanese_font(&cc.egui_ctx);
 
         let (tx, events) = channel();
         let remote = Remote {
@@ -338,12 +361,20 @@ impl StudioApp {
         if let Some(listener) = listener {
             let remote = remote.clone();
             std::thread::spawn(move || {
-                for _connection in listener.incoming().flatten() {
-                    remote.show();
+                for connection in listener.incoming().flatten() {
+                    if asks_to_quit(connection) {
+                        let window = remote.clone();
+                        tray::exit_process(move || window.send(Event::Quit));
+                    } else {
+                        remote.show();
+                    }
                 }
             });
         }
-        let tray = {
+        // On Windows the companion already has a tray icon that opens the Studio.
+        let tray = if cfg!(target_os = "windows") {
+            None
+        } else {
             let remote = remote.clone();
             let icon = app_icon(64);
             TrayHandle::spawn(&icon, Box::new(move |c| remote.run_tray_command(c)))
@@ -355,7 +386,7 @@ impl StudioApp {
                     let dismissed = Settings::load().dismissed_update_version;
                     let running = process::is_companion_running();
                     if choose_announcer(&info.tag, &dismissed, running) == Announcer::Desktop {
-                        let body = format!("Nueva versión {} disponible", info.tag);
+                        let body = trf("Nueva versión {0} disponible", &[&info.tag]);
                         notify_os_update("Chibi Companion", &body);
                     }
                 }
@@ -364,6 +395,7 @@ impl StudioApp {
         };
 
         Self {
+            link: views::chibi_link::ChibiLink::new(&settings.chibi_link),
             performance: views::performance::Performance::new(&settings),
             cx: Cx {
                 remote,
@@ -372,7 +404,9 @@ impl StudioApp {
                 request: None,
                 gallery_dirty: true,
                 updates,
+                whats_new: false,
                 toasts: Vec::new(),
+                tray_outdated: false,
                 busy: None,
             },
             events,
@@ -393,6 +427,8 @@ impl StudioApp {
         let fresh = Settings::load();
         self.performance
             .sync(&self.cx.settings.performance, &fresh.performance);
+        self.link
+            .sync(&self.cx.settings.chibi_link, &fresh.chibi_link);
         self.cx.set_settings(fresh);
     }
 
@@ -421,9 +457,9 @@ impl StudioApp {
             Event::Picked(purpose, Some(path)) => self.picked(purpose, path),
             Event::Imported(Ok(meta)) => {
                 cx.gallery_dirty = true;
-                cx.toast(format!("{} importado como «{}»", meta.name, meta.id));
+                cx.toast(trf("{0} importado como «{1}»", &[&meta.name, &meta.id]));
             }
-            Event::Exported(Ok(path)) => cx.toast(format!("Guardado en {}", path.display())),
+            Event::Exported(Ok(path)) => cx.toast(trf("Guardado en {0}", &[&path.display()])),
             Event::Companion(Ok(text)) => cx.toast(text),
             Event::Imported(Err(e)) | Event::Exported(Err(e)) | Event::Companion(Err(e)) => {
                 cx.error(e)
@@ -436,7 +472,7 @@ impl StudioApp {
             } => match result {
                 Ok(rel) => {
                     cx.gallery_dirty = true;
-                    cx.toast(format!("Imagen guardada en {rel}"));
+                    cx.toast(trf("Imagen guardada en {0}", &[&rel]));
                     self.editor.sprite_saved(&id, pose, rel, as_frame);
                 }
                 Err(e) => cx.error(e),
@@ -449,28 +485,47 @@ impl StudioApp {
         let cx = &mut self.cx;
         match purpose {
             Purpose::ImportPack => cx.import_pack(path),
-            Purpose::ExportPack(char_dir) => cx.background("Exportando personaje…", move || {
-                // The dialog already asked about replacing `path`, so the extension is
-                // only added when that cannot hit a different existing file.
-                let with_ext = path.with_extension(chibipack::EXTENSION);
-                let path = if path.extension().is_none() && !with_ext.exists() {
-                    with_ext
-                } else {
-                    path
-                };
-                Event::Exported(chibipack::export_chibipack(&char_dir, &path).map(|_| path))
-            }),
+            Purpose::ExportPack(char_dir) => {
+                cx.background(tr("Exportando personaje…"), move || {
+                    // The dialog already asked about replacing `path`, so the extension is
+                    // only added when that cannot hit a different existing file.
+                    let with_ext = path.with_extension(chibipack::EXTENSION);
+                    let path = if path.extension().is_none() && !with_ext.exists() {
+                        with_ext
+                    } else {
+                        path
+                    };
+                    Event::Exported(chibipack::export_chibipack(&char_dir, &path).map(|_| path))
+                })
+            }
             Purpose::EditorSprite { pose, frame } => {
                 self.editor.import_image(cx, pose, frame, path)
             }
             Purpose::CreatorFolder => self.creator.folder_picked(cx, &path),
             Purpose::CreatorPose(pose) => self.creator.image_picked(pose, path),
+            Purpose::AlarmSound => views::performance::alarm_picked(cx, &path),
         }
     }
 
     fn handle_close(&mut self, ctx: &egui::Context) {
         let close = ctx.input(|i| i.viewport().close_requested());
-        if !close || self.force_quit || self.tray.is_none() {
+        if !close || self.force_quit {
+            return;
+        }
+        if self.tray.is_none() {
+            // The process is about to end, so nothing may be left half done.
+            let pending = self.cx.busy.filter(|label| *label != LAUNCHING);
+            if self.editor.has_unsaved_changes() {
+                self.view = View::Editor;
+                self.cx
+                    .error(tr("Guarda o descarta los cambios antes de cerrar"));
+            } else if let Some(label) = pending {
+                self.cx
+                    .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
+            } else {
+                return;
+            }
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -503,10 +558,11 @@ impl StudioApp {
                 });
                 ui.add_space(14.0);
                 for (view, icon, text) in [
-                    (View::Gallery, Icon::Gallery, "Galería"),
-                    (View::Editor, Icon::Editor, "Editor"),
-                    (View::Creator, Icon::Creator, "Crear personaje"),
-                    (View::Performance, Icon::Performance, "Rendimiento"),
+                    (View::Gallery, Icon::Gallery, tr("Galería")),
+                    (View::Editor, Icon::Editor, tr("Editor")),
+                    (View::Creator, Icon::Creator, tr("Crear personaje")),
+                    (View::Link, Icon::Link, "Chibi Link"),
+                    (View::Performance, Icon::Performance, tr("Ajustes")),
                 ] {
                     if nav_item(ui, &p, icon, text, self.view == view).clicked() {
                         self.view = view;
@@ -515,7 +571,7 @@ impl StudioApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     muted(ui, &p, format!("v{}", env!("CARGO_PKG_VERSION")));
                     if let Some(label) = self.cx.busy {
-                        muted(ui, &p, label);
+                        muted(ui, &p, tr(label));
                     }
                 });
             });
@@ -552,8 +608,8 @@ impl StudioApp {
         let p = self.cx.palette();
         // Without a package for this system, the release page is the only way.
         let text = match info.package {
-            Some(_) => "Actualizar ahora",
-            None => "Descargar",
+            Some(_) => tr("Actualizar ahora"),
+            None => tr("Descargar"),
         };
         if primary(ui, &p, text).clicked() {
             match &info.package {
@@ -563,21 +619,21 @@ impl StudioApp {
                         remote.send(Event::UpdateStatus)
                     });
                 }
-                None => self.open_release(info),
+                None => self.open_release(&info.html_url),
             }
         }
-        if ui.button("Ignorar esta versión").clicked() {
+        if ui.button(tr("Ignorar esta versión")).clicked() {
             let tag = info.tag.clone();
             self.cx
                 .update_settings(|s| s.dismissed_update_version = tag);
         }
-        if info.package.is_some() && ui.link("Notas de la versión").clicked() {
-            self.open_release(info);
+        if info.package.is_some() && ui.link(tr("Notas de la versión")).clicked() {
+            self.open_release(&info.html_url);
         }
     }
 
-    fn open_release(&mut self, info: &UpdateInfo) {
-        if let Err(e) = open_release_page(&info.html_url) {
+    fn open_release(&mut self, url: &str) {
+        if let Err(e) = open_release_page(url) {
             self.cx.error(e);
         }
     }
@@ -588,23 +644,23 @@ impl StudioApp {
         let state = self.installer.state();
         let (headline, detail) = match &state {
             InstallState::Idle => (
-                format!("Nueva versión {} disponible", info.tag),
+                trf("Nueva versión {0} disponible", &[&info.tag]),
                 release_summary(&info.title, &info.notes, &info.tag),
             ),
             InstallState::Downloading(percent) => (
-                format!("Descargando {}… {percent} %", info.tag),
+                trf("Descargando {0}… {1} %", &[&info.tag, &percent]),
                 String::new(),
             ),
-            InstallState::Verifying => ("Verificando la descarga…".into(), String::new()),
-            InstallState::Installing => ("Instalando…".into(), String::new()),
+            InstallState::Verifying => (tr("Verificando la descarga…").into(), String::new()),
+            InstallState::Installing => (tr("Instalando…").into(), String::new()),
             InstallState::Restarting if self.can_restart() => {
-                ("Reiniciando…".into(), String::new())
+                (tr("Reiniciando…").into(), String::new())
             }
             InstallState::Restarting => (
-                format!("{} está lista", info.tag),
-                "Se reiniciará cuando guardes o descartes los cambios del editor".into(),
+                trf("{0} está lista", &[&info.tag]),
+                tr("Se reiniciará cuando guardes o descartes los cambios del editor").into(),
             ),
-            InstallState::Error(e) => ("No se pudo actualizar".into(), e.clone()),
+            InstallState::Error(e) => (tr("No se pudo actualizar").into(), e.clone()),
         };
         ui.label(headline);
         if let InstallState::Downloading(percent) = state {
@@ -646,6 +702,54 @@ impl StudioApp {
                 tray::exit_process(move || remote.send(Event::Quit));
             }
             Err(e) => self.cx.error(e),
+        }
+    }
+
+    /// What changed in this version, opened after an update or from the settings.
+    fn whats_new(&mut self, ctx: &egui::Context) {
+        if !self.cx.whats_new {
+            return;
+        }
+        let p = self.cx.palette();
+        let notes = release_notes(i18n::current());
+        let mut open_page = false;
+        let modal = egui::Modal::new("whats_new".into())
+            .frame(widgets::card(&p).inner_margin(egui::Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.horizontal(|ui| {
+                    ui.heading(&notes.title);
+                    widgets::badge(ui, &format!("v{CURRENT_VERSION}"), color(p.accent));
+                });
+                ui.add_space(4.0);
+                // Leaves room for the title and buttons in the smallest window.
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.screen_rect().height() - 220.0)
+                    .show(ui, |ui| {
+                        for highlight in &notes.highlights {
+                            ui.horizontal_top(|ui| {
+                                ui.label(RichText::new("•").color(color(p.accent)));
+                                ui.add(egui::Label::new(highlight).wrap());
+                            });
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = primary(ui, &p, tr("¡Entendido!")).clicked();
+                    open_page = ui.link(tr("Ver todos los cambios en GitHub")).clicked();
+                    close
+                })
+                .inner
+            });
+        if open_page {
+            self.open_release(&format!("{RELEASES_PAGE}tag/v{CURRENT_VERSION}"));
+        }
+        if modal.inner || modal.should_close() {
+            self.cx.whats_new = false;
+            if self.cx.settings.last_seen_version != CURRENT_VERSION {
+                self.cx
+                    .update_settings(|s| s.last_seen_version = CURRENT_VERSION.to_string());
+            }
         }
     }
 
@@ -715,6 +819,7 @@ impl eframe::App for StudioApp {
                 View::Gallery => self.gallery.ui(ui, &mut self.cx),
                 View::Editor => self.editor.ui(ui, &mut self.cx),
                 View::Creator => self.creator.ui(ui, &mut self.cx),
+                View::Link => self.link.ui(ui, &mut self.cx),
                 View::Performance => self.performance.ui(ui, &mut self.cx),
             });
 
@@ -727,7 +832,13 @@ impl eframe::App for StudioApp {
             },
             None => {}
         }
+        self.whats_new(ctx);
         self.show_toasts(ctx);
+        if std::mem::take(&mut self.cx.tray_outdated) {
+            if let Some(tray) = &self.tray {
+                tray::refresh_menu(tray);
+            }
+        }
     }
 }
 
@@ -737,7 +848,7 @@ fn release_summary(title: &str, notes: &str, tag: &str) -> String {
         .chain(notes.lines())
         .map(|l| l.trim_start_matches(['#', '*', '-', ' ']).trim())
         .find(|l| !l.is_empty() && *l != tag)
-        .unwrap_or("Consulta las novedades en la página de descarga");
+        .unwrap_or(tr("Consulta las novedades en la página de descarga"));
     line.chars().take(160).collect()
 }
 
@@ -762,14 +873,43 @@ fn show_running_instance() -> Result<(), String> {
     let port = std::fs::read_to_string(process::runtime_file(PORT_FILE))
         .ok()
         .and_then(|t| t.trim().parse::<u16>().ok())
-        .ok_or("ya está abierto")?;
+        .ok_or(tr("ya está abierto"))?;
     let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("ya está abierto, pero no responde: {e}"))?;
+        .map_err(|e| trf("ya está abierto, pero no responde: {0}", &[&e]))?;
     let _ = stream.flush();
     Ok(())
 }
 
-/// Loopback only. Connecting can do nothing but show the window.
+/// Closes the Studio, if there is one, when the companion quits the whole app.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn quit_running_instance() {
+    if matches!(process::claim_studio(), StudioInstance::First(_)) {
+        return;
+    }
+    let port = std::fs::read_to_string(process::runtime_file(PORT_FILE))
+        .ok()
+        .and_then(|t| t.trim().parse::<u16>().ok());
+    if let Some(port) = port {
+        let _ = send_quit(port);
+    }
+}
+
+fn send_quit(port: u16) -> std::io::Result<()> {
+    let address = (std::net::Ipv4Addr::LOCALHOST, port).into();
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+    stream.write_all(QUIT_MESSAGE)
+}
+
+fn asks_to_quit(stream: TcpStream) -> bool {
+    let mut message = Vec::new();
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream
+        .take(QUIT_MESSAGE.len() as u64)
+        .read_to_end(&mut message);
+    message == QUIT_MESSAGE
+}
+
+/// Loopback only. Connecting can do nothing but show or close the window.
 fn listen_for_instances() -> Option<TcpListener> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
@@ -787,7 +927,7 @@ pub fn run() -> Result<(), String> {
         .find(|p| p.extension().is_some_and(|e| e == chibipack::EXTENSION));
     let patience = Duration::from_secs(if updated { 10 } else { 0 });
     let started = Instant::now();
-    let _instance = loop {
+    let instance = loop {
         match process::claim_studio() {
             StudioInstance::First(lock) => break lock,
             // The version being replaced is still closing.
@@ -813,6 +953,14 @@ pub fn run() -> Result<(), String> {
     };
     clean_old_version();
     clean_abandoned_downloads();
+    let last_seen = Settings::load().last_seen_version;
+    let news = is_news(&last_seen, updated);
+    if !news && last_seen != CURRENT_VERSION {
+        let seen = |s: &mut Settings| s.last_seen_version = CURRENT_VERSION.to_string();
+        if let Err(e) = Settings::update(seen) {
+            eprintln!("Chibi Studio: {e}");
+        }
+    }
     let listener = listen_for_instances();
     std::thread::spawn(file_icon::register);
     let companion = std::thread::spawn(move || {
@@ -844,6 +992,9 @@ pub fn run() -> Result<(), String> {
                 height: icon.height(),
                 rgba: icon.into_raw(),
             }),
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        multisampling: 0,
         #[cfg(target_os = "linux")]
         event_loop_builder: x11.then(|| -> eframe::EventLoopBuilderHook {
             Box::new(|builder| {
@@ -858,10 +1009,7 @@ pub fn run() -> Result<(), String> {
         options,
         Box::new(move |cc| {
             let mut app = StudioApp::new(cc, listener, can_hide);
-            if updated {
-                app.cx
-                    .toast(concat!("Actualizado a v", env!("CARGO_PKG_VERSION")));
-            }
+            app.cx.whats_new = news;
             if let Some(path) = pack {
                 app.cx.import_pack(path);
             }
@@ -871,6 +1019,14 @@ pub fn run() -> Result<(), String> {
     .map_err(|e| e.to_string());
     // Even if the window could not open, the companion must have time to appear.
     let _ = companion.join();
+    // Released first so that the Studio can be reopened right away.
+    drop(instance);
+    // Only closing the window gets here on Windows; quitting ends the process earlier.
+    if cfg!(target_os = "windows") {
+        if let Err(e) = process::ensure_companion() {
+            eprintln!("Chibi Studio: {e}");
+        }
+    }
     result
 }
 
@@ -883,6 +1039,16 @@ mod tests {
         let labels: std::collections::HashSet<_> =
             SpriteKey::ALL.iter().map(|(k, _)| pose_label(*k)).collect();
         assert_eq!(labels.len(), SpriteKey::ALL.len());
+    }
+
+    #[test]
+    fn only_the_quit_message_closes_a_running_studio() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        send_quit(port).unwrap();
+        assert!(asks_to_quit(listener.accept().unwrap().0));
+        drop(TcpStream::connect(("127.0.0.1", port)).unwrap());
+        assert!(!asks_to_quit(listener.accept().unwrap().0));
     }
 
     #[test]

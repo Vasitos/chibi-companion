@@ -37,8 +37,10 @@
    - New character capabilities (like `HighDropReaction`) must be opt-in traits/defaults so legacy packs never break.
 3. **Brand icon:**
    - Always use `assets/app-icon.png` / `assets/app-icon.ico` (`APP_ICON_PNG`) for the app window, tray, `.exe`, and `.chibipack` association — never substitute a character sprite.
-4. **Web checks & i18n parity:**
+4. **Web checks, app i18n & multilingual Release Notes parity:**
    - Every key in `docs/web/js/i18n.js` (`STRINGS.es`, `STATE_EVENTS.es`, `CHARACTERS.*.phrases`) must exist in `es`, `en`, and `ja`.
+   - Every user-visible string in `src/i18n.rs` must exist in `es`, `en`, and `ja`.
+   - Before shipping any `feat:` or user-visible `fix:`, **update `assets/release_notes.toml`** in all 3 languages (`[es]`, `[en]`, `[ja]`) with 3–6 concise, user-friendly bullet points (follow `.agents/skills/chibi-release-notes/SKILL.md`). This powers the offline-first post-update **"What's New"** modal in Chibi Studio.
 
 ## Git, CI & Semantic Release Rules
 
@@ -52,7 +54,7 @@ This repo uses **Conventional Commits** for automatic **Semantic Release** in `.
 | `feat!:` / `BREAKING CHANGE:` | Runs | Publishes release | Major (`vX+1.0.0`) |
 
 - **Use `chore:` or `docs:`** for internal tweaks, CI tuning, README/AGENTS updates, or anything that should NOT trigger builds or a release.
-- **macOS builds** in `release.yml` are currently disabled (`if: false`) to conserve GitHub Actions minutes (10× multiplier).
+- **macOS and Fedora builds** in `release.yml` are currently disabled (`if: false`) to keep releases fast and conserve GitHub Actions minutes (currently shipping Windows, Ubuntu/Debian, and Arch Linux).
 - **Never manually bump `Cargo.toml` version** for releases — `release.yml` computes the next SemVer from commits since the last `v*` tag and injects it into `Cargo.toml` during each build job.
 - **`pages.yml`** only runs when `docs/web/**` changes or after a successful release (to regenerate `docs/web/releases.json`).
 

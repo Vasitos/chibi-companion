@@ -4,12 +4,13 @@
 //! `ThemePalette` (all 6 built-in themes), requiring zero extra OS windows,
 //! zero extra dependencies, and zero changes to the Windows Win32 backend.
 
-use fontdue::Font;
 use tiny_skia::{
     Color, FillRule, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
 
 use crate::character::CharacterEntry;
+use crate::i18n::{tr, trf};
+use crate::renderer::TextFont;
 use crate::state::{CompanionState, StudyTimerMode};
 use crate::theme::{ThemeId, ThemePalette};
 
@@ -131,11 +132,11 @@ impl UnixContextMenu {
     fn title(&self) -> &'static str {
         match self.page {
             MenuPage::Root => "Chibi Companion",
-            MenuPage::Characters => "Cambiar personaje",
-            MenuPage::Study => "Estudio y reloj",
-            MenuPage::Themes => "Tema y paleta",
-            MenuPage::Gestures => "Gestos y poses",
-            MenuPage::Size => "Tamano del chibi",
+            MenuPage::Characters => tr("Cambiar personaje"),
+            MenuPage::Study => tr("Estudio y reloj"),
+            MenuPage::Themes => tr("Tema y paleta"),
+            MenuPage::Gestures => tr("Gestos y poses"),
+            MenuPage::Size => tr("Tamaño del chibi"),
         }
     }
 
@@ -146,73 +147,78 @@ impl UnixContextMenu {
                 let theme_label = truncate_label(snap.active_theme.display_name(), 13);
                 vec![
                     MenuItem {
-                        label: format!("Personaje: {char_label}"),
+                        label: trf("Personaje: {0}", &[&char_label]),
                         active: false,
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Characters),
                     },
                     MenuItem {
-                        label: "Estudio y reloj".to_string(),
+                        label: tr("Estudio y reloj").to_string(),
                         active: snap.study_mode != StudyTimerMode::Off,
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Study),
                     },
                     MenuItem {
-                        label: format!("Tema: {theme_label}"),
+                        label: trf("Tema: {0}", &[&theme_label]),
                         active: false,
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Themes),
                     },
                     MenuItem {
-                        label: "Gestos y poses".to_string(),
+                        label: tr("Gestos y poses").to_string(),
                         active: false,
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Gestures),
                     },
                     MenuItem {
-                        label: format!("Tamano: {} px", snap.size_px),
+                        label: trf("Tamaño: {0} px", &[&snap.size_px]),
                         active: false,
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Size),
                     },
                     MenuItem {
-                        label: format!("Gravedad: {}", if snap.gravity { "Si" } else { "No" }),
+                        label: if snap.gravity {
+                            tr("Gravedad: Sí").to_string()
+                        } else {
+                            tr("Gravedad: No").to_string()
+                        },
                         active: snap.gravity,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::ToggleGravity),
                     },
                     MenuItem {
-                        label: format!(
-                            "Auto-inicio: {}",
-                            if snap.autostart { "Si" } else { "No" }
-                        ),
+                        label: if snap.autostart {
+                            tr("Auto-inicio: Sí").to_string()
+                        } else {
+                            tr("Auto-inicio: No").to_string()
+                        },
                         active: snap.autostart,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::ToggleAutostart),
                     },
                     MenuItem {
-                        label: "Abrir Chibi Studio".to_string(),
+                        label: tr("Abrir Chibi Studio").to_string(),
                         active: false,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::OpenStudio),
                     },
                     MenuItem {
-                        label: "Volver a la esquina".to_string(),
+                        label: tr("Volver a la esquina").to_string(),
                         active: false,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::GoHome),
                     },
                     MenuItem {
-                        label: "Salir".to_string(),
+                        label: tr("Salir").to_string(),
                         active: false,
                         submenu: false,
                         danger: true,
@@ -232,7 +238,7 @@ impl UnixContextMenu {
                     });
                 }
                 items.push(MenuItem {
-                    label: "Recargar personajes".to_string(),
+                    label: tr("Recargar personajes").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -244,7 +250,7 @@ impl UnixContextMenu {
                 let mut items = vec![
                     back_item(),
                     MenuItem {
-                        label: "Pomodoro (Enfoque + DND)".to_string(),
+                        label: tr("Pomodoro (Enfoque + DND)").to_string(),
                         active: matches!(
                             snap.study_mode,
                             StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak
@@ -254,14 +260,14 @@ impl UnixContextMenu {
                         effect: ItemEffect::Action(MenuAction::StartPomodoro),
                     },
                     MenuItem {
-                        label: "Temporizador".to_string(),
+                        label: tr("Temporizador").to_string(),
                         active: snap.study_mode == StudyTimerMode::Countdown,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::StartCountdown),
                     },
                     MenuItem {
-                        label: "Cronometro".to_string(),
+                        label: tr("Cronómetro").to_string(),
                         active: snap.study_mode == StudyTimerMode::Stopwatch,
                         submenu: false,
                         danger: false,
@@ -271,9 +277,9 @@ impl UnixContextMenu {
                 if snap.study_mode != StudyTimerMode::Off {
                     items.push(MenuItem {
                         label: if snap.study_running {
-                            "Pausar".to_string()
+                            tr("Pausar").to_string()
                         } else {
-                            "Reanudar".to_string()
+                            tr("Reanudar").to_string()
                         },
                         active: false,
                         submenu: false,
@@ -281,14 +287,14 @@ impl UnixContextMenu {
                         effect: ItemEffect::Action(MenuAction::ToggleStudyPause),
                     });
                     items.push(MenuItem {
-                        label: "Reiniciar".to_string(),
+                        label: tr("Reiniciar").to_string(),
                         active: false,
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::ResetStudy),
                     });
                     items.push(MenuItem {
-                        label: "Detener estudio".to_string(),
+                        label: tr("Detener estudio").to_string(),
                         active: false,
                         submenu: false,
                         danger: true,
@@ -313,7 +319,7 @@ impl UnixContextMenu {
             MenuPage::Gestures => vec![
                 back_item(),
                 MenuItem {
-                    label: "Saludar".to_string(),
+                    label: tr("Saludar").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -323,7 +329,7 @@ impl UnixContextMenu {
                     )),
                 },
                 MenuItem {
-                    label: "Bailar".to_string(),
+                    label: tr("Bailar").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -333,7 +339,7 @@ impl UnixContextMenu {
                     )),
                 },
                 MenuItem {
-                    label: "Feliz".to_string(),
+                    label: tr("Feliz").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -343,7 +349,7 @@ impl UnixContextMenu {
                     )),
                 },
                 MenuItem {
-                    label: "Guino".to_string(),
+                    label: tr("Guiño").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -353,7 +359,7 @@ impl UnixContextMenu {
                     )),
                 },
                 MenuItem {
-                    label: "Modo Gamer".to_string(),
+                    label: tr("Modo gamer").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -363,7 +369,7 @@ impl UnixContextMenu {
                     )),
                 },
                 MenuItem {
-                    label: "Siesta".to_string(),
+                    label: tr("Siesta").to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
@@ -376,10 +382,10 @@ impl UnixContextMenu {
             MenuPage::Size => {
                 let mut items = vec![back_item()];
                 for (label, px) in [
-                    ("Pequeno (150 px)", 150),
-                    ("Normal (195 px)", 195),
-                    ("Grande (240 px)", 240),
-                    ("Extra grande (280 px)", 280),
+                    (tr("Pequeño (150 px)"), 150),
+                    (tr("Normal (195 px)"), 195),
+                    (tr("Grande (240 px)"), 240),
+                    (tr("Extra grande (280 px)"), 280),
                 ] {
                     items.push(MenuItem {
                         label: label.to_string(),
@@ -468,7 +474,7 @@ impl UnixContextMenu {
     pub fn draw(
         &self,
         pixmap: &mut Pixmap,
-        font: Option<&Font>,
+        font: Option<&TextFont>,
         snap: &MenuSnapshot<'_>,
         pal: &ThemePalette,
     ) {
@@ -606,7 +612,7 @@ impl UnixContextMenu {
 
 fn back_item() -> MenuItem {
     MenuItem {
-        label: "< Volver".to_string(),
+        label: tr("< Volver").to_string(),
         active: false,
         submenu: false,
         danger: false,
@@ -627,7 +633,7 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 
 fn draw_text_simple(
     pixmap: &mut Pixmap,
-    font: &Font,
+    font: &TextFont,
     text: &str,
     start_x: f32,
     baseline_y: f32,
@@ -646,7 +652,7 @@ fn draw_text_simple(
             pen_x += m.advance_width;
             continue;
         }
-        if font.lookup_glyph_index(ch) == 0 {
+        if !font.has_glyph(ch) {
             continue;
         }
         let (metrics, bitmap) = font.rasterize(ch, font_px);

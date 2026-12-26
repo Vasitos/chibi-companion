@@ -1,14 +1,34 @@
 //! Linked friend chibi companion model (`PeerChibiModel`) for Chibi Link.
 //! Spawns a second live chibi on screen representing the connected peer using
 //! the EXACT character and pose configured on their PC, with its own speech
-//! bubbles, particles, name badge, and top-pivot pendulum drag physics.
+//! bubbles, particles, name badge, top-pivot pendulum drag physics, and the same
+//! gravity as our own chibi.
 
 use rand::Rng;
 use std::f32::consts::TAU;
 
 use crate::character::SpriteKey;
 use crate::chibi_link::{IncomingLinkEvent, PeerStatus};
-use crate::state::{Particle, ParticleKind, WorkArea};
+use crate::config::PerformanceConfig;
+use crate::i18n::tr;
+use crate::state::{CompanionModel, Particle, ParticleKind, WorkArea};
+
+/// Same pull as the companion's own `Fall` state.
+const GRAVITY_PX_S2: f32 = 1650.0;
+
+/// Pill-sized version of the labels from `CompanionModel::current_activity_label`.
+fn short_activity(label: &str) -> Option<&str> {
+    match label {
+        "" | "Disponible" => None,
+        "Escuchando música" => Some(tr("Música")),
+        "Estudiando / Trabajando" | "Estudiando con cronómetro" => Some(tr("Estudiando")),
+        "En Pomodoro (No molestar)" => Some("Pomodoro"),
+        "En descanso de Pomodoro" => Some(tr("Descanso")),
+        "Con temporizador activo" => Some(tr("Temporizador")),
+        "Tomando una siestita" => Some(tr("Siesta")),
+        other => Some(tr(other)),
+    }
+}
 
 pub struct PeerChibiModel {
     pub visible: bool,
@@ -40,6 +60,10 @@ pub struct PeerChibiModel {
     pub squash_y: f32,
     pub target_squash_x: f32,
     pub target_squash_y: f32,
+
+    pub falling: bool,
+    pub vel_x: f32,
+    pub vel_y: f32,
 
     pub dragging: bool,
     pub prev_drag_pos_x: f32,
@@ -81,6 +105,9 @@ impl PeerChibiModel {
             squash_y: 1.0,
             target_squash_x: 1.0,
             target_squash_y: 1.0,
+            falling: false,
+            vel_x: 0.0,
+            vel_y: 0.0,
             dragging: false,
             prev_drag_pos_x: 0.0,
             drag_vel_x: 0.0,
@@ -110,11 +137,10 @@ impl PeerChibiModel {
             return;
         }
         let old_cx = self.pos_x + self.window_width() as f32 * 0.5;
+        let old_bottom = self.pos_y + self.window_height() as f32;
         self.size = new_size;
         self.pos_x = old_cx - self.window_width() as f32 * 0.5;
-        if self.initialized_pos && !self.dragging {
-            self.pos_y = self.floor_y(area);
-        }
+        self.pos_y = old_bottom - self.window_height() as f32;
         self.clamp_to_area(area);
     }
 
@@ -131,14 +157,53 @@ impl PeerChibiModel {
         };
         self.pos_x = target_cx - half_w;
         self.pos_y = self.floor_y(area);
+        self.stop_falling();
         self.clamp_to_area(area);
         self.initialized_pos = true;
     }
 
-    pub fn clamp_to_area(&mut self, area: WorkArea) {
+    fn x_bounds(&self, area: WorkArea) -> (f32, f32) {
         let min_x = (area.left - self.pad_x + 8) as f32;
         let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
-        self.pos_x = self.pos_x.clamp(min_x, max_x.max(min_x));
+        (min_x, max_x.max(min_x))
+    }
+
+    pub fn clamp_to_area(&mut self, area: WorkArea) {
+        let (min_x, max_x) = self.x_bounds(area);
+        self.pos_x = self.pos_x.clamp(min_x, max_x);
+    }
+
+    fn stop_falling(&mut self) {
+        self.falling = false;
+        self.vel_x = 0.0;
+        self.vel_y = 0.0;
+    }
+
+    /// Text of the pill below the feet: `Lenis · Jugando`, or just `Lenis` when idle.
+    pub fn nameplate(&self) -> String {
+        match short_activity(&self.activity_label) {
+            Some(activity) => format!("{} · {activity}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Frame interval for both chibis: the companion's own adaptive one, raised to the
+    /// active rate while this one is being dragged, falling or bouncing.
+    pub fn frame_interval_ms(&self, companion: &CompanionModel) -> u32 {
+        let base = companion.recommended_frame_interval_ms();
+        let moving = self.visible
+            && (self.dragging
+                || self.falling
+                || self.slide_offset_y.abs() > 0.2
+                || (self.squash_x - self.target_squash_x).abs() > 0.005
+                || (self.squash_y - self.target_squash_y).abs() > 0.005);
+        if moving {
+            base.min(PerformanceConfig::frame_ms(
+                companion.settings.performance.active_fps,
+            ))
+        } else {
+            base
+        }
     }
 
     pub fn hide(&mut self) {
@@ -148,6 +213,7 @@ impl PeerChibiModel {
         self.bubble_timer = 0.0;
         self.particles.clear();
         self.dragging = false;
+        self.stop_falling();
     }
 
     pub fn sync_peer_status(
@@ -226,7 +292,7 @@ impl PeerChibiModel {
             self.squash_y = 1.15;
             self.spawn_burst(ParticleKind::Heart, 6);
         } else if show_presence_bubble && !ev.activity_label.is_empty() {
-            self.bubble_text = ev.activity_label.clone();
+            self.bubble_text = tr(&ev.activity_label).to_string();
             self.bubble_timer = 4.2;
             self.squash_x = 0.92;
             self.squash_y = 1.10;
@@ -238,37 +304,92 @@ impl PeerChibiModel {
         self.wave_boost_timer = 2.4;
         self.squash_x = 0.90;
         self.squash_y = 1.12;
-        self.bubble_text = format!("{} • {}", self.name, self.activity_label);
+        self.bubble_text = format!("{} • {}", self.name, tr(&self.activity_label));
         self.bubble_timer = 4.5;
         self.spawn_burst(ParticleKind::Heart, 4);
     }
 
     pub fn on_drag_start(&mut self) {
         self.dragging = true;
+        self.stop_falling();
         self.prev_drag_pos_x = self.pos_x;
         self.drag_vel_x = 0.0;
         self.pendulum_angle = 0.0;
         self.pendulum_vel = 0.0;
     }
 
-    pub fn on_drag_release(&mut self, area: WorkArea) {
+    pub fn on_drag_release(&mut self, area: WorkArea, gravity: bool) {
+        let carry_vx = (self.drag_vel_x * 0.42).clamp(-860.0, 860.0);
         self.dragging = false;
+        self.drag_vel_x = 0.0;
         self.pendulum_angle = 0.0;
         self.pendulum_vel = 0.0;
-        self.tilt_deg = 0.0;
-        self.squash_x = 1.14;
-        self.squash_y = 0.86;
         self.clamp_to_area(area);
+
+        let above_floor = self.pos_y < self.floor_y(area) - 4.0;
+        if gravity && (above_floor || carry_vx.abs() > 320.0) {
+            self.falling = true;
+            self.vel_x = carry_vx;
+            // Small toss arc if flung sideways along the floor
+            self.vel_y = if above_floor { 0.0 } else { -220.0 };
+        } else {
+            self.tilt_deg = 0.0;
+            self.squash_x = 1.14;
+            self.squash_y = 0.86;
+        }
     }
 
-    pub fn tick(&mut self, dt: f32) {
+    /// Falls to the floor whenever something left the chibi above it: a drag, a new
+    /// size, a changed work area, or gravity being switched on.
+    fn tick_gravity(&mut self, dt: f32, area: WorkArea, gravity: bool) {
+        if self.dragging {
+            return;
+        }
+        if !gravity {
+            self.stop_falling();
+            return;
+        }
+        let floor = self.floor_y(area);
+        if !self.falling {
+            if self.pos_y >= floor {
+                self.pos_y = floor;
+                return;
+            }
+            self.falling = true;
+        }
+
+        self.vel_y += GRAVITY_PX_S2 * dt;
+        self.pos_y += self.vel_y * dt;
+        self.pos_x += self.vel_x * dt;
+        self.vel_x *= (-1.8 * dt).exp();
+
+        let (min_x, max_x) = self.x_bounds(area);
+        if self.pos_x < min_x || self.pos_x > max_x {
+            // Soft elastic bounce off the screen edges
+            self.vel_x *= -0.55;
+            self.pos_x = self.pos_x.clamp(min_x, max_x);
+            self.squash_x = 0.86;
+            self.squash_y = 1.14;
+        }
+
+        if self.pos_y >= floor {
+            self.pos_y = floor;
+            self.stop_falling();
+            self.squash_x = 1.22;
+            self.squash_y = 0.78;
+            self.spawn_burst(ParticleKind::Sparkle, 3);
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32, area: WorkArea, gravity: bool) {
         if !self.visible {
             return;
         }
-        let dt = dt.min(0.05);
+        let clock_dt = dt.clamp(0.0, 1.0);
+        let dt = dt.clamp(0.0, 0.05);
         self.anim_time += dt;
-        self.bubble_timer = (self.bubble_timer - dt).max(0.0);
-        self.wave_boost_timer = (self.wave_boost_timer - dt).max(0.0);
+        self.bubble_timer = (self.bubble_timer - clock_dt).max(0.0);
+        self.wave_boost_timer = (self.wave_boost_timer - clock_dt).max(0.0);
 
         // Smooth fade-in and rise
         let fade_k = 1.0 - (-7.5 * dt).exp();
@@ -278,6 +399,8 @@ impl PeerChibiModel {
         let k_sq = 1.0 - (-12.0 * dt).exp();
         self.squash_x += (self.target_squash_x - self.squash_x) * k_sq;
         self.squash_y += (self.target_squash_y - self.squash_y) * k_sq;
+
+        self.tick_gravity(dt, area, gravity);
 
         // Natural blink when idle
         if self.state_key == "idle" && !self.dragging && self.wave_boost_timer <= 0.0 {
@@ -310,6 +433,12 @@ impl PeerChibiModel {
             self.pendulum_vel = (self.pendulum_vel + (restoring + damping + torque) * dt).clamp(-560.0, 560.0);
             self.pendulum_angle = (self.pendulum_angle + self.pendulum_vel * dt).clamp(-44.0, 44.0);
             self.tilt_deg = self.pendulum_angle;
+            self.hop_offset_y = 0.0;
+            self.target_squash_x = 1.0;
+            self.target_squash_y = 1.0;
+        } else if self.falling {
+            let target_tilt = (self.vel_x * 0.028).clamp(-22.0, 22.0);
+            self.tilt_deg += (target_tilt - self.tilt_deg) * (1.0 - (-7.0 * dt).exp());
             self.hop_offset_y = 0.0;
             self.target_squash_x = 1.0;
             self.target_squash_y = 1.0;
@@ -375,6 +504,9 @@ impl PeerChibiModel {
     pub fn current_sprite(&self) -> (SpriteKey, bool) {
         if self.dragging {
             return (SpriteKey::Drag, false);
+        }
+        if self.falling {
+            return (SpriteKey::Fall, false);
         }
         if self.wave_boost_timer > 0.0 {
             return (SpriteKey::Wave, false);
@@ -459,5 +591,156 @@ impl PeerChibiModel {
                 wobble_amp: rng.gen_range(6.0..13.0),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    const AREA: WorkArea = WorkArea {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    const DT: f32 = 1.0 / 60.0;
+
+    fn status(activity: &str, state: &str) -> PeerStatus {
+        PeerStatus {
+            name: "Lenis".into(),
+            activity_label: activity.into(),
+            char_id: "rias".into(),
+            state_key: state.into(),
+            last_seen: Some(Instant::now()),
+        }
+    }
+
+    fn peer() -> PeerChibiModel {
+        let mut m = PeerChibiModel::new(190);
+        m.sync_peer_status(true, &status("Disponible", "idle"), 1500.0, 342, AREA);
+        m
+    }
+
+    fn settle(m: &mut PeerChibiModel, gravity: bool) {
+        for _ in 0..240 {
+            m.tick(DT, AREA, gravity);
+        }
+    }
+
+    #[test]
+    fn dropped_peer_falls_to_the_floor_and_lands_with_squash() {
+        let mut m = peer();
+        let floor = m.floor_y(AREA);
+        settle(&mut m, true);
+        assert_eq!((m.pos_y, m.falling), (floor, false));
+
+        m.on_drag_start();
+        m.pos_y = 100.0;
+        settle(&mut m, true);
+        assert_eq!(m.pos_y, 100.0, "must not fall out of the user's hand");
+
+        m.on_drag_release(AREA, true);
+        let mut last_y = m.pos_y;
+        let mut ticks = 0;
+        while m.falling {
+            assert_eq!(m.current_sprite().0, SpriteKey::Fall);
+            m.tick(DT, AREA, true);
+            assert!(m.pos_y > last_y && m.pos_y <= floor);
+            last_y = m.pos_y;
+            ticks += 1;
+            assert!(ticks < 240, "never landed");
+        }
+        assert_eq!(m.pos_y, floor);
+        assert!(m.squash_x > 1.1 && m.squash_y < 0.9);
+        settle(&mut m, true);
+        assert!((m.squash_x - 1.0).abs() < 0.01 && m.pos_y == floor);
+    }
+
+    #[test]
+    fn without_gravity_the_peer_stays_until_it_is_switched_on() {
+        let mut m = peer();
+        m.on_drag_start();
+        (m.pos_x, m.pos_y) = (700.0, 100.0);
+        m.on_drag_release(AREA, false);
+        settle(&mut m, false);
+        assert_eq!((m.pos_x, m.pos_y, m.falling), (700.0, 100.0, false));
+
+        settle(&mut m, true);
+        assert_eq!(m.pos_y, m.floor_y(AREA));
+    }
+
+    #[test]
+    fn a_thrown_peer_bounces_and_stays_inside_the_work_area() {
+        for direction in [-1.0, 1.0] {
+            let mut m = peer();
+            m.on_drag_start();
+            m.pos_x = if direction < 0.0 { 0.0 } else { 1600.0 };
+            m.pos_y = 100.0;
+            m.drag_vel_x = 3000.0 * direction;
+            m.on_drag_release(AREA, true);
+            let (min_x, max_x) = m.x_bounds(AREA);
+            let mut bounced = false;
+            while m.falling {
+                m.tick(DT, AREA, true);
+                assert!((min_x..=max_x).contains(&m.pos_x));
+                bounced |= m.vel_x * direction < 0.0;
+            }
+            assert!(bounced);
+        }
+    }
+
+    #[test]
+    fn falling_raises_the_frame_rate_only_until_it_settles() {
+        let mut companion = CompanionModel::new(Default::default(), AREA, &Default::default());
+        companion.visual_opacity = 0.0;
+        companion.state = crate::state::CompanionState::Idle;
+        let base = companion.recommended_frame_interval_ms();
+        let mut m = peer();
+        settle(&mut m, true);
+        assert_eq!(m.frame_interval_ms(&companion), base);
+        m.pos_y = 100.0;
+        m.tick(DT, AREA, true);
+        assert!(m.frame_interval_ms(&companion) <= 16 && base > 16);
+    }
+
+    #[test]
+    fn peer_name_activity_and_pose_follow_the_link() {
+        let mut m = peer();
+        settle(&mut m, true);
+        assert_eq!(m.nameplate(), "Lenis");
+        assert_eq!((m.char_id.as_str(), m.visible), ("rias", true));
+
+        for (activity, state, plate, pose) in [
+            ("Jugando", "gaming", "Lenis · Jugando", SpriteKey::Gaming),
+            ("Escuchando música", "music", "Lenis · Música", SpriteKey::Music),
+            (
+                "Estudiando / Trabajando",
+                "studying",
+                "Lenis · Estudiando",
+                SpriteKey::Study,
+            ),
+        ] {
+            m.sync_peer_status(true, &status(activity, state), 1500.0, 342, AREA);
+            assert_eq!(m.nameplate(), plate);
+            assert_eq!(m.current_sprite().0, pose);
+        }
+
+        let message = IncomingLinkEvent {
+            from: "Lenis".into(),
+            is_chat_message: true,
+            text: "¡Hola!".into(),
+            activity_label: "Disponible".into(),
+            char_id: "rias".into(),
+            state_key: "idle".into(),
+        };
+        m.on_incoming_event(&message, 1500.0, 342, AREA, true);
+        assert_eq!((m.bubble_text.as_str(), m.nameplate().as_str()), ("¡Hola!", "Lenis"));
+        assert!(m.bubble_timer > 0.0);
+        assert_eq!(m.current_sprite().0, SpriteKey::Wave);
+
+        m.sync_peer_status(false, &status("Jugando", "gaming"), 1500.0, 342, AREA);
+        assert!(!m.visible);
     }
 }

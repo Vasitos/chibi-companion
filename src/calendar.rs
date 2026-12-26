@@ -17,6 +17,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{tr, trf};
+
 const MAX_ICS_BYTES: u64 = 4 * 1024 * 1024;
 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
@@ -316,19 +318,19 @@ impl CalendarMonitor {
 
         upcoming.sort_by_key(|(d, hm, _)| (*d, hm.unwrap_or((0, 0))));
         if upcoming.is_empty() {
-            return "No hay eventos próximos en los siguientes 60 días.\n\nAgrega una URL .ics (Google Calendar, Outlook, iCloud, Nextcloud) o una fecha importante desde el menú.".to_string();
+            return tr("No hay eventos próximos en los siguientes 60 días.\n\nAgrega una URL .ics (Google Calendar, Outlook, iCloud, Nextcloud) o una fecha importante desde el menú.").to_string();
         }
 
-        let mut out = String::from("Próximos eventos y fechas importantes:\n\n");
+        let mut out = String::from(tr("Próximos eventos y fechas importantes:\n\n"));
         for (d, hm, title) in upcoming.into_iter().take(max_items) {
             let days = today.days_until(d);
             let when = match days {
-                0 => "HOY".to_string(),
-                1 => "MAÑANA".to_string(),
-                n => format!("En {} días ({:02}/{:02})", n, d.day, d.month),
+                0 => tr("HOY").to_string(),
+                1 => tr("MAÑANA").to_string(),
+                n => trf("En {0} días ({1}/{2})", &[&n, &format!("{:02}", d.day), &format!("{:02}", d.month)]),
             };
             if let Some((h, m)) = hm {
-                out.push_str(&format!("• {} a las {:02}:{:02} — {}\n", when, h, m, title));
+                out.push_str(&trf("• {0} a las {1} — {2}\n", &[&when, &format!("{h:02}:{m:02}"), &title]));
             } else {
                 out.push_str(&format!("• {} — {}\n", when, title));
             }
@@ -359,7 +361,7 @@ impl Drop for CalendarMonitor {
 pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
-        return Err("La URL está vacía.");
+        return Err(tr("La URL está vacía."));
     }
     let normalized = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("webcal://") {
         format!("https://{}", &trimmed[9..])
@@ -368,7 +370,7 @@ pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
     };
     let lower = normalized.to_ascii_lowercase();
     if !lower.starts_with("https://") {
-        return Err("Por seguridad, las URLs deben empezar con https:// (o webcal://)");
+        return Err(tr("Por seguridad, las URLs deben empezar con https:// (o webcal://)"));
     }
     let rest = &lower["https://".len()..];
     let host_port = rest.split('/').next().unwrap_or("");
@@ -401,7 +403,7 @@ pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
         || host.starts_with("172.30.")
         || host.starts_with("172.31.")
     {
-        return Err("Host no permitido por seguridad (red local/privada bloqueada).");
+        return Err(tr("Host no permitido por seguridad (red local/privada bloqueada)."));
     }
     Ok(normalized)
 }
@@ -645,7 +647,7 @@ fn collect_due_reminders(events: &[CalendarEvent], fired: &mut HashSet<String>) 
             None => {
                 let key = format!("day:{}-{}-{}:{}", today.year, today.month, today.day, ev.title);
                 if fired.insert(key) {
-                    out.push(format!("Hoy: {}", ev.title));
+                    out.push(trf("Hoy: {0}", &[&ev.title]));
                 }
             }
             Some((h, m)) => {
@@ -654,12 +656,12 @@ fn collect_due_reminders(events: &[CalendarEvent], fired: &mut HashSet<String>) 
                 if (1..=15).contains(&diff) {
                     let key = format!("pre:{}-{}-{}:{:02}{:02}:{}", today.year, today.month, today.day, h, m, ev.title);
                     if fired.insert(key) {
-                        out.push(format!("En {} min: {}", diff, ev.title));
+                        out.push(trf("En {0} min: {1}", &[&diff, &ev.title]));
                     }
                 } else if (-2..=0).contains(&diff) {
                     let key = format!("now:{}-{}-{}:{:02}{:02}:{}", today.year, today.month, today.day, h, m, ev.title);
                     if fired.insert(key) {
-                        out.push(format!("¡Ahora! {}", ev.title));
+                        out.push(trf("¡Ahora! {0}", &[&ev.title]));
                     }
                 }
             }

@@ -87,6 +87,15 @@ for (const code of LANGS) {
   assert.deepEqual(Object.keys(STRINGS[code]).sort(), baseKeys, `faltan claves en STRINGS.${code}`);
   for (const s of STATES) assert(STATE_EVENTS[code][s.key], `falta STATE_EVENTS.${code}.${s.key}`);
 }
+// Todo texto marcado en el HTML existe, y las listas y mapas de Chibi Link y del ritmo están completos en cada idioma.
+for (const [, key] of html.matchAll(/data-i18n(?:-html|-ph|-aria)?="([^"]+)"/g)) assert(key in STRINGS.es, `falta STRINGS.es.${key}`);
+const peerActs = [...html.matchAll(/data-peer-act="([^"]+)"/g)].map((m) => m[1]);
+assert(peerActs.length > 0);
+for (const code of LANGS) {
+  assert.deepEqual(Object.keys(STRINGS[code].linkActs), peerActs, `linkActs.${code}`);
+  assert.equal(STRINGS[code].paceNames.length, Number(html.match(/id="pace"[^>]*max="(\d+)"/)[1]) + 1, `paceNames.${code}`);
+  assert.equal(STRINGS[code].linkSamples.length, STRINGS.es.linkSamples.length, `linkSamples.${code}`);
+}
 for (const code of ['en', 'ja']) {
   for (const [id, c] of Object.entries(CHARACTERS)) {
     for (const key of Object.keys(c.phrases)) {

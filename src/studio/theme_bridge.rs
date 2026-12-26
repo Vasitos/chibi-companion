@@ -1,9 +1,10 @@
 //! Maps the app's `ThemePalette` to egui styles.
 
+use chibi_companion::renderer::cjk_font;
 use chibi_companion::theme::{ThemeId, ThemePalette};
 use eframe::egui::{
-    self, style::WidgetVisuals, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke,
-    Style, TextStyle, Theme, Visuals,
+    self, style::WidgetVisuals, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Margin, Shadow, Stroke, Style, TextStyle, Theme, Visuals,
 };
 
 pub fn color(rgb: [u8; 3]) -> Color32 {
@@ -19,6 +20,19 @@ pub fn apply(ctx: &egui::Context, theme: ThemeId) {
     });
     let style = style(&palette);
     ctx.all_styles_mut(|s| *s = style.clone());
+}
+
+/// Lets every text show Japanese, such as a character's name, whatever the language is.
+pub fn add_japanese_font(ctx: &egui::Context) {
+    let Some(font) = cjk_font() else { return };
+    let mut fonts = FontDefinitions::default();
+    let data = FontData::from_static(font).into();
+    fonts.font_data.insert("japanese".into(), data);
+    for names in fonts.families.values_mut() {
+        // Before the emoji fonts, which draw the Japanese "！" and "（" as symbols.
+        names.insert(1, "japanese".into());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn style(p: &ThemePalette) -> Style {

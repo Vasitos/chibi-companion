@@ -2,9 +2,12 @@
 //! Draws ground shadow, character sprite, vector particles, Study Mode Pomodoro/Stopwatch
 //! pill HUD, and glyph-safe speech bubbles (zero broken emoji boxes).
 
-use fontdue::{Font, FontSettings};
+use eframe::egui::epaint::text::{FontData, FontDefinitions, Fonts};
+use eframe::egui::{Color32, FontFamily, FontId};
+use fontdue::FontSettings;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::sync::{Mutex, OnceLock};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
     PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
@@ -20,7 +23,7 @@ type GlyphCache = HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>;
 
 pub struct Renderer {
     pixmap: Pixmap,
-    font: Option<Font>,
+    font: Option<TextFont>,
     glyph_cache: GlyphCache,
 }
 
@@ -198,7 +201,7 @@ impl Renderer {
         let sprite_size = peer.size as f32;
 
         // 1. Ground shadow
-        if !peer.dragging {
+        if !peer.dragging && !peer.falling {
             let shadow_scale = (1.0 + peer.hop_offset_y / 60.0).max(0.55);
             let sw = sprite_size * 0.44 * shadow_scale;
             let sh = (sprite_size * 0.065 * shadow_scale).max(6.0);
@@ -277,7 +280,7 @@ impl Renderer {
                 &mut self.pixmap,
                 self.font.as_ref(),
                 &mut self.glyph_cache,
-                &peer.name,
+                &peer.nameplate(),
                 badge_y,
                 palette,
                 opacity,
@@ -391,7 +394,7 @@ impl Renderer {
         argb_out: &mut [u32],
         overlay: F,
     ) where
-        F: FnOnce(&mut Pixmap, Option<&Font>),
+        F: FnOnce(&mut Pixmap, Option<&TextFont>),
     {
         let visible = self.render_scene(model, character);
         overlay(&mut self.pixmap, self.font.as_ref());
@@ -412,7 +415,7 @@ impl Renderer {
 
 fn draw_study_timer_card(
     pixmap: &mut Pixmap,
-    font: Option<&Font>,
+    font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
     hud: &StudyHudInfo,
@@ -654,7 +657,7 @@ fn draw_arc_stroke(
 }
 
 fn cache_glyph(
-    font: &Font,
+    font: &TextFont,
     cache: &mut GlyphCache,
     ch: char,
     font_px: f32,
@@ -680,7 +683,7 @@ fn trim_glyph_cache(cache: &mut GlyphCache) {
 }
 
 fn layout_tracked_glyphs(
-    font: &Font,
+    font: &TextFont,
     cache: &mut GlyphCache,
     text: &str,
     font_px: f32,
@@ -690,7 +693,7 @@ fn layout_tracked_glyphs(
     let mut pen_x = 0.0f32;
     let chars: Vec<char> = text.chars().collect();
     for (idx, ch) in chars.iter().enumerate() {
-        if font.lookup_glyph_index(*ch) == 0 && !ch.is_whitespace() {
+        if !font.has_glyph(*ch) && !ch.is_whitespace() {
             continue;
         }
         let (key, metrics) = cache_glyph(font, cache, *ch, font_px);
@@ -867,7 +870,7 @@ fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
 
 fn draw_speech_bubble(
     pixmap: &mut Pixmap,
-    font: Option<&Font>,
+    font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
     anchor_bottom_y: f32,
@@ -890,7 +893,7 @@ fn draw_speech_bubble(
 #[allow(clippy::too_many_arguments)]
 fn draw_bubble_custom(
     pixmap: &mut Pixmap,
-    font: Option<&Font>,
+    font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
     text: &str,
     bubble_timer: f32,
@@ -986,7 +989,7 @@ type LaidOutLine = (Vec<(f32, (char, u32))>, f32);
 /// Word-wraps speech bubble text into up to `max_lines` lines, each strictly
 /// `<= max_text_w` wide so text never overflows the rounded bubble border.
 fn wrap_bubble_lines(
-    font: &Font,
+    font: &TextFont,
     glyph_cache: &mut GlyphCache,
     text: &str,
     font_px: f32,
@@ -1010,19 +1013,23 @@ fn wrap_bubble_lines(
         let (_, cand_w) = layout_supported_glyphs(font, glyph_cache, &candidate, font_px);
         if cand_w <= max_text_w {
             current = candidate;
-        } else if !current.is_empty() {
+            continue;
+        }
+        if !current.is_empty() {
             raw_lines.push(std::mem::take(&mut current));
-            if raw_lines.len() >= max_lines {
+        }
+        // Japanese has no spaces, so a whole sentence is one word: break it anywhere.
+        let mut rest = word;
+        while raw_lines.len() < max_lines {
+            current = truncate_to_width(font, glyph_cache, rest, font_px, max_text_w);
+            rest = &rest[current.len()..];
+            if rest.is_empty() {
                 break;
             }
-            let (_, word_w) = layout_supported_glyphs(font, glyph_cache, word, font_px);
-            if word_w <= max_text_w {
-                current = word.to_string();
-            } else {
-                current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
-            }
-        } else {
-            current = truncate_to_width(font, glyph_cache, word, font_px, max_text_w);
+            raw_lines.push(std::mem::take(&mut current));
+        }
+        if raw_lines.len() >= max_lines {
+            break;
         }
     }
 
@@ -1044,7 +1051,7 @@ fn wrap_bubble_lines(
 }
 
 fn truncate_to_width(
-    font: &Font,
+    font: &TextFont,
     glyph_cache: &mut GlyphCache,
     word: &str,
     font_px: f32,
@@ -1065,9 +1072,9 @@ fn truncate_to_width(
 
 fn draw_peer_name_badge(
     pixmap: &mut Pixmap,
-    font: Option<&Font>,
+    font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
-    name: &str,
+    label: &str,
     top_y: f32,
     pal: ThemePalette,
     global_opacity: f32,
@@ -1080,16 +1087,22 @@ fn draw_peer_name_badge(
         return;
     }
     let font_px = 11.5f32;
-    let (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, name, font_px);
-    if text_w <= 1.0 {
-        return;
-    }
     let dot_d = 6.5f32;
     let pad_l = 9.0f32;
     let pad_r = 10.0f32;
     let gap = 5.5f32;
     let w = pixmap.width() as f32;
-    let bw = (pad_l + dot_d + gap + text_w + pad_r).min(w - 16.0);
+    let max_text_w = w - 16.0 - (pad_l + dot_d + gap + pad_r);
+    let (mut glyphs, mut text_w) = layout_supported_glyphs(font, glyph_cache, label, font_px);
+    let mut kept = label.to_string();
+    while text_w > max_text_w && kept.pop().is_some() {
+        let shorter = format!("{}…", kept.trim_end());
+        (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, &shorter, font_px);
+    }
+    if text_w <= 1.0 {
+        return;
+    }
+    let bw = pad_l + dot_d + gap + text_w + pad_r;
     let bh = 20.0f32;
     let bx = (w - bw) * 0.5;
 
@@ -1146,7 +1159,7 @@ fn draw_peer_name_badge(
 }
 
 fn layout_supported_glyphs(
-    font: &Font,
+    font: &TextFont,
     cache: &mut GlyphCache,
     text: &str,
     font_px: f32,
@@ -1165,7 +1178,7 @@ fn layout_supported_glyphs(
             }
             continue;
         }
-        if font.lookup_glyph_index(ch) == 0 {
+        if !font.has_glyph(ch) {
             continue;
         }
         let (key, metrics) = cache_glyph(font, cache, ch, font_px);
@@ -1278,7 +1291,159 @@ fn rounded_rect_with_tail(
     pb.finish()
 }
 
-fn load_system_font() -> Option<Font> {
+/// The companion's font. Japanese characters it lacks come from [`cjk_font`].
+pub struct TextFont(fontdue::Font);
+
+impl TextFont {
+    pub fn has_glyph(&self, ch: char) -> bool {
+        self.0.lookup_glyph_index(ch) != 0
+            || (is_cjk(ch) && cjk_glyphs().is_some_and(|g| g.lock().unwrap().has_glyph(ch)))
+    }
+
+    pub fn rasterize(&self, ch: char, px: f32) -> (fontdue::Metrics, Vec<u8>) {
+        if self.0.lookup_glyph_index(ch) == 0 && is_cjk(ch) {
+            if let Some(glyphs) = cjk_glyphs() {
+                return glyphs.lock().unwrap().rasterize(ch, px);
+            }
+        }
+        self.0.rasterize(ch, px)
+    }
+}
+
+/// Kana, kanji, and Japanese punctuation and full-width forms.
+fn is_cjk(ch: char) -> bool {
+    matches!(ch, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
+}
+
+/// Draws one glyph at a time with egui's rasterizer: fontdue would first load all of a
+/// Japanese font's 65,000 glyphs, which takes seconds and hundreds of MB.
+struct CjkGlyphs {
+    fonts: Fonts,
+    cache: GlyphCache,
+}
+
+fn cjk_glyphs() -> Option<&'static Mutex<CjkGlyphs>> {
+    static GLYPHS: OnceLock<Option<Mutex<CjkGlyphs>>> = OnceLock::new();
+    let glyphs = GLYPHS.get_or_init(|| {
+        let mut fonts = FontDefinitions::empty();
+        fonts
+            .font_data
+            .insert("cjk".into(), FontData::from_static(cjk_font()?).into());
+        for names in fonts.families.values_mut() {
+            names.push("cjk".into());
+        }
+        Some(Mutex::new(CjkGlyphs {
+            fonts: Fonts::new(1.0, CjkGlyphs::ATLAS_SIDE, fonts),
+            cache: GlyphCache::new(),
+        }))
+    });
+    glyphs.as_ref()
+}
+
+impl CjkGlyphs {
+    const ATLAS_SIDE: usize = 1024;
+
+    fn has_glyph(&self, ch: char) -> bool {
+        let id = FontId::new(14.0, FontFamily::Proportional);
+        self.fonts.has_glyph(&id, ch)
+    }
+
+    fn rasterize(&mut self, ch: char, px: f32) -> (fontdue::Metrics, Vec<u8>) {
+        let key = (ch, px.to_bits());
+        if let Some(glyph) = self.cache.get(&key) {
+            return glyph.clone();
+        }
+        // Starts a new atlas when this one is almost full.
+        self.fonts.begin_pass(1.0, Self::ATLAS_SIDE);
+        let id = FontId::new(px, FontFamily::Proportional);
+        let galley = self
+            .fonts
+            .layout_no_wrap(ch.to_string(), id, Color32::WHITE);
+        let Some(glyph) = galley.rows.first().and_then(|row| row.glyphs.first()) else {
+            return Default::default();
+        };
+        let uv = glyph.uv_rect;
+        let (left, right) = (usize::from(uv.min[0]), usize::from(uv.max[0]));
+        let atlas = self.fonts.texture_atlas();
+        let atlas = atlas.lock();
+        let image = atlas.image();
+        let coverage: Vec<u8> = (usize::from(uv.min[1])..usize::from(uv.max[1]))
+            .flat_map(|y| &image.pixels[y * image.size[0] + left..y * image.size[0] + right])
+            .map(|c| (c * 255.0).round() as u8)
+            .collect();
+        let metrics = fontdue::Metrics {
+            xmin: uv.offset.x.round() as i32,
+            ymin: -(uv.offset.y + uv.size.y).round() as i32,
+            width: right - left,
+            height: usize::from(uv.max[1] - uv.min[1]),
+            advance_width: glyph.advance_width,
+            ..Default::default()
+        };
+        trim_glyph_cache(&mut self.cache);
+        self.cache.insert(key, (metrics, coverage.clone()));
+        (metrics, coverage)
+    }
+}
+
+/// A Japanese font of this system, read once, when Japanese first has to be shown.
+/// shortcut: stays in memory (10-20 MB); map the file instead if that ever matters.
+pub fn cjk_font() -> Option<&'static [u8]> {
+    static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        let candidates: &[&str] = &[
+            r"C:\Windows\Fonts\meiryo.ttc",
+            r"C:\Windows\Fonts\YuGothM.ttc",
+            r"C:\Windows\Fonts\YuGothR.ttc",
+            r"C:\Windows\Fonts\msgothic.ttc",
+        ];
+        #[cfg(target_os = "macos")]
+        let candidates: &[&str] = &[
+            "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/Library/Fonts/Arial Unicode.ttf",
+        ];
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let candidates: &[&str] = &[
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+            "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+            "/usr/share/fonts/OTF/ipag.ttf",
+            "/usr/share/fonts/ipa-gothic-fonts/ipag.ttf",
+            "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+            "/usr/share/fonts/vl-gothic-fonts/VL-Gothic-Regular.ttf",
+            "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+        ];
+        let found = candidates.iter().find_map(|path| read_font(path));
+        // Other distributions keep them elsewhere, but fontconfig knows.
+        #[cfg(target_os = "linux")]
+        let found = found.or_else(|| {
+            let out = std::process::Command::new("fc-list")
+                .args([":lang=ja", "--format=%{file}\n"])
+                .output()
+                .ok()?;
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find_map(read_font)
+        });
+        found
+    })
+    .as_deref()
+}
+
+/// egui panics on a file that is not a font, so its signature is checked first.
+fn read_font(path: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let signature = bytes.get(..4)?;
+    let known: [&[u8]; 4] = [b"ttcf", b"OTTO", b"true", &[0, 1, 0, 0]];
+    known.contains(&signature).then_some(bytes)
+}
+
+fn load_system_font() -> Option<TextFont> {
     #[cfg(target_os = "windows")]
     let candidates: &[&str] = &[
         r"C:\Windows\Fonts\seguisb.ttf",
@@ -1312,8 +1477,8 @@ fn load_system_font() -> Option<Font> {
 
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
-                return Some(font);
+            if let Ok(font) = fontdue::Font::from_bytes(bytes, FontSettings::default()) {
+                return Some(TextFont(font));
             }
         }
     }
@@ -1391,6 +1556,27 @@ mod tests {
         model.bubble_text.clear();
         model.bubble_timer = 0.0;
         model
+    }
+
+    #[test]
+    fn long_peer_nameplates_stay_inside_the_window() {
+        let mut pixmap = Pixmap::new(200, 24).unwrap();
+        let mut renderer = Renderer::new(1, 1);
+        draw_peer_name_badge(
+            &mut pixmap,
+            renderer.font.as_ref(),
+            &mut renderer.glyph_cache,
+            &format!("{} · Jugando", "W".repeat(24)),
+            2.0,
+            Settings::default().theme.palette(),
+            1.0,
+        );
+        for row in pixmap.pixels().chunks(200) {
+            assert!(row[..6].iter().chain(&row[194..]).all(|p| p.alpha() == 0));
+        }
+        // The pill's right padding, clear of its rounded corners, holds no text.
+        let padding = |y: usize| &pixmap.pixels()[y * 200 + 184..y * 200 + 190];
+        assert!((9..15).all(|y| padding(y).iter().all(|p| *p == padding(12)[0])));
     }
 
     #[test]
@@ -1543,6 +1729,25 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn japanese_wraps_without_spaces_and_draws_real_glyphs() {
+        let (Some(font), Some(_)) = (load_system_font(), cjk_font()) else {
+            return;
+        };
+        let text = "新しいバージョンが出たよ！今日も一緒にがんばろうね。";
+        assert!(text.chars().all(|c| font.has_glyph(c)));
+        let mut cache = GlyphCache::new();
+        let lines = wrap_bubble_lines(&font, &mut cache, text, 13.5, 200.0, 3);
+        assert!(lines.len() >= 2);
+        assert!(lines.iter().all(|(_, w)| *w <= 200.5));
+        let drawn: usize = lines.iter().map(|(glyphs, _)| glyphs.len()).sum();
+        assert_eq!(drawn, text.chars().count());
+        let (metrics, coverage) = font.rasterize('新', 20.0);
+        assert_eq!(coverage.len(), metrics.width * metrics.height);
+        assert!((14..=22).contains(&metrics.height) && coverage.iter().any(|&c| c > 200));
+        assert!((-4..=2).contains(&metrics.ymin), "sits on the baseline");
     }
 
     #[test]

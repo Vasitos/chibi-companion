@@ -14,6 +14,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::character::CharacterManifest;
 use crate::config::write_atomic;
+use crate::i18n::{tr, trf};
 
 pub const EXTENSION: &str = "chibipack";
 const FORMAT_VERSION: u32 = 1;
@@ -49,12 +50,12 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         .unwrap_or_default();
     let mut files = PackFiles::new();
     let toml = fs::read(char_dir.join(MANIFEST))
-        .map_err(|e| format!("No se pudo leer character.toml: {e}"))?;
+        .map_err(|e| trf("No se pudo leer character.toml: {0}", &[&e]))?;
     files.insert(MANIFEST.to_string(), toml);
     files.insert(ICON.to_string(), crate::APP_ICON_PNG.to_vec());
 
     let dir = fs::read_dir(char_dir.join("sprites"))
-        .map_err(|e| format!("No se pudo leer la carpeta sprites/: {e}"))?;
+        .map_err(|e| trf("No se pudo leer la carpeta sprites/: {0}", &[&e]))?;
     for entry in dir {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = format!("sprites/{}", entry.file_name().to_string_lossy());
@@ -77,7 +78,7 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
     };
     validate_id(&meta.id)?;
     write_atomic(out_path, &build_zip(&meta, &files)?)
-        .map_err(|e| format!("No se pudo guardar el .chibipack: {e}"))?;
+        .map_err(|e| trf("No se pudo guardar el .chibipack: {0}", &[&e]))?;
     Ok(meta)
 }
 
@@ -101,9 +102,9 @@ pub fn import_chibipack(pack_path: &Path, characters_dir: &Path) -> Result<PackM
     });
     if let Err(e) = installed {
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!(
-            "No se pudo instalar en {}: {e}",
-            characters_dir.display()
+        return Err(trf(
+            "No se pudo instalar en {0}: {1}",
+            &[&characters_dir.display(), &e],
         ));
     }
     Ok(meta)
@@ -119,8 +120,9 @@ pub fn validate_id(id: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!(
-            "ID no válido «{id}»: usa letras, números, guiones (máx. 64)"
+        Err(trf(
+            "ID no válido «{0}»: usa letras, números, guiones (máx. 64)",
+            &[&id],
         ))
     }
 }
@@ -155,10 +157,11 @@ fn build_zip(meta: &PackMeta, files: &PackFiles) -> Result<Vec<u8>, String> {
 }
 
 fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
-    let file = fs::File::open(pack_path).map_err(|e| format!("No se pudo abrir: {e}"))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| format!("No es un .chibipack válido: {e}"))?;
+    let file = fs::File::open(pack_path).map_err(|e| trf("No se pudo abrir: {0}", &[&e]))?;
+    let mut zip =
+        ZipArchive::new(file).map_err(|e| trf("No es un .chibipack válido: {0}", &[&e]))?;
     if zip.len() > MAX_ENTRIES {
-        return Err(format!("Demasiados archivos (máximo {MAX_ENTRIES})"));
+        return Err(trf("Demasiados archivos (máximo {0})", &[&MAX_ENTRIES]));
     }
 
     let mut meta: Option<PackMeta> = None;
@@ -168,13 +171,13 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         let entry = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
         if entry.is_symlink() {
-            return Err(format!("Enlace simbólico no permitido: {name}"));
+            return Err(trf("Enlace simbólico no permitido: {0}", &[&name]));
         }
         if entry.is_dir() && name == "sprites/" {
             continue;
         }
         if name != META && name != MANIFEST && name != ICON && !is_image_name(&name) {
-            return Err(format!("Archivo no permitido en el pack: {name}"));
+            return Err(trf("Archivo no permitido en el pack: {0}", &[&name]));
         }
         // Count real bytes: the size declared in the ZIP header cannot be trusted.
         let mut bytes = Vec::new();
@@ -184,7 +187,7 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
             .map_err(|e| format!("{name}: {e}"))?;
         budget = budget
             .checked_sub(bytes.len() as u64)
-            .ok_or("El pack supera 32 MiB descomprimido")?;
+            .ok_or(tr("El pack supera 32 MiB descomprimido"))?;
         if name == META {
             let parsed =
                 serde_json::from_slice(&bytes).map_err(|e| format!("pack_meta.json: {e}"))?;
@@ -194,20 +197,20 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         }
     }
 
-    let meta = meta.ok_or("Falta pack_meta.json")?;
+    let meta = meta.ok_or(tr("Falta pack_meta.json"))?;
     if meta.format_version != FORMAT_VERSION {
-        return Err(format!(
-            "Versión de formato {} no compatible",
-            meta.format_version
+        return Err(trf(
+            "Versión de formato {0} no compatible",
+            &[&meta.format_version],
         ));
     }
     validate_id(&meta.id)?;
     if !meta.sha256.eq_ignore_ascii_case(&digest(&files)) {
-        return Err("El pack está dañado: la firma SHA-256 no coincide".to_string());
+        return Err(tr("El pack está dañado: la firma SHA-256 no coincide").to_string());
     }
     validate_files(&files)?;
     if meta.sprite_count != count_sprites(&files) {
-        return Err("El número de sprites no coincide con pack_meta.json".to_string());
+        return Err(tr("El número de sprites no coincide con pack_meta.json").to_string());
     }
     Ok((meta, files))
 }
@@ -216,36 +219,39 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
 fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
     // +1 accounts for pack_meta.json.
     if files.len() + 1 > MAX_ENTRIES {
-        return Err(format!("Demasiados archivos (máximo {MAX_ENTRIES})"));
+        return Err(trf("Demasiados archivos (máximo {0})", &[&MAX_ENTRIES]));
     }
     // Leaves room for pack_meta.json inside the total limit.
     let total: u64 = files.values().map(|b| b.len() as u64).sum();
     if total + 64 * 1024 > MAX_TOTAL_BYTES {
-        return Err("El pack supera 32 MiB descomprimido".to_string());
+        return Err(tr("El pack supera 32 MiB descomprimido").to_string());
     }
     if !files.contains_key(IDLE) {
-        return Err("Falta el sprite obligatorio sprites/idle.png".to_string());
+        return Err(tr("Falta el sprite obligatorio sprites/idle.png").to_string());
     }
     let mut seen = std::collections::HashSet::new();
     for (name, bytes) in files.iter().filter(|(n, _)| n.as_str() != MANIFEST) {
         // Windows and macOS would silently merge names that differ only in case.
         if !seen.insert(name.to_lowercase()) {
-            return Err(format!("Nombre de sprite repetido: {name}"));
+            return Err(trf("Nombre de sprite repetido: {0}", &[&name]));
         }
         let (w, h) = image::ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?
             .into_dimensions()
-            .map_err(|e| format!("Imagen no válida {name}: {e}"))?;
+            .map_err(|e| trf("Imagen no válida {0}: {1}", &[&name, &e]))?;
         if w > MAX_IMAGE_PX || h > MAX_IMAGE_PX {
-            return Err(format!("Imagen demasiado grande: {name} ({w}×{h})"));
+            return Err(trf(
+                "Imagen demasiado grande: {0} ({1}×{2})",
+                &[&name, &w, &h],
+            ));
         }
     }
 
-    let toml = files.get(MANIFEST).ok_or("Falta character.toml")?;
+    let toml = files.get(MANIFEST).ok_or(tr("Falta character.toml"))?;
     let toml = std::str::from_utf8(toml).map_err(|e| format!("character.toml: {e}"))?;
     let manifest: CharacterManifest =
-        toml::from_str(toml).map_err(|e| format!("character.toml no válido: {e}"))?;
+        toml::from_str(toml).map_err(|e| trf("character.toml no válido: {0}", &[&e]))?;
     let sprites = crate::character::SpriteKey::ALL
         .iter()
         .map(|(key, _)| manifest.sprites.path(*key));
@@ -254,7 +260,7 @@ fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
         .values()
         .flat_map(|a| a.frames.iter().map(String::as_str));
     if let Some(bad) = sprites.chain(frames).find(|p| !is_inside_pack(p)) {
-        return Err(format!("Ruta no permitida en character.toml: {bad}"));
+        return Err(trf("Ruta no permitida en character.toml: {0}", &[&bad]));
     }
     Ok(manifest)
 }

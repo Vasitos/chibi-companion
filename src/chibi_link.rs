@@ -38,6 +38,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::calendar::validate_safe_https_url;
 use crate::http_client::{PersistentPoster, StreamCancelHandle};
+use crate::i18n::tr;
 
 pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
 const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
@@ -78,6 +79,28 @@ impl LinkConfig {
     #[allow(dead_code)]
     pub fn has_saved_connection(&self) -> bool {
         derive_topic_and_key(&self.pairing_code).is_ok()
+    }
+
+    /// Whether switching between both configurations needs no reconnection.
+    pub fn same_connection(&self, other: &LinkConfig) -> bool {
+        let same_peer = LinkConfig {
+            last_peer_name: other.last_peer_name.clone(),
+            last_peer_char_id: other.last_peer_char_id.clone(),
+            ..self.clone()
+        };
+        same_peer == *other
+    }
+
+    /// Pauses the link and drops the pairing code and the remembered friend.
+    pub fn forget(&mut self) {
+        self.enabled = false;
+        self.pairing_code.clear();
+        self.forget_peer();
+    }
+
+    pub fn forget_peer(&mut self) {
+        self.last_peer_name.clear();
+        self.last_peer_char_id.clear();
     }
 }
 
@@ -212,7 +235,7 @@ pub fn derive_topic_and_key(pairing_code: &str) -> Result<(String, [u8; 32]), &'
         .map(|c| c.to_ascii_uppercase())
         .collect();
     if normalized.len() < 16 {
-        return Err("El código de emparejamiento es muy corto (mínimo 16 caracteres).");
+        return Err(tr("El código de emparejamiento es muy corto (mínimo 16 caracteres)."));
     }
 
     let mut topic_h = Sha256::new();
@@ -545,7 +568,7 @@ impl ChibiLinkClient {
 
                             let sender_name = sanitize_short(&payload.name, 24);
                             let display_name = if sender_name.is_empty() {
-                                "Amigo".to_string()
+                                tr("Amigo").to_string()
                             } else {
                                 sender_name
                             };

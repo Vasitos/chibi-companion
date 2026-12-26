@@ -1,7 +1,7 @@
 // La chibi flotante. Reproduce en el navegador las reglas de src/state.rs: mismas constantes de
 // gravedad, péndulo, caricia, baile y aterrizaje, y mismos perfiles de cuadros por segundo.
 import { CHARACTERS } from './characters.js';
-import { CHARACTER_PHRASES } from './i18n.js';
+import { CHARACTER_PHRASES, STRINGS } from './i18n.js';
 
 const GRAVITY = 1650; // px/s²
 const HIGH_DROP_PX = 120;
@@ -34,11 +34,13 @@ export class Chibi extends EventTarget {
   #gesture = null;
   #time = 0;
   #stateTime = 0;
+  #vx = 0;
   #vy = 0;
   #fallFrom = 0;
   #tilt = 0;
   #tiltVel = 0;
   #dragVel = 0;
+  #dragX = 0;
   #squash = { x: 1, y: 1, tx: 1, ty: 1 };
   #flip = 1;
   #hop = 0;
@@ -58,8 +60,10 @@ export class Chibi extends EventTarget {
   #raf = 0;
   #box = {};
 
-  constructor(layer) {
+  /** `sideBubble`: en el teléfono, la burbuja va al lado para no tapar el texto de la página. */
+  constructor(layer, { sideBubble = true } = {}) {
     super();
+    this.sideBubble = sideBubble;
     const $ = (s) => layer.querySelector(s);
     this.layer = layer;
     this.body = $('.chibi');
@@ -81,9 +85,14 @@ export class Chibi extends EventTarget {
     this.floor = this.layer.clientHeight;
   }
 
+  setLang(lang) {
+    this.lang = lang;
+    this.hit.setAttribute('aria-label', STRINGS[lang].chibiHit(this.character.name));
+  }
+
   async setCharacter(id) {
     this.id = id;
-    this.hit.setAttribute('aria-label', `${this.character.name}: haz clic para que reaccione`);
+    this.setLang(this.lang);
     this.#drawn = '';
     await this.#image('idle').decode().catch(() => {});
     // Las poses más usadas quedan listas para que el primer gesto no parpadee.
@@ -156,11 +165,11 @@ export class Chibi extends EventTarget {
     this.bubble.classList.remove('is-open');
   }
 
-  /** Alternativa a arrastrar: la sube y la suelta. */
-  dropFrom(px) {
+  /** Alternativa a arrastrar: la sube y la suelta, con impulso lateral `vx` (px/s) si se pide. */
+  dropFrom(px, vx = 0) {
     if (this.#mode === 'drag') return;
     this.height = Math.min(px, this.floor - this.size * 0.9);
-    this.#startFall();
+    this.#startFall(vx);
   }
 
   burst(kind, n) {
@@ -270,7 +279,7 @@ export class Chibi extends EventTarget {
     this.size += (this.#target.size - this.size) * (1 - Math.exp(-7 * dt));
 
     const t = this.#stateTime;
-    if (this.#mode !== 'drag') this.#tilt *= Math.exp(-8 * dt);
+    if (this.#mode !== 'drag' && this.#mode !== 'fall') this.#tilt *= Math.exp(-8 * dt);
 
     switch (this.#mode) {
       case 'walk': {
@@ -288,17 +297,42 @@ export class Chibi extends EventTarget {
         break;
       }
       case 'drag': {
-        const want = clamp(this.#dragVel * 0.05, -38, 38);
-        this.#tiltVel += ((want - this.#tilt) * 60 - this.#tiltVel * 7) * dt;
+        // Péndulo amortiguado que cuelga del punto de agarre y se mueve por inercia.
+        const step = Math.max(dt, 0.001);
+        const vel = clamp((this.x - this.#dragX) / step, -3200, 3200);
+        const before = this.#dragVel;
+        this.#dragX = this.x;
+        this.#dragVel += (vel - this.#dragVel) * (1 - Math.exp(-24 * dt));
+        const accel = clamp((this.#dragVel - before) / step, -26000, 26000);
+        const restoring = -78 * Math.sin(this.#tilt * Math.PI / 180) * 180 / Math.PI;
+        const torque = clamp(accel * 0.022 + this.#dragVel * 0.145, -1900, 1900);
+        this.#tiltVel = clamp(this.#tiltVel + (restoring - 4 * this.#tiltVel + torque) * dt, -560, 560);
         this.#tilt += this.#tiltVel * dt;
-        this.#dragVel *= Math.exp(-10 * dt);
+        if (Math.abs(this.#tilt) > 44) {
+          this.#tilt = Math.sign(this.#tilt) * 44;
+          if (this.#tilt * this.#tiltVel > 0) this.#tiltVel *= -0.35;
+        }
+        const swing = Math.min(1, Math.abs(this.#tiltVel) / 420 + Math.abs(this.#dragVel) / 2200);
+        s.tx = 1 - swing * 0.055;
+        s.ty = 1 + swing * 0.075;
         break;
       }
-      case 'fall':
+      case 'fall': {
         this.#vy += GRAVITY * dt;
         this.height -= this.#vy * dt;
+        this.x += this.#vx * dt;
+        this.#vx *= Math.exp(-1.8 * dt);
+        const inside = this.#insideX(this.x);
+        if (inside !== this.x) {
+          this.x = inside;
+          this.#vx *= -0.55;
+          this.#kick([0.86, 1.14]);
+          this.#emit('bounce');
+        }
+        this.#tilt += (clamp(this.#vx * 0.028, -22, 22) - this.#tilt) * (1 - Math.exp(-7 * dt));
         if (this.height <= 0) this.#land();
         break;
+      }
       case 'gesture': {
         const g = this.#gesture;
         if (g.name === 'dance' && !still) {
@@ -347,14 +381,19 @@ export class Chibi extends EventTarget {
 
   #placedByUser = false;
 
-  #startFall() {
+  #insideX(x) { return clamp(x, this.size * 0.3, this.width - this.size * 0.3); }
+
+  #startFall(vx = 0) {
     this.#fallFrom = this.height;
-    this.#vy = 0;
+    this.#vx = vx;
+    // Lanzada a ras del suelo, da un saltito.
+    this.#vy = this.height <= 4 && Math.abs(vx) > 320 ? -220 : 0;
     this.#enter('fall');
   }
 
   #land() {
     this.height = 0;
+    this.#vx = 0;
     this.#vy = 0;
     this.#mode = 'base';
     const from = Math.round(this.#fallFrom);
@@ -411,6 +450,9 @@ export class Chibi extends EventTarget {
       this.#box.size = size;
     }
     this.body.style.transform = `translate3d(${x - size / 2}px, ${footPx - height}px, 0)`;
+    // En el aire cuelga de donde la agarras; en el suelo se apoya en los pies (ese origen está en el CSS).
+    const pivot = this.#mode === 'drag' ? '50% 14%' : '';
+    if (this.#box.pivot !== pivot) this.canvas.style.transformOrigin = this.#box.pivot = pivot;
     this.canvas.style.transform =
       `translateY(${-this.#hop}px) rotate(${this.#tilt}deg) scale(${s.x * this.#flip}, ${s.y})`;
     this.shadow.style.transform = `translate3d(${x - 50}px, 0, 0) scale(${(size / 200) * clamp(1 - height / 500, 0.35, 1)})`;
@@ -418,8 +460,7 @@ export class Chibi extends EventTarget {
 
     const over = this.overhead;
     const w = over.offsetWidth;
-    // En el teléfono, la burbuja va al lado para no tapar lo que hay encima.
-    const beside = this.width <= 820 && x > this.width * 0.55;
+    const beside = this.sideBubble && this.width <= 820 && x > this.width * 0.55;
     if (this.#box.beside !== beside) over.classList.toggle('is-beside', this.#box.beside = beside);
     const left = beside ? Math.max(8, x - size * 0.3 - w - 8) : clamp(x - w / 2, 8, this.width - w - 8);
     const above = height + (beside ? size * 0.34 : size * (1 - top - foot) + 14 + this.#hop);
@@ -435,25 +476,22 @@ export class Chibi extends EventTarget {
     hit.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       hit.setPointerCapture(e.pointerId);
-      this.#pointer = { sx: e.clientX, sy: e.clientY, dx: this.x - e.clientX, lastX: e.clientX, lastT: e.timeStamp, h0: this.height };
+      this.#pointer = { sx: e.clientX, sy: e.clientY, dx: this.x - e.clientX, h0: this.height };
     });
     hit.addEventListener('pointermove', (e) => {
       const p = this.#pointer;
       if (!p) return e.pointerType === 'mouse' && this.#hover(e);
       if (this.#mode !== 'drag') {
         if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < DRAG_THRESHOLD_PX) return;
-        this.#tiltVel = 0;
+        this.#tiltVel = this.#dragVel = 0;
+        this.#dragX = this.x;
         this.#enter('drag');
         this.#placedByUser = true;
         this.layer.classList.add('is-dragging');
         this.sayPhrase('drag', 2);
         this.#emit('drag');
       }
-      const dt = Math.max(1, e.timeStamp - p.lastT) / 1000;
-      this.#dragVel = this.#dragVel * 0.6 + ((e.clientX - p.lastX) / dt) * 0.4;
-      p.lastX = e.clientX;
-      p.lastT = e.timeStamp;
-      this.x = clamp(e.clientX + p.dx, this.size * 0.3, this.width - this.size * 0.3);
+      this.x = this.#insideX(e.clientX + p.dx);
       this.height = clamp(p.h0 + p.sy - e.clientY, 0, this.floor - this.size * 0.9);
       this.#emit('height', Math.round(this.height));
     });
@@ -462,7 +500,7 @@ export class Chibi extends EventTarget {
       this.#pointer = null;
       if (this.#mode === 'drag') {
         this.layer.classList.remove('is-dragging');
-        this.#startFall();
+        this.#startFall(clamp(this.#dragVel * 0.42, -860, 860));
       } else if (p && e.type === 'pointerup') this.#tap(e.timeStamp);
     };
     hit.addEventListener('pointerup', release);

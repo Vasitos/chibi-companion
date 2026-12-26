@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::path::Path;
 
+use crate::i18n::tr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AlarmSoundPreset {
     #[default]
@@ -31,12 +33,12 @@ impl AlarmSoundPreset {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            AlarmSoundPreset::Chime => "Campanita dulce",
-            AlarmSoundPreset::Crystal => "Cristal kawaii",
-            AlarmSoundPreset::ZenBell => "Campana zen (suave)",
-            AlarmSoundPreset::Retro => "Melodía chibi 8-bit",
-            AlarmSoundPreset::Custom => "Sonido personalizado",
-            AlarmSoundPreset::Silent => "Silencio (solo visual)",
+            AlarmSoundPreset::Chime => tr("Campanita dulce"),
+            AlarmSoundPreset::Crystal => tr("Cristal kawaii"),
+            AlarmSoundPreset::ZenBell => tr("Campana zen (suave)"),
+            AlarmSoundPreset::Retro => tr("Melodía chibi 8-bit"),
+            AlarmSoundPreset::Custom => tr("Sonido personalizado"),
+            AlarmSoundPreset::Silent => tr("Silencio (solo visual)"),
         }
     }
 }
@@ -327,30 +329,45 @@ mod imp {
             .spawn(move || {
                 let tmp = std::env::temp_dir().join("chibi_companion_chime.wav");
                 if std::fs::write(&tmp, &wav).is_ok() {
-                    play_path_unix(tmp.to_string_lossy().as_ref());
+                    play_path_unix(tmp.to_string_lossy().as_ref(), 100);
                 }
             });
     }
 
-    pub fn spawn_play_custom_file(path: String, _volume_pct: u8) {
+    pub fn spawn_play_custom_file(path: String, volume_pct: u8) {
         let _ = thread::Builder::new()
             .name("chibi-sound-custom".to_string())
             .spawn(move || {
-                play_path_unix(&path);
+                play_path_unix(&path, volume_pct);
             });
     }
 
-    fn play_path_unix(path: &str) {
+    /// `volume_pct` is extra attenuation; built-in sounds already carry theirs.
+    fn play_path_unix(path: &str, volume_pct: u8) {
+        let volume = f32::from(volume_pct.min(100)) / 100.0;
         #[cfg(target_os = "macos")]
         {
-            if Command::new("afplay").arg(path).status().is_ok() {
+            let volume = volume.to_string();
+            if Command::new("afplay")
+                .args(["-v", &volume, path])
+                .status()
+                .is_ok()
+            {
                 return;
             }
         }
         #[cfg(target_os = "linux")]
         {
-            for cmd in ["pw-play", "paplay", "aplay"] {
-                if Command::new(cmd).arg(path).status().is_ok() {
+            // aplay has no volume option; it is only the last resort.
+            for (cmd, option) in [
+                ("pw-play", Some(format!("--volume={volume}"))),
+                ("paplay", Some(format!("--volume={}", (volume * 65536.0) as u32))),
+                ("aplay", None),
+            ] {
+                // pw-play would read "0.5" as 0 where decimals use a comma.
+                let mut player = Command::new(cmd);
+                player.env("LC_ALL", "C").args(option).arg(path);
+                if player.status().is_ok() {
                     return;
                 }
             }

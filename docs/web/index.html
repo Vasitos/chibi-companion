@@ -154,17 +154,74 @@
   </div>
 </section>
 
+<!-- ============ Chibi Link ============ -->
+<section id="link" class="link" data-section>
+  <div class="wrap">
+    <div class="split-head">
+      <h2 data-i18n="linkTitle">La chibi de tu amigo, en tu escritorio</h2>
+      <p class="lead" data-i18n="linkLead">Chibi Link une dos computadoras en tiempo real. La otra chibi aparece junto a la tuya, hace lo mismo que en su pantalla y te trae sus mensajes en una burbuja.</p>
+    </div>
+    <div class="link-grid">
+      <div class="desk" id="desk">
+        <p class="desk-ms" aria-hidden="true">~92 ms</p>
+        <div class="desk-top">
+          <p class="desk-status" id="link-status" role="status">En línea con Lenis</p>
+          <p class="desk-wire" aria-hidden="true"><span data-i18n="linkWire">Lo que ve el servidor</span><code id="link-wire">v1:</code></p>
+        </div>
+        <div class="layer" id="desk-me">
+          <span class="chibi-shadow" aria-hidden="true"></span>
+          <div class="chibi">
+            <canvas width="512" height="512" aria-hidden="true"></canvas>
+            <button type="button" class="chibi-hit"></button>
+          </div>
+          <div class="overhead"><p class="bubble" aria-live="polite"></p></div>
+        </div>
+        <div class="layer" id="desk-peer">
+          <span class="chibi-shadow" aria-hidden="true"></span>
+          <div class="chibi">
+            <canvas width="512" height="512" aria-hidden="true"></canvas>
+            <button type="button" class="chibi-hit"></button>
+            <p class="pill" id="link-pill">Lenis · Jugando</p>
+          </div>
+          <div class="overhead"><p class="bubble" aria-live="polite"></p></div>
+        </div>
+        <div class="desk-bar" aria-hidden="true"><img src="./assets/icon.png" width="26" height="26" alt=""><i></i><i></i><i></i></div>
+      </div>
+      <div class="link-side">
+        <p class="link-label" id="link-acts-label" data-i18n="linkActsLabel">Lo que hace Lenis</p>
+        <div class="acts" id="link-acts" role="group" aria-labelledby="link-acts-label">
+          <button type="button" data-peer-act="gaming" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-game"/></svg><span data-i18n="actGaming">Jugar</span></button>
+          <button type="button" data-peer-act="music" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="actMusic">Música</span></button>
+          <button type="button" data-peer-act="study" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span data-i18n="actStudy">Estudiar</span></button>
+          <button type="button" data-peer-act="popcorn" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span data-i18n="actPopcorn">Ver series</span></button>
+          <button type="button" data-peer-act="peek" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><span data-i18n="actPeek">Chatear</span></button>
+        </div>
+        <form class="custom" id="link-form" autocomplete="off"><label for="link-msg" data-i18n="linkMsgLabel">Escribe como si fueras Lenis</label><div><input id="link-msg" maxlength="160" placeholder="¿Jugamos una partida?"><button class="cta small" type="submit" data-i18n="linkSend">Enviar</button></div></form>
+        <button type="button" class="soft" id="link-cut" data-i18n="linkCut">Cortar la conexión</button>
+        <p class="link-note" data-i18n="linkNote">Demostración en tu navegador: no se conecta con nadie.</p>
+      </div>
+    </div>
+    <dl class="link-facts">
+      <div><dt data-i18n="linkF1">Tiempo real</dt><dd data-i18n="linkF1Body">Va por WebSocket con TLS. En nuestras pruebas, un mensaje llega en unos 92 ms.</dd></div>
+      <div><dt data-i18n="linkF2">Solo lo leen ustedes</dt><dd data-i18n="linkF2Body">Cifrado de extremo a extremo con ChaCha20-Poly1305. Sin cuentas y sin abrir puertos.</dd></div>
+      <div><dt data-i18n="linkF3">También tiene peso</dt><dd data-i18n="linkF3Body">Arrástrala, suéltala o lánzala: cuelga, cae y rebota como la tuya.</dd></div>
+      <div><dt data-i18n="linkF4">Se acuerda de tu amigo</dt><dd data-i18n="linkF4Body">Guarda la última conexión y la recupera sola cuando se corta, sin pedirte otro código.</dd></div>
+    </dl>
+  </div>
+</section>
+
 <!-- ============ Física ============ -->
 <section id="fisica" class="play" data-section>
   <div class="wrap play-grid">
     <div class="play-text">
       <h2 data-i18n="playTitle">Tócala. Tiene peso.</h2>
-      <p class="lead" data-i18n="playLead">Es la misma física de la app: cae a 1650&nbsp;px/s², se balancea como péndulo cuando la arrastras y rebota al llegar al suelo.</p>
+      <p class="lead" data-i18n="playLead">Es la misma física de la app: cuelga de donde la agarras y se balancea por inercia, cae a 1650&nbsp;px/s² y rebota en el suelo y en los bordes.</p>
       <ol class="tries" id="tries">
         <li data-try="click"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryClickTitle">Haz clic sobre ella</b><span data-i18n="tryClickSub">Salta de alegría. Si insistes seis veces, se enoja.</span></div><button type="button" class="soft" data-do="click" data-i18n="tryClickBtn">Clic</button></li>
         <li data-try="dance"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryDanceTitle">Haz doble clic</b><span data-i18n="tryDanceSub">Baila con una animación de varios cuadros.</span></div><button type="button" class="soft" data-do="dance" data-i18n="tryDanceBtn">Bailar</button></li>
         <li data-try="pet"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryPetTitle">Acaríciale la cabeza</b><span data-i18n="tryPetSub">Mueve el cursor de lado a lado, sin pulsar.</span></div><button type="button" class="soft" data-do="pet" data-i18n="tryPetBtn">Acariciar</button></li>
         <li data-try="land"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryLandTitle">Suéltala desde lo alto</b><span id="land-note">A partir de 120&nbsp;px, Akali aterriza en cuclillas y se queja.</span></div><button type="button" class="soft" data-do="drop" data-i18n="tryLandBtn">Soltar</button></li>
+        <li data-try="toss"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryTossTitle">Lánzala contra el borde</b><span data-i18n="tryTossSub">Suéltala en pleno impulso: vuela, rebota en el lateral y cae.</span></div><button type="button" class="soft" data-do="toss" data-i18n="tryTossBtn">Lanzar</button></li>
       </ol>
       <p class="readout" id="readout" role="status" data-i18n="readoutDefault">Arrástrala hacia arriba para medir la caída.</p>
       <div class="poses" role="group" data-i18n-aria="posesGroup" aria-label="Más gestos">
@@ -199,6 +256,27 @@
           <label class="check"><input type="checkbox" id="fast"><span data-i18n="fastCheck">Acelerar ×60 para probarlo</span></label></div>
       </div>
       <p class="clock-tip" data-i18n="clockTip">Mientras estés en esta sección, un clic sobre la chibi pausa o reanuda, y un doble clic cambia de reloj. En la app funciona igual.</p>
+    </div>
+
+    <h3 class="sub" data-i18n="tuneTitle">Suena y se mueve como tú quieras</h3>
+    <p class="sub-text" data-i18n="tuneSub">Las dos cosas se ajustan en Chibi Studio, junto al panel de Chibi Link.</p>
+    <div class="tune">
+      <div>
+        <h4 id="sound-title" data-i18n="soundTitle">Sonidos de alarma</h4>
+        <p data-i18n="soundBody">Avisan cuando termina un bloque, un temporizador o se acerca un evento. Toca uno para oírlo, o usa en la app tu propio archivo .wav.</p>
+        <div class="presets" id="sounds" role="group" aria-labelledby="sound-title">
+          <button type="button" data-sound="chime" aria-pressed="true" data-i18n="soundChime">Campanita dulce</button>
+          <button type="button" data-sound="crystal" aria-pressed="false" data-i18n="soundCrystal">Cristal kawaii</button>
+          <button type="button" data-sound="zen" aria-pressed="false" data-i18n="soundZen">Campana zen</button>
+          <button type="button" data-sound="retro" aria-pressed="false" data-i18n="soundRetro">Melodía 8-bit</button>
+        </div>
+        <label class="range"><span data-i18n="soundVolume">Volumen:</span> <output id="volume-out">75</output> %<input type="range" id="volume" min="0" max="100" step="5" value="75"></label>
+      </div>
+      <div>
+        <h4 data-i18n="paceTitle">Ritmo de acciones</h4>
+        <p data-i18n="paceBody">Cada cuánto hace algo por su cuenta, desde inquieta hasta casi inmóvil. Mueve el control y la chibi de esta página te hará caso.</p>
+        <label class="range"><span data-i18n="paceLabel">Actúa:</span> <output id="pace-out">cada 10 s</output><input type="range" id="pace" min="0" max="7" value="2"></label>
+      </div>
     </div>
 
     <h3 class="sub" data-i18n="palettesTitle">Seis paletas, las mismas de la app</h3>
@@ -417,7 +495,7 @@ hard_land = [
               <tr><th scope="row">Clic izquierdo</th><td>Gesto alegre</td><td>Pausa o reanuda</td></tr>
               <tr><th scope="row">Doble clic</th><td>Baila</td><td>Cambia de Pomodoro a Temporizador y Cronómetro</td></tr>
               <tr><th scope="row">Cursor sobre la cabeza</th><td colspan="2">Corazones, o la despierta de la siesta</td></tr>
-              <tr><th scope="row">Arrastrar y soltar</th><td colspan="2">Péndulo, caída y rebote</td></tr>
+              <tr><th scope="row">Arrastrar y soltar</th><td colspan="2">Péndulo, caída y rebote; si la sueltas con impulso, sale lanzada hacia el borde</td></tr>
               <tr><th scope="row">Clic derecho</th><td colspan="2">Menú: personaje, reloj, paleta, gestos, tamaño y gravedad</td></tr>
             </tbody>
           </table></div>
@@ -429,6 +507,8 @@ hard_land = [
             <div><dt><kbd>Espacio</kbd></dt><dd>Pausar o reanudar</dd></div>
             <div><dt><kbd>R</kbd> <kbd>S</kbd></dt><dd>Reiniciar, detener el reloj</dd></div>
             <div><dt><kbd>M</kbd></dt><dd>Siguiente paleta</dd></div>
+            <div><dt><kbd>B</kbd> <kbd>V</kbd></dt><dd>Siguiente sonido de alarma, siguiente ritmo de acciones</dd></div>
+            <div><dt><kbd>L</kbd></dt><dd>Encender o apagar Chibi Link</dd></div>
             <div><dt><kbd>N</kbd> o botón central</dt><dd>Siguiente personaje</dd></div>
             <div><dt><kbd>W</kbd> <kbd>G</kbd></dt><dd>Saludar, modo gamer</dd></div>
             <div><dt><kbd>H</kbd></dt><dd>Volver a la esquina</dd></div>
@@ -445,6 +525,9 @@ hard_land = [
             <div><dt>Editor</dt><dd>Cambia datos, frases, imágenes y animaciones con vista previa.</dd></div>
             <div><dt>Creador</dt><dd>Convierte una carpeta de dibujos en un personaje y, si quieres, les quita el fondo blanco.</dd></div>
             <div><dt>Rendimiento y apariencia</dt><dd>Perfiles Eco, Balanceado y Fluido, más las seis paletas.</dd></div>
+            <div><dt>Sonidos de alarma</dt><dd>Cuatro sonidos incluidos, tu propio archivo .wav o silencio, con control de volumen.</dd></div>
+            <div><dt>Ritmo de acciones</dt><dd>Cada cuánto actúa por su cuenta, de 3 segundos a 5 minutos.</dd></div>
+            <div><dt>Chibi Link</dt><dd>Crea o pega un código, ponte en línea y mira qué hace tu amigo.</dd></div>
           </dl>
           <h4>Bandeja del sistema</h4>
           <p>Al cerrar la ventana, Studio sigue en la bandeja sin usar CPU. Desde ahí puedes abrirlo, mostrar la chibi o cambiar el perfil de rendimiento. Para cerrarlo del todo, usa <b>Salir completamente</b>.</p>
@@ -481,18 +564,20 @@ hard_land = [
 
         <article role="tabpanel" id="doc-link" aria-labelledby="t-link" tabindex="0" hidden>
           <h3>Chibi Link</h3>
-          <p>Conecta tu chibi con la de otra persona para ver si está jugando, estudiando o escuchando música, y mandarle mensajes de hasta 160 caracteres. No necesita cuentas ni abrir puertos.</p>
-          <h4>Conectar dos equipos en Windows</h4>
+          <p>Conecta tu chibi con la de otra persona para ver si está jugando, estudiando o escuchando música, y mandarle mensajes de hasta 160 caracteres. No necesita cuentas ni abrir puertos. Su chibi se queda junto a la tuya, con su nombre y lo que está haciendo.</p>
+          <h4>Conectar dos equipos</h4>
           <ol>
-            <li>Haz clic derecho sobre la chibi y abre <b>Chibi Link</b>.</li>
-            <li>Elige <b>Generar código de conexión</b> y pásale el código a la otra persona por un medio privado.</li>
-            <li>En el otro equipo, elige <b>Conectar con código / apodo</b> y pégalo.</li>
+            <li>Abre <b>Chibi Studio</b> y entra en <b>Chibi Link</b>. En Windows también está al hacer clic derecho sobre la chibi.</li>
+            <li>Genera un código y pásaselo a la otra persona por un medio privado.</li>
+            <li>En el otro equipo, pega ese código para conectarte.</li>
           </ol>
-          <p>En Linux y macOS todavía no hay menú para esto; se configura en el bloque <code>chibi_link</code> de <code>settings.json</code>.</p>
+          <p>La conexión queda guardada: si se corta, la app vuelve a buscar a tu amigo sola.</p>
+          <h4>Con la chibi de tu amigo</h4>
+          <p>Haz clic para ver qué está haciendo, o arrástrala, suéltala y lánzala como a la tuya. En Windows, un doble clic sirve para responderle.</p>
           <h4>Qué se cifra y qué se ve</h4>
           <dl class="facts">
             <div><dt>Cifrado</dt><dd>De extremo a extremo con ChaCha20-Poly1305. La clave sale de un código aleatorio de 160 bits que solo tienen ustedes.</dd></div>
-            <div><dt>Repeticiones</dt><dd>Los mensajes repetidos o con más de 180 segundos se descartan.</dd></div>
+            <div><dt>Repeticiones</dt><dd>Los mensajes repetidos o con más de 15 minutos se descartan.</dd></div>
             <div><dt>Servidor</dt><dd>Los mensajes cifrados pasan por <code>ntfy.sh</code> o por tu propio servidor ntfy, que no puede leerlos.</dd></div>
             <div><dt>Lo que nunca se envía</dt><dd>Títulos de ventanas, nombres de procesos, archivos ni capturas.</dd></div>
             <div><dt>Desconectado</dt><dd>Cero tráfico y ningún hilo abierto.</dd></div>
@@ -569,6 +654,7 @@ hard_land = [
   <div class="apps" id="apps">
     <a href="#inicio" data-i18n="navInicio">Inicio</a>
     <a href="#actividad" data-i18n="navActividad">Actividad</a>
+    <a href="#link" data-i18n="navLink">Chibi Link</a>
     <a href="#fisica" data-i18n="navFisica">Física</a>
     <a href="#estudio" data-i18n="navEstudio">Estudio</a>
     <a href="#rendimiento" data-i18n="navRendimiento">Rendimiento</a>

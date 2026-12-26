@@ -47,6 +47,7 @@ use crate::dialogs::{
     prompt_other_calendar_wizard, prompt_pomodoro_times, show_themed_info_dialog,
 };
 use crate::dnd::DndController;
+use crate::i18n::{tr, trf};
 use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, STUDIO_FLAG};
@@ -146,6 +147,7 @@ const CMD_RELOAD_CHARS: u32 = 401;
 const CMD_HOME: u32 = 402;
 const CMD_QUIT: u32 = 403;
 const CMD_OPEN_STUDIO: u32 = 404;
+const CMD_QUIT_ALL: u32 = 405;
 
 const CMD_CHAR_BASE: u32 = 1000;
 
@@ -472,19 +474,8 @@ unsafe extern "system" fn wnd_proc(
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP {
                 show_context_menu(hwnd);
-            } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
-                APP.with(|cell| {
-                    if let Some(rt) = cell.borrow_mut().as_mut() {
-                        let area = current_work_area(&rt.model);
-                        rt.model.trigger_gesture(
-                            CompanionState::Wave,
-                            true,
-                            area,
-                            &rt.character.manifest,
-                        );
-                        sync_timer(rt);
-                    }
-                });
+            } else if ev == WM_LBUTTONUP {
+                handle_menu_command(CMD_OPEN_STUDIO);
             }
             LRESULT(0)
         }
@@ -554,14 +545,14 @@ unsafe fn on_tick() {
                 match fb {
                     TxFeedback::ChatDelivered => {
                         rt.model.show_important_bubble(
-                            "Mensaje enviado~",
+                            tr("Mensaje enviado~"),
                             2.2,
                             ParticleKind::Heart,
                         );
                     }
                     TxFeedback::ChatFailed => {
                         rt.model.show_important_bubble(
-                            "No se pudo enviar (sin red)",
+                            tr("No se pudo enviar (sin red)"),
                             3.2,
                             ParticleKind::Sparkle,
                         );
@@ -625,7 +616,9 @@ unsafe fn on_tick() {
                         &rt.peer_loaded_char_id,
                     );
                 }
-                rt.peer_model.tick(dt);
+                let peer_area = peer_work_area(&rt.peer_model);
+                rt.peer_model
+                    .tick(dt, peer_area, rt.model.settings.gravity);
                 present_peer_frame(rt);
             } else if rt.peer_window_shown {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(rt.peer_hwnd, SW_HIDE);
@@ -678,7 +671,13 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
         rt.activity.stop();
         rt.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
     }
-    rt.model.settings.adopt_studio_fields(&fresh);
+    let new_language = rt.model.settings.language != fresh.language;
+    if rt.model.adopt_studio_settings(&fresh) {
+        rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+    }
+    if let (true, Some(icon)) = (new_language, rt.tray_icon) {
+        add_or_update_tray_icon(rt.hwnd, icon, &rt.character.manifest.name, true);
+    }
     rt.updates.set_config((&fresh).into());
     if fresh.active_character != rt.character.id {
         rt.available_characters = discover_characters(&rt.characters_dir);
@@ -695,7 +694,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
 }
 
 unsafe fn sync_timer(rt: &mut AppRuntime) {
-    let next_ms = rt.model.recommended_frame_interval_ms();
+    let next_ms = rt.peer_model.frame_interval_ms(&rt.model);
     if next_ms != rt.current_timer_ms {
         SetTimer(rt.hwnd, TIMER_ID, next_ms, None);
         rt.current_timer_ms = next_ms;
@@ -891,8 +890,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
     if !chars.is_empty() {
         mb.add_separator(chars_menu);
     }
-    mb.add_item(chars_menu, CMD_OPEN_CHARS_DIR, "Abrir carpeta characters/", false);
-    mb.add_item(chars_menu, CMD_RELOAD_CHARS, "Recargar personajes", false);
+    mb.add_item(chars_menu, CMD_OPEN_CHARS_DIR, tr("Abrir carpeta characters/"), false);
+    mb.add_item(chars_menu, CMD_RELOAD_CHARS, tr("Recargar personajes"), false);
 
     // Theme & color palette submenu with live color preview swatches!
     for (idx, theme_id) in ThemeId::ALL.iter().enumerate() {
@@ -913,8 +912,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
             let fname = std::path::Path::new(&settings.custom_alarm_path)
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("personalizado");
-            format!("Personalizado ({fname})")
+                .unwrap_or(tr("personalizado"));
+            trf("Personalizado ({0})", &[&fname])
         } else {
             preset.display_name().to_string()
         };
@@ -929,25 +928,22 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_item(
         sound_menu,
         CMD_SOUND_PICK_CUSTOM,
-        "Elegir archivo (.wav / .mp3)...",
+        tr("Elegir archivo (.wav / .mp3)..."),
         false,
     );
-    mb.add_item(sound_menu, CMD_SOUND_TEST, "Probar sonido actual", false);
+    mb.add_item(sound_menu, CMD_SOUND_TEST, tr("Probar sonido actual"), false);
     mb.add_separator(sound_menu);
-    mb.add_item(sound_menu, CMD_SOUND_VOL_40, "Volumen suave (40%)", settings.alarm_volume <= 50);
+    mb.add_item(sound_menu, CMD_SOUND_VOL_40, tr("Volumen suave (40%)"), settings.alarm_volume <= 50);
     mb.add_item(
         sound_menu,
         CMD_SOUND_VOL_75,
-        "Volumen normal (75%)",
+        tr("Volumen normal (75%)"),
         (51..=85).contains(&settings.alarm_volume),
     );
-    mb.add_item(sound_menu, CMD_SOUND_VOL_100, "Volumen alto (100%)", settings.alarm_volume > 85);
+    mb.add_item(sound_menu, CMD_SOUND_VOL_100, tr("Volumen alto (100%)"), settings.alarm_volume > 85);
 
     // Pomodoro submenu
-    let pomo_cur_label = format!(
-        "Iniciar ({} / {} min)",
-        settings.pomodoro_focus_mins, settings.pomodoro_break_mins
-    );
+    let pomo_cur_label = trf("Iniciar ({0} / {1} min)", &[&settings.pomodoro_focus_mins, &settings.pomodoro_break_mins]);
     mb.add_item(
         pomo_menu,
         CMD_STUDY_POMODORO,
@@ -958,27 +954,27 @@ unsafe fn show_context_menu(hwnd: HWND) {
         ),
     );
     mb.add_separator(pomo_menu);
-    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_15_3, "Corto (15 / 3 min)", false);
-    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_25_5, "Clásico (25 / 5 min)", false);
-    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_50_10, "Intenso (50 / 10 min)", false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_15_3, tr("Corto (15 / 3 min)"), false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_25_5, tr("Clásico (25 / 5 min)"), false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_50_10, tr("Intenso (50 / 10 min)"), false);
     mb.add_separator(pomo_menu);
-    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_CUSTOM, "Personalizar tiempos...", false);
+    mb.add_item(pomo_menu, CMD_STUDY_POMODORO_CUSTOM, tr("Personalizar tiempos..."), false);
 
     // Countdown Timer submenu
-    mb.add_item(timer_menu, CMD_TIMER_5M, "5 minutos", false);
-    mb.add_item(timer_menu, CMD_TIMER_10M, "10 minutos", false);
-    mb.add_item(timer_menu, CMD_TIMER_15M, "15 minutos", false);
-    mb.add_item(timer_menu, CMD_TIMER_30M, "30 minutos", false);
+    mb.add_item(timer_menu, CMD_TIMER_5M, tr("5 minutos"), false);
+    mb.add_item(timer_menu, CMD_TIMER_10M, tr("10 minutos"), false);
+    mb.add_item(timer_menu, CMD_TIMER_15M, tr("15 minutos"), false);
+    mb.add_item(timer_menu, CMD_TIMER_30M, tr("30 minutos"), false);
     mb.add_separator(timer_menu);
-    mb.add_item(timer_menu, CMD_TIMER_CUSTOM, "Tiempo personalizado...", false);
+    mb.add_item(timer_menu, CMD_TIMER_CUSTOM, tr("Tiempo personalizado..."), false);
 
     // Study & Timer Mode main submenu
     mb.add_submenu(study_menu, pomo_menu, "Pomodoro");
-    mb.add_submenu(study_menu, timer_menu, "Temporizador");
+    mb.add_submenu(study_menu, timer_menu, tr("Temporizador"));
     mb.add_item(
         study_menu,
         CMD_STUDY_STOPWATCH,
-        "Cronómetro (00:00)",
+        tr("Cronómetro (00:00)"),
         study_mode == StudyTimerMode::Stopwatch,
     );
     if study_mode != StudyTimerMode::Off {
@@ -987,34 +983,34 @@ unsafe fn show_context_menu(hwnd: HWND) {
             study_menu,
             CMD_STUDY_PAUSE_RESUME,
             if study_running {
-                "Pausar (o clic en el chibi)"
+                tr("Pausar (o clic en el chibi)")
             } else {
-                "Reanudar (o clic en el chibi)"
+                tr("Reanudar (o clic en el chibi)")
             },
             false,
         );
-        mb.add_item(study_menu, CMD_STUDY_RESET, "Reiniciar reloj", false);
-        mb.add_item(study_menu, CMD_STUDY_STOP, "Cerrar modo estudio", false);
+        mb.add_item(study_menu, CMD_STUDY_RESET, tr("Reiniciar reloj"), false);
+        mb.add_item(study_menu, CMD_STUDY_STOP, tr("Cerrar modo estudio"), false);
     }
     mb.add_separator(study_menu);
     mb.add_item(
         study_menu,
         CMD_TOGGLE_POMO_DND,
-        "Modo No Molestar en Pomodoro",
+        tr("Modo No Molestar en Pomodoro"),
         settings.pomodoro_dnd,
     );
 
     // Calendar submenu (friendly Google Calendar assistant + Outlook/iCloud + local .ics + manual dates)
-    mb.add_item(cal_menu, CMD_CAL_VIEW, "Ver próximos eventos", false);
+    mb.add_item(cal_menu, CMD_CAL_VIEW, tr("Ver próximos eventos"), false);
     mb.add_separator(cal_menu);
-    mb.add_item(cal_menu, CMD_CAL_GOOGLE, "Vincular Google Calendar...", false);
-    mb.add_item(cal_menu, CMD_CAL_OTHER_ICS, "Vincular Outlook / iCloud / otro...", false);
-    mb.add_item(cal_menu, CMD_CAL_LOCAL_ICS, "Importar archivo .ics local...", false);
-    mb.add_item(cal_menu, CMD_CAL_ADD_DATE, "Agregar fecha importante...", false);
+    mb.add_item(cal_menu, CMD_CAL_GOOGLE, tr("Vincular Google Calendar..."), false);
+    mb.add_item(cal_menu, CMD_CAL_OTHER_ICS, tr("Vincular Outlook / iCloud / otro..."), false);
+    mb.add_item(cal_menu, CMD_CAL_LOCAL_ICS, tr("Importar archivo .ics local..."), false);
+    mb.add_item(cal_menu, CMD_CAL_ADD_DATE, tr("Agregar fecha importante..."), false);
     mb.add_separator(cal_menu);
-    mb.add_item(cal_menu, CMD_CAL_TOGGLE, "Recordatorios activos", settings.calendar_enabled);
+    mb.add_item(cal_menu, CMD_CAL_TOGGLE, tr("Recordatorios activos"), settings.calendar_enabled);
     if !settings.calendar_ics_urls.is_empty() {
-        mb.add_item(cal_menu, CMD_CAL_CLEAR_ICS, "Quitar calendarios vinculados", false);
+        mb.add_item(cal_menu, CMD_CAL_CLEAR_ICS, tr("Quitar calendarios vinculados"), false);
     }
 
     // Chibi Link submenu (remembers last connected peer & 1-click online toggle!)
@@ -1023,75 +1019,75 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let (status_line, status_dot) = if link_connected {
         if peer_status.is_online() {
             (
-                format!("{}: {}", peer_status.name, peer_status.activity_label),
+                format!("{}: {}", peer_status.name, tr(&peer_status.activity_label)),
                 [52, 211, 153],
             )
         } else if !last_peer.is_empty() {
-            (format!("Buscando a {last_peer}..."), [251, 191, 36])
+            (trf("Buscando a {0}...", &[&last_peer]), [251, 191, 36])
         } else {
-            ("Conectado (esperando amigo...)".to_string(), [251, 191, 36])
+            (tr("Conectado (esperando amigo...)").to_string(), [251, 191, 36])
         }
     } else if saved_link && !last_peer.is_empty() {
-        (format!("Apagado (último: {last_peer})"), [130, 125, 148])
+        (trf("Apagado (último: {0})", &[&last_peer]), [130, 125, 148])
     } else {
-        ("Desconectado (sin tráfico)".to_string(), [130, 125, 148])
+        (tr("Desconectado (sin tráfico)").to_string(), [130, 125, 148])
     };
     mb.add_header(link_menu, CMD_LINK_CHECK_PEER, &status_line, Some(status_dot));
     mb.add_separator(link_menu);
     if saved_link {
         let toggle_label = if link_connected {
             if !last_peer.is_empty() {
-                format!("Modo online encendido ({last_peer})")
+                trf("Modo online encendido ({0})", &[&last_peer])
             } else {
-                "Modo online encendido (auto-reconectar)".to_string()
+                tr("Modo online encendido (auto-reconectar)").to_string()
             }
         } else if !last_peer.is_empty() {
-            format!("Reconectar con {last_peer} (Encender online)")
+            trf("Reconectar con {0} (Encender online)", &[&last_peer])
         } else {
-            "Encender online (última conexión)".to_string()
+            tr("Encender online (última conexión)").to_string()
         };
         mb.add_item(link_menu, CMD_LINK_TOGGLE_ONLINE, &toggle_label, link_connected);
     }
     if link_connected {
-        mb.add_item(link_menu, CMD_LINK_SEND_MSG, "Enviar mensaje al otro chibi...", false);
+        mb.add_item(link_menu, CMD_LINK_SEND_MSG, tr("Enviar mensaje al otro chibi..."), false);
     }
     mb.add_separator(link_menu);
-    mb.add_item(link_menu, CMD_LINK_NEW_CODE, "Generar código nuevo...", false);
-    mb.add_item(link_menu, CMD_LINK_CONNECT, "Conectar con código / otro amigo...", false);
+    mb.add_item(link_menu, CMD_LINK_NEW_CODE, tr("Generar código nuevo..."), false);
+    mb.add_item(link_menu, CMD_LINK_CONNECT, tr("Conectar con código / otro amigo..."), false);
     mb.add_separator(link_menu);
     mb.add_item(
         link_menu,
         CMD_LINK_SECURITY_INFO,
-        "Acerca de la conexión y seguridad...",
+        tr("Acerca de la conexión y seguridad..."),
         false,
     );
     if saved_link {
-        mb.add_item(link_menu, CMD_LINK_FORGET, "Olvidar última conexión", false);
+        mb.add_item(link_menu, CMD_LINK_FORGET, tr("Olvidar última conexión"), false);
     }
 
     // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
-    mb.add_item(gestures, CMD_WAVE, "Saludar", false);
-    mb.add_item(gestures, CMD_JUMP, "Saltar de alegría", false);
-    mb.add_item(gestures, CMD_HAPPY, "Muy feliz", false);
-    mb.add_item(gestures, CMD_WINK, "Guiño / pose coqueta", false);
-    mb.add_item(gestures, CMD_SHY, "Sonrojarse (tímida)", false);
-    mb.add_item(gestures, CMD_POUT, "Hacer puchero", false);
-    mb.add_item(gestures, CMD_ANGRY, "Enojarse", false);
-    mb.add_item(gestures, CMD_CRY, "Triste / llorar", false);
+    mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
+    mb.add_item(gestures, CMD_JUMP, tr("Saltar de alegría"), false);
+    mb.add_item(gestures, CMD_HAPPY, tr("Muy feliz"), false);
+    mb.add_item(gestures, CMD_WINK, tr("Guiño / pose coqueta"), false);
+    mb.add_item(gestures, CMD_SHY, tr("Sonrojarse (tímida)"), false);
+    mb.add_item(gestures, CMD_POUT, tr("Hacer puchero"), false);
+    mb.add_item(gestures, CMD_ANGRY, tr("Enojarse"), false);
+    mb.add_item(gestures, CMD_CRY, tr("Triste / llorar"), false);
     mb.add_separator(gestures);
-    mb.add_item(gestures, CMD_DRINKING, "Tomar té", false);
-    mb.add_item(gestures, CMD_SNACK, "Comer galleta", false);
-    mb.add_item(gestures, CMD_RELAX, "Acostarse relajada", false);
-    mb.add_item(gestures, CMD_SLEEP, "Tomar siestita", false);
-    mb.add_item(gestures, CMD_DANCE, "Bailar", false);
-    mb.add_item(gestures, CMD_WALK, "Dar un paseo", false);
-    mb.add_item(gestures, CMD_RUN, "Correr rápido", false);
+    mb.add_item(gestures, CMD_DRINKING, tr("Tomar té"), false);
+    mb.add_item(gestures, CMD_SNACK, tr("Comer galleta"), false);
+    mb.add_item(gestures, CMD_RELAX, tr("Acostarse relajada"), false);
+    mb.add_item(gestures, CMD_SLEEP, tr("Tomar siestita"), false);
+    mb.add_item(gestures, CMD_DANCE, tr("Bailar"), false);
+    mb.add_item(gestures, CMD_WALK, tr("Dar un paseo"), false);
+    mb.add_item(gestures, CMD_RUN, tr("Correr rápido"), false);
     mb.add_separator(gestures);
-    mb.add_item(gestures, CMD_MUSIC_MANUAL, "Audífonos (música)", false);
-    mb.add_item(gestures, CMD_POPCORN_MANUAL, "Sentarse con palomitas", false);
-    mb.add_item(gestures, CMD_PEEK_MANUAL, "Espiar chat", false);
-    mb.add_item(gestures, CMD_STUDY_POSE_MANUAL, "Pose de estudio", false);
-    mb.add_item(gestures, CMD_GAMING_MANUAL, "Modo gamer", false);
+    mb.add_item(gestures, CMD_MUSIC_MANUAL, tr("Audífonos (música)"), false);
+    mb.add_item(gestures, CMD_POPCORN_MANUAL, tr("Sentarse con palomitas"), false);
+    mb.add_item(gestures, CMD_PEEK_MANUAL, tr("Espiar chat"), false);
+    mb.add_item(gestures, CMD_STUDY_POSE_MANUAL, tr("Pose de estudio"), false);
+    mb.add_item(gestures, CMD_GAMING_MANUAL, tr("Modo gamer"), false);
 
     // Time-based action pace submenu
     for (idx, pace) in ActionPace::ALL.iter().enumerate() {
@@ -1105,49 +1101,50 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     // Sizes submenu
     let size_items = [
-        (CMD_SIZE_SM, 145, "Pequeña (145 px)"),
-        (CMD_SIZE_MD, 190, "Mediana (190 px)"),
-        (CMD_SIZE_LG, 235, "Grande (235 px)"),
-        (CMD_SIZE_XL, 285, "Extra grande (285 px)"),
+        (CMD_SIZE_SM, 145, tr("Pequeña (145 px)")),
+        (CMD_SIZE_MD, 190, tr("Mediana (190 px)")),
+        (CMD_SIZE_LG, 235, tr("Grande (235 px)")),
+        (CMD_SIZE_XL, 285, tr("Extra grande (285 px)")),
     ];
     for (id, px, label) in size_items {
         mb.add_item(sizes, id, label, settings.size == px);
     }
 
     // Root menu
-    mb.add_submenu(menu, chars_menu, "Cambiar personaje");
-    mb.add_submenu(menu, theme_menu, "Tema y paleta de color");
-    mb.add_submenu(menu, sound_menu, "Sonidos y alarmas");
-    mb.add_submenu(menu, study_menu, "Estudio y reloj");
-    mb.add_submenu(menu, cal_menu, "Calendario y fechas");
-    mb.add_submenu(menu, link_menu, "Chibi Link (Conectar otro PC)");
-    mb.add_submenu(menu, gestures, "Gestos y acciones");
+    mb.add_submenu(menu, chars_menu, tr("Cambiar personaje"));
+    mb.add_submenu(menu, theme_menu, tr("Tema y paleta de color"));
+    mb.add_submenu(menu, sound_menu, tr("Sonidos y alarmas"));
+    mb.add_submenu(menu, study_menu, tr("Estudio y reloj"));
+    mb.add_submenu(menu, cal_menu, tr("Calendario y fechas"));
+    mb.add_submenu(menu, link_menu, tr("Chibi Link (Conectar otro PC)"));
+    mb.add_submenu(menu, gestures, tr("Gestos y acciones"));
     mb.add_separator(menu);
 
-    mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, "Detectar música", settings.auto_music);
+    mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, tr("Detectar música"), settings.auto_music);
     mb.add_item(
         menu,
         CMD_TOGGLE_AUTO_ACTIVITY,
-        "Detectar juegos, series y estudio",
+        tr("Detectar juegos, series y estudio"),
         settings.auto_activity,
     );
-    mb.add_item(menu, CMD_TOGGLE_AUTO_MOVE, "Movimiento automático", settings.auto_move);
-    mb.add_submenu(menu, pace_menu, "Ritmo de acciones");
-    mb.add_item(menu, CMD_TOGGLE_TOP, "Siempre encima", settings.always_on_top);
-    mb.add_item(menu, CMD_TOGGLE_GRAVITY, "Gravedad al borde", settings.gravity);
-    mb.add_item(menu, CMD_TOGGLE_BUBBLES, "Mensajitos bonitos", settings.show_bubbles);
+    mb.add_item(menu, CMD_TOGGLE_AUTO_MOVE, tr("Movimiento automático"), settings.auto_move);
+    mb.add_submenu(menu, pace_menu, tr("Ritmo de acciones"));
+    mb.add_item(menu, CMD_TOGGLE_TOP, tr("Siempre encima"), settings.always_on_top);
+    mb.add_item(menu, CMD_TOGGLE_GRAVITY, tr("Gravedad al borde"), settings.gravity);
+    mb.add_item(menu, CMD_TOGGLE_BUBBLES, tr("Mensajitos bonitos"), settings.show_bubbles);
     mb.add_item(
         menu,
         CMD_TOGGLE_AUTOSTART,
-        "Iniciar con Windows",
+        tr("Iniciar con Windows"),
         is_autostart_enabled(AUTOSTART_KEY_NAME),
     );
-    mb.add_submenu(menu, sizes, "Tamaño");
+    mb.add_submenu(menu, sizes, tr("Tamaño"));
 
     mb.add_separator(menu);
-    mb.add_item(menu, CMD_OPEN_STUDIO, "Abrir Chibi Studio", false);
-    mb.add_item(menu, CMD_HOME, "Volver a la esquina", false);
-    mb.add_item(menu, CMD_QUIT, "Despedirse y cerrar", false);
+    mb.add_item(menu, CMD_OPEN_STUDIO, tr("Abrir Chibi Studio"), false);
+    mb.add_item(menu, CMD_HOME, tr("Volver a la esquina"), false);
+    mb.add_item(menu, CMD_QUIT, tr("Despedirse y cerrar"), false);
+    mb.add_item(menu, CMD_QUIT_ALL, tr("Salir completamente"), false);
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -1223,7 +1220,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                 .map(|rt| (rt.hwnd, rt.calendar.upcoming_summary(10)))
         });
         if let Some((hwnd, summary)) = info {
-            show_themed_info_dialog(hwnd, cur_pal, "Calendario y fechas importantes", &summary);
+            show_themed_info_dialog(hwnd, cur_pal, tr("Calendario y fechas importantes"), &summary);
         }
         return;
     }
@@ -1263,14 +1260,14 @@ unsafe fn handle_menu_command(cmd: u32) {
                                     enabled: rt.model.settings.calendar_enabled,
                                 });
                                 rt.model.show_important_bubble(
-                                    "¡Calendario vinculado!",
+                                    tr("¡Calendario vinculado!"),
                                     3.0,
                                     ParticleKind::Sparkle,
                                 );
                             }
                         });
                     }
-                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, "Enlace no válido", msg),
+                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, tr("Enlace no válido"), msg),
                 }
             }
         }
@@ -1293,7 +1290,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                             enabled: rt.model.settings.calendar_enabled,
                         });
                         rt.model.show_important_bubble(
-                            "¡Archivo .ics importado!",
+                            tr("¡Archivo .ics importado!"),
                             3.0,
                             ParticleKind::Sparkle,
                         );
@@ -1323,15 +1320,15 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 custom_dates: rt.model.settings.calendar_custom_dates.clone(),
                                 enabled: rt.model.settings.calendar_enabled,
                             });
-                            rt.model.say_custom("¡Fecha guardada!", 2.8);
+                            rt.model.say_custom(tr("¡Fecha guardada!"), 2.8);
                         }
                     });
                 } else {
                     show_themed_info_dialog(
                         hwnd,
                         cur_pal,
-                        "Formato de fecha inválido",
-                        "Usa AAAA-MM-DD (ej. 2026-08-15) o MM-DD para fechas anuales (ej. 12-25).",
+                        tr("Formato de fecha inválido"),
+                        tr("Usa AAAA-MM-DD (ej. 2026-08-15) o MM-DD para fechas anuales (ej. 12-25)."),
                     );
                 }
             }
@@ -1341,16 +1338,16 @@ unsafe fn handle_menu_command(cmd: u32) {
     if cmd == CMD_LINK_SECURITY_INFO {
         let hwnd_opt = APP.with(|cell| cell.borrow().as_ref().map(|rt| rt.hwnd));
         if let Some(hwnd) = hwnd_opt {
-            let info_text = "Cómo funciona Chibi Link (100% gratis, rápido y seguro):\n\n\
+            let info_text = tr("Cómo funciona Chibi Link (100% gratis, rápido y seguro):\n\n\
                 • Tiempo real vía WebSocket TLS 1.3 (wss://ntfy.sh): entrega mensajes en ~100–250 ms sin abrir puertos ni exponer jamás tu IP.\n\
                 • Cifrado real de extremo a extremo (ChaCha20-Poly1305): cada mensaje y estado se cifra en tu PC antes de salir usando tu código secreto aleatorio de 160 bits.\n\
                 • Protección anti-replay + cero mensajes perdidos: nonce único por paquete, cursor automático de reconexión y confirmación real de entrega.\n\
                 • Privacidad por diseño: solo comparte estados generales (ej. «Jugando», «En Pomodoro»), nunca títulos de ventanas ni archivos privados.\n\
-                • Eficiencia total: 0.00% CPU en reposo; desconectado consume 0 hilos y 0 tráfico de red.";
+                • Eficiencia total: 0.00% CPU en reposo; desconectado consume 0 hilos y 0 tráfico de red.");
             show_themed_info_dialog(
                 hwnd,
                 cur_pal,
-                "Seguridad y privacidad de Chibi Link",
+                tr("Seguridad y privacidad de Chibi Link"),
                 info_text,
             );
         }
@@ -1387,8 +1384,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 rt.model.settings.chibi_link.nickname = new_nick;
                                 rt.model.settings.chibi_link.pairing_code = new_code;
                                 if code_changed {
-                                    rt.model.settings.chibi_link.last_peer_name.clear();
-                                    rt.model.settings.chibi_link.last_peer_char_id.clear();
+                                    rt.model.settings.chibi_link.forget_peer();
                                 }
                                 rt.model.settings.save();
                                 rt.link.reconfigure(rt.model.settings.chibi_link.clone());
@@ -1397,14 +1393,14 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 rt.link
                                     .maybe_publish_presence(label, &rt.character.id, skey);
                                 rt.model.show_important_bubble(
-                                    "¡Chibi Link conectado!",
+                                    tr("¡Chibi Link conectado!"),
                                     3.2,
                                     ParticleKind::Heart,
                                 );
                             }
                         });
                     }
-                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, "Código inválido", msg),
+                    Err(msg) => show_themed_info_dialog(hwnd, cur_pal, tr("Código inválido"), msg),
                 }
             }
         }
@@ -1417,7 +1413,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                 let label = if p.is_online() {
                     p.name
                 } else {
-                    "tu amigo".to_string()
+                    tr("tu amigo").to_string()
                 };
                 (rt.hwnd, label)
             })
@@ -1433,7 +1429,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                             .send_chat_message(&msg, act, &rt.character.id, skey)
                         {
                             rt.model.show_important_bubble(
-                                "Espera un momento...",
+                                tr("Espera un momento..."),
                                 1.8,
                                 ParticleKind::Sparkle,
                             );
@@ -1495,7 +1491,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                         SoundEvent::TimerDone,
                     );
                     rt.model.show_important_bubble(
-                        "¡Sonido personalizado guardado!",
+                        tr("¡Sonido personalizado guardado!"),
                         2.6,
                         ParticleKind::Sparkle,
                     );
@@ -1546,7 +1542,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.settings.theme = picked;
                     rt.model.settings.save();
                     rt.model.show_important_bubble(
-                        &format!("Tema: {}", picked.display_name()),
+                        &trf("Tema: {0}", &[&picked.display_name()]),
                         2.6,
                         ParticleKind::Sparkle,
                     );
@@ -1591,15 +1587,15 @@ unsafe fn handle_menu_command(cmd: u32) {
                         custom_dates: rt.model.settings.calendar_custom_dates.clone(),
                         enabled: rt.model.settings.calendar_enabled,
                     });
-                    rt.model.say_custom("Calendarios .ics limpiados", 2.4);
+                    rt.model.say_custom(tr("Calendarios .ics limpiados"), 2.4);
                 }
                 CMD_LINK_CHECK_PEER => {
                     if rt.link.is_connected() {
                         let p = rt.link.peer_status();
                         let text = if p.is_online() {
-                            format!("{}: {}", p.name, p.activity_label)
+                            format!("{}: {}", p.name, tr(&p.activity_label))
                         } else {
-                            "Esperando conexión del otro chibi...".to_string()
+                            tr("Esperando conexión del otro chibi...").to_string()
                         };
                         rt.model.show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
                     }
@@ -1617,14 +1613,14 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 .maybe_publish_presence(label, &rt.character.id, skey);
                             let target = rt.model.settings.chibi_link.last_peer_name.trim();
                             let msg = if !target.is_empty() {
-                                format!("Buscando a {target}...")
+                                trf("Buscando a {0}...", &[&target])
                             } else {
-                                "¡Chibi Link reconectando!".to_string()
+                                tr("¡Chibi Link reconectando!").to_string()
                             };
                             rt.model
                                 .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
                         } else {
-                            rt.model.say_custom("Online pausado (conexión guardada)", 2.6);
+                            rt.model.say_custom(tr("Online pausado (conexión guardada)"), 2.6);
                         }
                     }
                 }
@@ -1632,16 +1628,13 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.settings.chibi_link.enabled = false;
                     rt.model.settings.save();
                     rt.link.reconfigure(rt.model.settings.chibi_link.clone());
-                    rt.model.say_custom("Online pausado (conexión guardada)", 2.6);
+                    rt.model.say_custom(tr("Online pausado (conexión guardada)"), 2.6);
                 }
                 CMD_LINK_FORGET => {
-                    rt.model.settings.chibi_link.enabled = false;
-                    rt.model.settings.chibi_link.pairing_code.clear();
-                    rt.model.settings.chibi_link.last_peer_name.clear();
-                    rt.model.settings.chibi_link.last_peer_char_id.clear();
+                    rt.model.settings.chibi_link.forget();
                     rt.model.settings.save();
                     rt.link.reconfigure(rt.model.settings.chibi_link.clone());
-                    rt.model.say_custom("Conexión anterior olvidada", 2.6);
+                    rt.model.say_custom(tr("Conexión anterior olvidada"), 2.6);
                 }
 
                 CMD_WAVE => {
@@ -1883,6 +1876,10 @@ unsafe fn handle_menu_command(cmd: u32) {
                     }
                 }
                 CMD_QUIT => rt.model.request_graceful_exit(&rt.character.manifest),
+                CMD_QUIT_ALL => {
+                    crate::studio::quit_running_instance();
+                    rt.model.request_graceful_exit(&rt.character.manifest);
+                }
                 _ => {}
             }
             sync_timer(rt);
@@ -1898,6 +1895,15 @@ unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
     let pt = POINT {
         x: (model.pos_x + model.window_width() as f32 * 0.5).round() as i32,
         y: (model.pos_y + model.window_height() as f32 * 0.5).round() as i32,
+    };
+    monitor_work_area(pt)
+}
+
+/// The friend's chibi can be on another monitor than ours.
+unsafe fn peer_work_area(peer: &PeerChibiModel) -> WorkArea {
+    let pt = POINT {
+        x: (peer.pos_x + peer.window_width() as f32 * 0.5).round() as i32,
+        y: (peer.pos_y + peer.window_height() as f32 * 0.5).round() as i32,
     };
     monitor_work_area(pt)
 }
@@ -1936,7 +1942,7 @@ unsafe fn add_or_update_tray_icon(hwnd: HWND, hicon: HICON, char_name: &str, mod
         hIcon: hicon,
         ..Default::default()
     };
-    let tip_text = format!("Chibi Companion — {char_name} (Clic derecho para menú)");
+    let tip_text = trf("Chibi Companion — {0} (Clic derecho para menú)", &[&char_name]);
     let tip: Vec<u16> = tip_text.encode_utf16().collect();
     for (i, ch) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
         nid.szTip[i] = *ch;
@@ -2040,6 +2046,7 @@ unsafe extern "system" fn peer_wnd_proc(
                         if !rt.peer_drag_moved && dist > 6 {
                             rt.peer_drag_moved = true;
                             rt.peer_model.on_drag_start();
+                            sync_timer(rt);
                         }
                         if rt.peer_drag_moved {
                             rt.peer_model.pos_x = (pt.x - rt.peer_drag_offset_x) as f32;
@@ -2059,12 +2066,14 @@ unsafe extern "system" fn peer_wnd_proc(
                         return;
                     }
                     rt.peer_dragging = false;
-                    let area = current_work_area(&rt.model);
                     if rt.peer_drag_moved {
-                        rt.peer_model.on_drag_release(area);
+                        let area = peer_work_area(&rt.peer_model);
+                        rt.peer_model
+                            .on_drag_release(area, rt.model.settings.gravity);
                     } else {
                         rt.peer_model.on_click();
                     }
+                    sync_timer(rt);
                 }
             });
             LRESULT(0)
@@ -2092,18 +2101,18 @@ unsafe extern "system" fn peer_wnd_proc(
             if let Some((pal, name, act)) = snap {
                 let mb = ThemedMenuBuilder::begin(pal);
                 let menu = mb.create_submenu();
-                let header = format!("{name}: {act}");
+                let header = format!("{name}: {}", tr(&act));
                 mb.add_header(menu, CMD_LINK_CHECK_PEER, &header, Some([52, 211, 153]));
                 mb.add_separator(menu);
                 mb.add_item(
                     menu,
                     CMD_LINK_SEND_MSG,
-                    &format!("Responder a {name}..."),
+                    &trf("Responder a {0}...", &[&name]),
                     false,
                 );
-                mb.add_item(menu, CMD_PEER_COME_HERE, "Traer junto a mi chibi", false);
+                mb.add_item(menu, CMD_PEER_COME_HERE, tr("Traer junto a mi chibi"), false);
                 mb.add_separator(menu);
-                mb.add_item(menu, CMD_LINK_DISCONNECT, "Desconectar Chibi Link", false);
+                mb.add_item(menu, CMD_LINK_DISCONNECT, tr("Desconectar Chibi Link"), false);
 
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);

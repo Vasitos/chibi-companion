@@ -1,0 +1,951 @@
+//! Every text of Chibi Studio and the companion in Spanish, English and Japanese.
+//!
+//! Works like gettext: the code holds the Spanish text, `tr("Galería")`, and [`TEXTS`]
+//! its translations. The tests fail when a text used in the code has no row here, or
+//! when a row is no longer used.
+
+use std::collections::HashMap;
+use std::fmt::Display;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+/// The user's choice, saved in `settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    Auto,
+    Es,
+    En,
+    Ja,
+}
+
+/// A language the app is translated to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    Es,
+    En,
+    Ja,
+}
+
+impl Language {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Es, Self::En, Self::Ja];
+
+    /// Each language in its own words, so anyone can find theirs.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (OS)",
+            Self::Es => "Español",
+            Self::En => "English",
+            Self::Ja => "日本語",
+        }
+    }
+
+    pub fn resolve(self) -> Lang {
+        match self {
+            Self::Auto => detect_os_language(),
+            Self::Es => Lang::Es,
+            Self::En => Lang::En,
+            Self::Ja => Lang::Ja,
+        }
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(Lang::Es as u8);
+
+/// Changes the language of every text from now on. Without a Japanese font installed
+/// Japanese would be unreadable, so English is used instead.
+pub fn set_language(choice: Language) {
+    let lang = match choice.resolve() {
+        Lang::Ja if crate::renderer::cjk_font().is_none() => Lang::En,
+        lang => lang,
+    };
+    CURRENT.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn current() -> Lang {
+    match CURRENT.load(Ordering::Relaxed) {
+        0 => Lang::Es,
+        1 => Lang::En,
+        _ => Lang::Ja,
+    }
+}
+
+/// Translates a Spanish text; one without a translation is returned as it is.
+pub fn tr(es: &str) -> &str {
+    tr_in(current(), es)
+}
+
+/// Like [`tr`], replacing `{0}`, `{1}`… with `args`.
+pub fn trf(es: &str, args: &[&dyn Display]) -> String {
+    fill(tr(es), args)
+}
+
+fn tr_in(lang: Lang, es: &str) -> &str {
+    static INDEX: OnceLock<HashMap<&str, (&str, &str)>> = OnceLock::new();
+    if lang == Lang::Es {
+        return es;
+    }
+    let index = INDEX.get_or_init(|| TEXTS.iter().map(|&(es, en, ja)| (es, (en, ja))).collect());
+    match index.get(es) {
+        Some((en, _)) if lang == Lang::En => en,
+        Some((_, ja)) => ja,
+        None => es,
+    }
+}
+
+fn fill(template: &str, args: &[&dyn Display]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        let (before, tail) = rest.split_at(start);
+        out.push_str(before);
+        let slot = tail[1..].split_once('}');
+        let arg = slot.and_then(|(n, _)| args.get(n.parse::<usize>().ok()?));
+        match (slot, arg) {
+            (Some((_, after)), Some(arg)) => {
+                out.push_str(&arg.to_string());
+                rest = after;
+            }
+            _ => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+#[cfg(target_os = "windows")]
+fn detect_os_language() -> Lang {
+    // Declared here because the `windows` crate hides it behind a feature we do not use.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    match unsafe { GetUserDefaultUILanguage() } {
+        0 => from_locale(&std::env::var("LANG").unwrap_or_default()),
+        id => from_windows_id(id),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_os_language() -> Lang {
+    let locale = pick_locale(|name| std::env::var(name).ok());
+    // Apps opened from the Finder get no locale variables.
+    #[cfg(target_os = "macos")]
+    let locale = locale.or_else(|| {
+        let out = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout).ok()
+    });
+    from_locale(&locale.unwrap_or_default())
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn pick_locale(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|name| var(name).filter(|value| !value.is_empty()))
+}
+
+fn from_locale(locale: &str) -> Lang {
+    match locale
+        .split(['_', '-', '.', '@'])
+        .next()
+        .unwrap_or("")
+        .trim()
+    {
+        "es" => Lang::Es,
+        "ja" => Lang::Ja,
+        _ => Lang::En,
+    }
+}
+
+/// The primary language is in the low 10 bits; the rest is the region.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn from_windows_id(id: u16) -> Lang {
+    match id & 0x3ff {
+        0x0a => Lang::Es,
+        0x11 => Lang::Ja,
+        _ => Lang::En,
+    }
+}
+
+/// `(Spanish, English, Japanese)`.
+#[rustfmt::skip]
+static TEXTS: &[(&str, &str, &str)] = &[
+    // ---- Chibi Studio: window, sidebar and tray ----
+    ("Galería", "Gallery", "ギャラリー"),
+    ("Editor", "Editor", "エディター"),
+    ("Crear personaje", "Create character", "キャラクター作成"),
+    ("Ajustes", "Settings", "設定"),
+    ("Abrir Chibi Studio", "Open Chibi Studio", "Chibi Studio を開く"),
+    ("Lanzar / Mostrar Chibi", "Launch / Show Chibi", "ちびキャラを起動 / 表示"),
+    ("Rendimiento: Eco", "Performance: Eco", "パフォーマンス：エコ"),
+    ("Rendimiento: Balanceado", "Performance: Balanced", "パフォーマンス：バランス"),
+    ("Rendimiento: Fluido", "Performance: Smooth", "パフォーマンス：なめらか"),
+    ("Salir completamente", "Quit completely", "完全に終了"),
+    ("Llamando a tu chibi…", "Calling your chibi…", "ちびキャラを呼んでいます…"),
+    ("¡Aquí está tu chibi!", "Here is your chibi!", "ちびキャラが来ました！"),
+    ("Tu chibi ya está en pantalla", "Your chibi is already on screen", "ちびキャラはすでに画面にいます"),
+    ("{0} ya está en pantalla", "{0} is now on screen", "{0} が画面に登場しました"),
+    ("Importando personaje…", "Importing character…", "キャラクターをインポート中…"),
+    ("Exportando personaje…", "Exporting character…", "キャラクターをエクスポート中…"),
+    ("Esperando el diálogo de archivos…", "Waiting for the file dialog…", "ファイルの選択を待っています…"),
+    ("Exportar personaje", "Export character", "キャラクターをエクスポート"),
+    ("Elegir imagen", "Choose image", "画像を選ぶ"),
+    ("Imágenes", "Images", "画像"),
+    ("{0} importado como «{1}»", "{0} imported as “{1}”", "{0} を「{1}」としてインポートしました"),
+    ("Guardado en {0}", "Saved to {0}", "{0} に保存しました"),
+    ("Imagen guardada en {0}", "Image saved to {0}", "画像を {0} に保存しました"),
+    ("Guarda o descarta los cambios antes de cerrar", "Save or discard your changes before closing", "閉じる前に変更を保存または破棄してください"),
+    ("Todavía no se puede cerrar: {0}", "Can't close yet: {0}", "まだ閉じられません：{0}"),
+
+    // ---- Updates and What's New ----
+    ("Nueva versión {0} disponible", "New version {0} available", "新しいバージョン {0} があります"),
+    ("Actualizar ahora", "Update now", "今すぐ更新"),
+    ("Descargar", "Download", "ダウンロード"),
+    ("Ignorar esta versión", "Skip this version", "このバージョンをスキップ"),
+    ("Notas de la versión", "Release notes", "リリースノート"),
+    ("Descargando {0}… {1} %", "Downloading {0}… {1}%", "{0} をダウンロード中… {1}%"),
+    ("Verificando la descarga…", "Verifying the download…", "ダウンロードを検証中…"),
+    ("Instalando…", "Installing…", "インストール中…"),
+    ("Reiniciando…", "Restarting…", "再起動中…"),
+    ("{0} está lista", "{0} is ready", "{0} の準備ができました"),
+    ("Se reiniciará cuando guardes o descartes los cambios del editor", "It will restart once you save or discard your changes in the editor", "エディターの変更を保存または破棄すると再起動します"),
+    ("No se pudo actualizar", "Couldn't update", "更新できませんでした"),
+    ("Consulta las novedades en la página de descarga", "See what's new on the download page", "新機能はダウンロードページをご覧ください"),
+    ("Ver todos los cambios en GitHub", "See every change on GitHub", "GitHub ですべての変更を見る"),
+    ("¡Entendido!", "Got it!", "OK！"),
+    ("Ver novedades", "What's New", "新機能"),
+    ("Actualizaciones", "Updates", "アップデート"),
+    ("Buscar actualizaciones automáticamente", "Check for updates automatically", "アップデートを自動で確認する"),
+    ("Buscar actualizaciones ahora", "Check for updates now", "今すぐ確認"),
+    ("Versión instalada v{0}", "Installed version v{0}", "インストール済み v{0}"),
+    ("Buscando…", "Checking…", "確認中…"),
+    ("Al día v{0}", "Up to date v{0}", "最新です v{0}"),
+    ("Disponible {0}", "{0} available", "{0} が利用できます"),
+    ("No se pudo comprobar. Inténtalo más tarde.", "Couldn't check. Try again later.", "確認できませんでした。後でもう一度お試しください。"),
+    ("Cada hora", "Every hour", "1時間ごと"),
+    ("Cada día", "Every day", "毎日"),
+    ("Cada semana", "Every week", "毎週"),
+    ("Cada {0} horas", "Every {0} hours", "{0}時間ごと"),
+
+    // ---- Settings ----
+    ("Los cambios se aplican también al chibi en ejecución", "Changes also apply to the running chibi", "変更は起動中のちびキャラにも反映されます"),
+    ("Guardar configuración", "Save settings", "設定を保存"),
+    ("Configuración guardada", "Settings saved", "設定を保存しました"),
+    ("Descartar", "Discard", "破棄"),
+    ("Idioma", "Language", "言語"),
+    ("Se aplica al instante en Chibi Studio y en los menús del chibi.", "Applies right away to Chibi Studio and the chibi's menus.", "Chibi Studio とちびキャラのメニューにすぐ反映されます。"),
+    ("Falta una fuente japonesa: instala Noto Sans CJK y reinicia la app. Mientras tanto se usa inglés.", "No Japanese font found: install Noto Sans CJK and restart the app. English is used until then.", "日本語フォントが見つかりません。Noto Sans CJK をインストールしてアプリを再起動してください。それまでは英語で表示します。"),
+    ("Apariencia", "Appearance", "外観"),
+    ("Modo oscuro", "Dark mode", "ダークモード"),
+    ("Modo claro", "Light mode", "ライトモード"),
+    ("Oscuro (Midnight)", "Dark (Midnight)", "ダーク (ミッドナイト)"),
+    ("Claro (Porcelana)", "Light (Porcelain)", "ライト (ポーセリン)"),
+    ("Sakura (Rosa pastel)", "Sakura (Pastel pink)", "さくら (パステルピンク)"),
+    ("Lavanda (Cyber Violet)", "Lavender (Cyber Violet)", "ラベンダー (サイバー紫)"),
+    ("Menta (Matcha)", "Mint (Matcha)", "ミント (抹茶)"),
+    ("Océano (Azul profundo)", "Ocean (Deep blue)", "オーシャン (ディープブルー)"),
+    ("Ritmo de acciones", "Action pace", "行動のペース"),
+    ("Cuánto espera tu chibi entre una acción espontánea y la siguiente.", "How long your chibi waits between one spontaneous action and the next.", "ちびキャラが自分から次の行動をするまでの間隔です。"),
+    ("Muy rápido (~3 seg)", "Very fast (~3 s)", "とても速い (約3秒)"),
+    ("Rápido (~6 seg)", "Fast (~6 s)", "速い (約6秒)"),
+    ("Normal (~10 seg)", "Normal (~10 s)", "ふつう (約10秒)"),
+    ("Tranquilo (~30 seg)", "Calm (~30 s)", "ゆったり (約30秒)"),
+    ("Cada 1 minuto", "Every minute", "1分ごと"),
+    ("Cada 2 minutos", "Every 2 minutes", "2分ごと"),
+    ("Cada 3 minutos", "Every 3 minutes", "3分ごと"),
+    ("Cada 5 minutos", "Every 5 minutes", "5分ごと"),
+    ("Sonido de alarmas", "Alarm sound", "アラーム音"),
+    ("Campanita dulce", "Sweet chime", "やさしいチャイム"),
+    ("Cristal kawaii", "Kawaii crystal", "かわいいクリスタル"),
+    ("Campana zen (suave)", "Zen bell (soft)", "禅の鐘 (やわらかめ)"),
+    ("Melodía chibi 8-bit", "Chibi 8-bit melody", "ちび8ビットメロディ"),
+    ("Sonido personalizado", "Custom sound", "カスタム音声"),
+    ("Silencio (solo visual)", "Silent (visual only)", "無音 (表示のみ)"),
+    ("Archivo: {0}", "File: {0}", "ファイル：{0}"),
+    ("No se encuentra «{0}»; mientras tanto sonará Campanita dulce", "Can't find “{0}”; Sweet chime will play instead", "「{0}」が見つかりません。代わりに「やさしいチャイム」が鳴ります"),
+    ("Volumen", "Volume", "音量"),
+    ("Probar sonido", "Test sound", "試聴する"),
+    ("Elegir archivo…", "Choose file…", "ファイルを選ぶ…"),
+    ("Suena al terminar el Pomodoro o el temporizador y con los avisos del calendario.", "Plays when a Pomodoro or timer ends and for calendar reminders.", "ポモドーロやタイマーの終了時と、カレンダーの通知時に鳴ります。"),
+    ("Elegir sonido de alarma", "Choose an alarm sound", "アラーム音を選ぶ"),
+    ("El nombre de ese archivo tiene caracteres no válidos", "That file name has invalid characters", "ファイル名に使えない文字が含まれています"),
+    ("Rendimiento", "Performance", "パフォーマンス"),
+    ("Eco", "Eco", "エコ"),
+    ("Mínimo consumo para equipos modestos", "Lowest usage, for modest computers", "低スペックPC向けの最小消費"),
+    ("Balanceado", "Balanced", "バランス"),
+    ("Recomendado para la mayoría", "Recommended for most people", "ほとんどの方におすすめ"),
+    ("Fluido", "Smooth", "なめらか"),
+    ("Más cuadros y más caché", "More frames and more cache", "フレーム数とキャッシュを増やします"),
+    ("Personalizado", "Custom", "カスタム"),
+    ("Ajusta cada valor a tu gusto", "Set every value yourself", "各項目を自由に調整できます"),
+    ("FPS en movimiento", "FPS while moving", "動作中の FPS"),
+    ("FPS en reposo", "FPS while idle", "待機中の FPS"),
+    ("FPS durmiendo", "FPS while sleeping", "睡眠中の FPS"),
+    ("Resolución máxima de sprites", "Maximum sprite resolution", "スプライトの最大解像度"),
+    ("Sprites en memoria", "Sprites kept in memory", "メモリ内のスプライト数"),
+    ("Revisar actividad cada", "Check activity every", "アクティビティの確認間隔"),
+    ("Partículas (corazones, notas, destellos)", "Particles (hearts, notes, sparkles)", "パーティクル (ハート・音符・きらめき)"),
+    ("Animaciones de varios cuadros", "Multi-frame animations", "複数フレームのアニメーション"),
+    ("RAM máxima de sprites", "Maximum sprite RAM", "スプライトの最大 RAM"),
+    ("Redibujos por segundo (media)", "Redraws per second (average)", "1秒あたりの再描画 (平均)"),
+    ("Estimación: 70 % del tiempo en reposo, 20 % en movimiento y 10 % durmiendo.", "Estimate: idle 70% of the time, moving 20% and sleeping 10%.", "見積もり：待機70%、動作20%、睡眠10%の場合。"),
+    ("Igual que Balanceado", "Same as Balanced", "「バランス」と同じ"),
+    ("{0} % menos que Balanceado", "{0}% less than Balanced", "「バランス」より{0}%少ない"),
+    ("{0} % más que Balanceado", "{0}% more than Balanced", "「バランス」より{0}%多い"),
+
+    // ---- Chibi Link page ----
+    ("El chibi de tu amigo aparece en tu pantalla, y el tuyo en la suya", "Your friend's chibi appears on your screen, and yours on theirs", "友だちのちびキャラがあなたの画面に、あなたのちびキャラが友だちの画面に現れます"),
+    ("Guardar cambios", "Save changes", "変更を保存"),
+    ("Cambios guardados", "Changes saved", "変更を保存しました"),
+    ("Conexión", "Connection", "接続"),
+    ("Activado", "On", "オン"),
+    ("Activar Chibi Link", "Turn on Chibi Link", "Chibi Link をオンにする"),
+    ("Tu apodo", "Your nickname", "ニックネーム"),
+    ("Código de emparejamiento (el mismo en los dos equipos)", "Pairing code (the same on both computers)", "ペアリングコード (両方のPCで同じもの)"),
+    ("Generar código", "Generate code", "コードを生成"),
+    ("Copiar", "Copy", "コピー"),
+    ("Código copiado", "Code copied", "コードをコピーしました"),
+    ("Compártelo solo con tu amigo: cifra de extremo a extremo todo lo que se envían.", "Share it only with your friend: it encrypts everything you send each other end to end.", "友だちだけに共有してください。このコードで、やり取りはすべてエンドツーエンドで暗号化されます。"),
+    ("Opciones avanzadas", "Advanced options", "詳細オプション"),
+    ("Servidor de retransmisión", "Relay server", "中継サーバー"),
+    ("Debe ser el mismo en los dos equipos. Vacío usa {0}", "It must be the same on both computers. Leave empty to use {0}", "両方のPCで同じものにしてください。空欄の場合は {0} を使います"),
+    ("Tu amigo", "Your friend", "友だち"),
+    ("Todavía no se ha conectado nadie con este código.", "Nobody has connected with this code yet.", "このコードではまだ誰も接続していません。"),
+    ("Personaje: {0}", "Character: {0}", "キャラクター：{0}"),
+    ("Se reconecta solo cuando los dos están en línea.", "It reconnects by itself when you are both online.", "ふたりともオンラインになると自動で再接続します。"),
+    ("Desconectar", "Disconnect", "切断"),
+    ("Olvidar conexión", "Forget connection", "接続情報を削除"),
+    ("Borra el código y el amigo recordado de este equipo", "Deletes the code and the remembered friend from this computer", "このPCからコードと友だちの記録を削除します"),
+    ("Conexión olvidada", "Connection forgotten", "接続情報を削除しました"),
+    ("Chibi Link en pausa; el código sigue guardado", "Chibi Link paused; your code is still saved", "Chibi Link を一時停止しました。コードは保存されています"),
+    ("Chibi Link activado", "Chibi Link is on", "Chibi Link をオンにしました"),
+
+    // ---- Gallery ----
+    ("Elige quién te acompaña y comparte tus personajes", "Choose who keeps you company and share your characters", "一緒に過ごすキャラクターを選んだり、共有したりできます"),
+    ("Lanzar chibi", "Launch chibi", "ちびキャラを起動"),
+    ("Importar .chibipack", "Import .chibipack", ".chibipack をインポート"),
+    ("Importar personaje", "Import character", "キャラクターをインポート"),
+    ("Todavía no hay personajes.", "There are no characters yet.", "キャラクターはまだいません。"),
+    ("Importa un .chibipack o crea uno desde tus dibujos.", "Import a .chibipack or create one from your drawings.", ".chibipack をインポートするか、自分の絵から作成しましょう。"),
+    ("por {0} · {1} sprites", "by {0} · {1} sprites", "作者：{0} · スプライト{1}枚"),
+    ("Activo", "Active", "使用中"),
+    ("Animado", "Animated", "アニメ付き"),
+    ("Caída alta", "High fall", "高所からの落下"),
+    ("Mostrar", "Show", "表示"),
+    ("Activar", "Use", "使う"),
+    ("Editar", "Edit", "編集"),
+    ("Exportar", "Export", "エクスポート"),
+    ("Guardar como .chibipack para compartir", "Save as a .chibipack to share", "共有用に .chibipack として保存"),
+
+    // ---- Poses ----
+    ("Reposo (idle)", "Idle", "待機 (idle)"),
+    ("Parpadeo", "Blink", "まばたき"),
+    ("Sentado", "Sitting", "座る"),
+    ("Saludo", "Wave", "手を振る"),
+    ("Caminar", "Walk", "歩く"),
+    ("Correr", "Run", "走る"),
+    ("Feliz", "Happy", "うれしい"),
+    ("Salto", "Jump", "ジャンプ"),
+    ("Guiño", "Wink", "ウインク"),
+    ("Tímido", "Shy", "照れる"),
+    ("Puchero", "Pout", "ふくれっ面"),
+    ("Enfadado", "Angry", "怒る"),
+    ("Sorpresa", "Surprised", "びっくり"),
+    ("Llanto", "Cry", "泣く"),
+    ("Dormir", "Sleep", "眠る"),
+    ("Relax", "Relax", "リラックス"),
+    ("Beber", "Drink", "飲む"),
+    ("Merienda", "Snack", "おやつ"),
+    ("Arrastrado", "Dragged", "つままれる"),
+    ("Caída", "Fall", "落下"),
+    ("Trepar", "Climb", "登る"),
+    ("Música", "Music", "音楽"),
+    ("Música intensa", "Music hype", "音楽ノリノリ"),
+    ("Palomitas", "Popcorn", "ポップコーン"),
+    ("Estudio", "Study", "勉強"),
+    ("Curioso", "Curious", "興味津々"),
+    ("Espiar", "Peek", "のぞき見"),
+    ("Gamer", "Gaming", "ゲーム"),
+    ("Baile", "Dance", "ダンス"),
+    ("Falta el sprite «idle»", "The “idle” sprite is missing", "「idle」スプライトがありません"),
+    ("Pausar", "Pause", "一時停止"),
+    ("Reproducir", "Play", "再生"),
+
+    // ---- Editor ----
+    ("Presentación", "Introduction", "登場"),
+    ("Despedida", "Goodbye", "お別れ"),
+    ("Caricias", "Petting", "なでなで"),
+    ("Al arrastrar", "When dragged", "つままれた時"),
+    ("Al despertar", "When waking up", "目覚めた時"),
+    ("Pillado espiando", "Caught peeking", "のぞき見がバレた時"),
+    ("Enfado", "Anger", "怒り"),
+    ("Té", "Tea", "お茶"),
+    ("character.toml tiene un error: {0}", "character.toml has an error: {0}", "character.toml にエラーがあります：{0}"),
+    ("No se pudo leer character.toml: {0}", "Couldn't read character.toml: {0}", "character.toml を読み込めませんでした：{0}"),
+    ("No se pudo crear la copia: {0}", "Couldn't create the backup: {0}", "バックアップを作成できませんでした：{0}"),
+    ("No se pudo guardar character.toml: {0}", "Couldn't save character.toml: {0}", "character.toml を保存できませんでした：{0}"),
+    ("«{0}» tiene cambios sin guardar. Guárdalos o descártalos primero.", "“{0}” has unsaved changes. Save or discard them first.", "「{0}」に未保存の変更があります。先に保存または破棄してください。"),
+    ("Procesando imagen…", "Processing image…", "画像を処理中…"),
+    ("Ajusta textos, poses y animaciones", "Adjust texts, poses and animations", "セリフ・ポーズ・アニメーションを調整"),
+    ("Elige un personaje de la galería para editarlo.", "Choose a character from the gallery to edit it.", "ギャラリーから編集するキャラクターを選んでください。"),
+    ("Ir a la galería", "Go to the gallery", "ギャラリーへ"),
+    ("Cambios sin guardar", "Unsaved changes", "未保存の変更があります"),
+    ("Todo guardado", "All saved", "すべて保存済み"),
+    ("Exportar .chibipack", "Export .chibipack", ".chibipack をエクスポート"),
+    ("Guarda los cambios antes de exportar", "Save your changes before exporting", "エクスポートの前に変更を保存してください"),
+    ("Datos", "Details", "情報"),
+    ("Frases", "Phrases", "セリフ"),
+    ("Poses y animación", "Poses and animation", "ポーズとアニメ"),
+    ("Nombre", "Name", "名前"),
+    ("Autor", "Author", "作者"),
+    ("Versión", "Version", "バージョン"),
+    ("Descripción", "Description", "説明"),
+    ("Tamaño inicial", "Initial size", "初期サイズ"),
+    ("Altura mínima para reaccionar a una caída", "Minimum height to react to a fall", "落下に反応する最低の高さ"),
+    ("La reacción se activa al añadir frases de «Caída alta» o una animación para esa pose.", "The reaction turns on when you add “High fall” phrases or an animation for that pose.", "「高所からの落下」のセリフか、そのポーズのアニメーションを追加すると反応するようになります。"),
+    ("Quitar", "Remove", "削除"),
+    ("Sin frases: el chibi no dirá nada en este momento.", "No phrases: the chibi won't say anything at this moment.", "セリフなし：この場面では何も話しません。"),
+    ("Añadir frase", "Add phrase", "セリフを追加"),
+    ("• tiene imagen propia; el resto usa una pose parecida.", "• has its own image; the others use a similar pose.", "• は専用の画像あり。それ以外は似たポーズを使います。"),
+    ("Quitar el fondo blanco de la imagen", "Remove the image's white background", "画像の白い背景を消す"),
+    ("Reemplazar imagen", "Replace image", "画像を差し替え"),
+    ("Subir imagen", "Add image", "画像を追加"),
+    ("Animación de varios cuadros", "Multi-frame animation", "複数フレームのアニメーション"),
+    ("Velocidad", "Speed", "速度"),
+    ("Añadir cuadro", "Add frame", "フレームを追加"),
+    ("Bajar", "Down", "下へ"),
+    ("Subir", "Up", "上へ"),
+    ("Añade al menos dos cuadros para que se mueva.", "Add at least two frames so it moves.", "動かすには2フレーム以上追加してください。"),
+    ("El personaje necesita un nombre", "The character needs a name", "キャラクターに名前を付けてください"),
+    ("No se pudo guardar el sprite: {0}", "Couldn't save the sprite: {0}", "スプライトを保存できませんでした：{0}"),
+    ("No se pudo leer la imagen {0}: {1}", "Couldn't read the image {0}: {1}", "画像 {0} を読み込めませんでした：{1}"),
+
+    // ---- Creator ----
+    ("Alegre", "Cheerful", "元気"),
+    ("Tsundere", "Tsundere", "ツンデレ"),
+    ("Relajada", "Chill", "のんびり"),
+    ("No se pudo leer la carpeta: {0}", "Couldn't read the folder: {0}", "フォルダーを読み込めませんでした：{0}"),
+    ("No se puede escribir en {0}: {1}", "Can't write to {0}: {1}", "{0} に書き込めません：{1}"),
+    ("No se pudo guardar {0}.png: {1}", "Couldn't save {0}.png: {1}", "{0}.png を保存できませんでした：{1}"),
+    ("Ya existe un personaje con el id «{0}»", "A character with the id “{0}” already exists", "ID「{0}」のキャラクターはすでに存在します"),
+    ("No se pudo crear el personaje: {0}", "Couldn't create the character: {0}", "キャラクターを作成できませんでした：{0}"),
+    ("Anónimo", "Anonymous", "名無しさん"),
+    ("Ninguna imagen tiene nombre de pose (idle.png, wave.png, dance_1.png…)", "No image is named after a pose (idle.png, wave.png, dance_1.png…)", "ポーズ名の付いた画像がありません (idle.png、wave.png、dance_1.png…)"),
+    ("{0} imágenes añadidas", "{0} images added", "画像を{0}枚追加しました"),
+    (", {0} ignoradas por su nombre", ", {0} skipped because of their name", "（{0}枚は名前が合わないため除外）"),
+    ("{0} dibujo(s) añadidos", "{0} drawing(s) added", "絵を{0}枚追加しました"),
+    ("Asistente guiado en 3 pasos — sin código ni terminal", "A guided 3-step wizard — no code, no terminal", "3ステップのかんたんガイド — コードもターミナルも不要"),
+    ("1. Identidad", "1. Identity", "1. プロフィール"),
+    ("2. Dibujos y fondo", "2. Drawings and background", "2. 絵と背景"),
+    ("3. Vista previa", "3. Preview", "3. プレビュー"),
+    ("Paso 1 · Dale identidad a tu chibi", "Step 1 · Give your chibi an identity", "ステップ1 · ちびキャラのプロフィール"),
+    ("Ponle un nombre y elige su estilo de frases. Podrás personalizar cada frase luego en el Editor.", "Give it a name and choose how it talks. You can customize every phrase later in the Editor.", "名前を付けて、話し方を選びましょう。セリフは後からエディターで自由に変更できます。"),
+    ("Nombre del personaje", "Character name", "キャラクターの名前"),
+    ("Autor (opcional)", "Author (optional)", "作者 (任意)"),
+    ("Descripción corta (opcional)", "Short description (optional)", "短い説明 (任意)"),
+    ("Personalidad inicial", "Starting personality", "最初の性格"),
+    ("Id de carpeta", "Folder id", "フォルダー ID"),
+    ("Escribe un nombre para continuar.", "Type a name to continue.", "続けるには名前を入力してください。"),
+    ("Siguiente: Añadir dibujos →", "Next: Add drawings →", "次へ：絵を追加 →"),
+    ("Paso 2 · Añade tus dibujos y limpia el fondo", "Step 2 · Add your drawings and clean the background", "ステップ2 · 絵を追加して背景をきれいに"),
+    ("Arrastra imágenes aquí (PNG, JPG o WebP), elige una carpeta completa o asigna poses una por una. Solo «Reposo (idle)» es obligatoria.", "Drop images here (PNG, JPG or WebP), choose a whole folder or set poses one by one. Only “Idle” is required.", "ここに画像 (PNG・JPG・WebP) をドロップするか、フォルダーごと選ぶか、ポーズを1つずつ設定してください。必須は「待機 (idle)」だけです。"),
+    ("Importar carpeta completa", "Import a whole folder", "フォルダーごとインポート"),
+    ("Carpeta con dibujos", "Folder with drawings", "絵の入ったフォルダー"),
+    ("Poses recomendadas", "Recommended poses", "おすすめのポーズ"),
+    ("Lista", "Ready", "準備OK"),
+    ("Obligatoria", "Required", "必須"),
+    ("Opcional", "Optional", "任意"),
+    ("Cambiar", "Change", "変更"),
+    ("Imágenes cargadas ({0})", "Loaded images ({0})", "読み込んだ画像 ({0})"),
+    ("Quitar fondos blancos automáticamente y centrar a 512×512", "Remove white backgrounds automatically and center at 512×512", "白い背景を自動で消して 512×512 の中央に配置する"),
+    ("← Anterior", "← Back", "← 戻る"),
+    ("Ver vista previa →", "See preview →", "プレビューを見る →"),
+    ("Limpiar y ver vista previa →", "Clean and see preview →", "背景を消してプレビュー →"),
+    ("Limpiando fondo y preparando sprites…", "Cleaning backgrounds and preparing sprites…", "背景を消してスプライトを準備中…"),
+    ("Añade al menos la pose «Reposo (idle)».", "Add at least the “Idle” pose.", "少なくとも「待機 (idle)」ポーズを追加してください。"),
+    ("Paso 3 · Vista previa y activar", "Step 3 · Preview and activate", "ステップ3 · プレビューして完成"),
+    ("Así se verá tu personaje ya recortado y centrado. Si todo se ve bien, créalo y aparecerá en tu escritorio.", "This is your character, cropped and centered. If it looks good, create it and it will appear on your desktop.", "切り抜いて中央に配置した姿です。問題なければ作成しましょう。デスクトップに現れます。"),
+    ("Escribe un nombre para el personaje.", "Type a name for the character.", "キャラクターの名前を入力してください。"),
+    ("← Volver a dibujos", "← Back to drawings", "← 絵に戻る"),
+    ("Crear y activar en mi escritorio", "Create and show on my desktop", "作成してデスクトップに表示"),
+    ("¡Creado y activo!", "Created and active!", "作成完了！"),
+    ("{0} ya está en tu escritorio y galería", "{0} is now on your desktop and in your gallery", "{0} がデスクトップとギャラリーに加わりました"),
+    ("Compartir como .chibipack", "Share as .chibipack", ".chibipack として共有"),
+    ("Editar frases y animaciones", "Edit phrases and animations", "セリフとアニメーションを編集"),
+    ("Crear otro", "Create another", "もう1つ作成"),
+
+    // ---- Errors ----
+    ("No se pudo leer settings.json: {0}", "Couldn't read settings.json: {0}", "settings.json を読み込めませんでした：{0}"),
+    ("No se pudo guardar settings.json: {0}", "Couldn't save settings.json: {0}", "settings.json を保存できませんでした：{0}"),
+    ("ya está abierto", "it is already open", "すでに起動しています"),
+    ("ya está abierto, pero no responde: {0}", "it is already open but not responding: {0}", "すでに起動していますが、応答がありません：{0}"),
+    ("No se pudo cerrar el chibi que ya estaba en pantalla", "Couldn't close the chibi that was already on screen", "画面にいるちびキャラを終了できませんでした"),
+    ("El chibi no llegó a iniciarse", "The chibi didn't start", "ちびキャラが起動しませんでした"),
+    ("No se pudo abrir Chibi Companion: {0}", "Couldn't open Chibi Companion: {0}", "Chibi Companion を開けませんでした：{0}"),
+    ("Enlace de descarga no válido", "Invalid download link", "ダウンロードリンクが無効です"),
+    ("No se pudo abrir el navegador: {0}", "Couldn't open the browser: {0}", "ブラウザーを開けませんでした：{0}"),
+    ("No se pudo leer la carpeta sprites/: {0}", "Couldn't read the sprites/ folder: {0}", "sprites/ フォルダーを読み込めませんでした：{0}"),
+    ("No se pudo guardar el .chibipack: {0}", "Couldn't save the .chibipack: {0}", ".chibipack を保存できませんでした：{0}"),
+    ("No se pudo instalar en {0}: {1}", "Couldn't install in {0}: {1}", "{0} にインストールできませんでした：{1}"),
+    ("ID no válido «{0}»: usa letras, números, guiones (máx. 64)", "Invalid id “{0}”: use letters, numbers and hyphens (64 at most)", "ID「{0}」は使えません。半角の英字・数字・ハイフンで64文字以内にしてください"),
+    ("No se pudo abrir: {0}", "Couldn't open it: {0}", "開けませんでした：{0}"),
+    ("No es un .chibipack válido: {0}", "Not a valid .chibipack: {0}", "有効な .chibipack ではありません：{0}"),
+    ("Demasiados archivos (máximo {0})", "Too many files ({0} at most)", "ファイルが多すぎます (最大{0}個)"),
+    ("Enlace simbólico no permitido: {0}", "Symbolic links are not allowed: {0}", "シンボリックリンクは使えません：{0}"),
+    ("Archivo no permitido en el pack: {0}", "File not allowed in the pack: {0}", "パックに含められないファイルです：{0}"),
+    ("El pack supera 32 MiB descomprimido", "The pack is larger than 32 MiB uncompressed", "パックの展開後サイズが 32 MiB を超えています"),
+    ("Falta pack_meta.json", "pack_meta.json is missing", "pack_meta.json がありません"),
+    ("Versión de formato {0} no compatible", "Unsupported format version {0}", "形式バージョン {0} には対応していません"),
+    ("El pack está dañado: la firma SHA-256 no coincide", "The pack is damaged: its SHA-256 doesn't match", "パックが破損しています：SHA-256 が一致しません"),
+    ("El número de sprites no coincide con pack_meta.json", "The number of sprites doesn't match pack_meta.json", "スプライトの数が pack_meta.json と一致しません"),
+    ("Falta el sprite obligatorio sprites/idle.png", "The required sprite sprites/idle.png is missing", "必須スプライト sprites/idle.png がありません"),
+    ("Nombre de sprite repetido: {0}", "Repeated sprite name: {0}", "スプライト名が重複しています：{0}"),
+    ("Imagen no válida {0}: {1}", "Invalid image {0}: {1}", "画像 {0} が無効です：{1}"),
+    ("Imagen demasiado grande: {0} ({1}×{2})", "Image too large: {0} ({1}×{2})", "画像が大きすぎます：{0} ({1}×{2})"),
+    ("Falta character.toml", "character.toml is missing", "character.toml がありません"),
+    ("character.toml no válido: {0}", "Invalid character.toml: {0}", "character.toml が無効です：{0}"),
+    ("Ruta no permitida en character.toml: {0}", "Path not allowed in character.toml: {0}", "character.toml に使えないパスがあります：{0}"),
+    ("La descarga está dañada (SHA-256 no coincide). No se cambió nada.", "The download is damaged (SHA-256 doesn't match). Nothing was changed.", "ダウンロードが破損しています (SHA-256 不一致)。何も変更していません。"),
+    ("{0} no incluye {1}. No se cambió nada.", "{0} doesn't include {1}. Nothing was changed.", "{0} に {1} がありません。何も変更していません。"),
+    ("Tamaño inesperado de {0}", "Unexpected size of {0}", "{0} のサイズが想定と異なります"),
+    ("{0} es más grande de lo anunciado", "{0} is larger than announced", "{0} が公表サイズより大きくなっています"),
+    ("No se pudo guardar la descarga: {0}", "Couldn't save the download: {0}", "ダウンロードを保存できませんでした：{0}"),
+    ("La descarga se interrumpió. Inténtalo de nuevo.", "The download was interrupted. Try again.", "ダウンロードが中断されました。もう一度お試しください。"),
+    ("No se pudo preparar la actualización: {0}", "Couldn't prepare the update: {0}", "アップデートを準備できませんでした：{0}"),
+    ("No se pudo abrir la actualización: {0}", "Couldn't open the update: {0}", "アップデートを開けませんでした：{0}"),
+    ("no contiene el programa", "it doesn't contain the program", "プログラムが含まれていません"),
+    ("tar terminó con error", "tar failed", "tar がエラーで終了しました"),
+    ("Ruta de instalación no válida", "Invalid install path", "インストール先のパスが無効です"),
+    ("{0} no es válido", "{0} is not valid", "{0} が無効です"),
+    ("Esta versión no incluye Chibi Studio. No se cambió nada.", "This version doesn't include Chibi Studio. Nothing was changed.", "このバージョンには Chibi Studio が含まれていません。何も変更していません。"),
+    ("No se pudo reemplazar el programa: {0}. Se conservó la versión anterior.", "Couldn't replace the program: {0}. The previous version was kept.", "プログラムを置き換えられませんでした：{0}。以前のバージョンのままです。"),
+    ("Actualizado, pero no se pudo reiniciar: {0}", "Updated, but it couldn't restart: {0}", "更新しましたが、再起動できませんでした：{0}"),
+    ("URL de descarga no válida", "Invalid download URL", "ダウンロード URL が無効です"),
+    ("Error de red: {0}", "Network error: {0}", "ネットワークエラー：{0}"),
+    ("No se pudo iniciar la descarga", "Couldn't start the download", "ダウンロードを開始できませんでした"),
+    ("No se pudo conectar con el servidor", "Couldn't connect to the server", "サーバーに接続できませんでした"),
+    ("No se pudo crear la petición de descarga", "Couldn't create the download request", "ダウンロード要求を作成できませんでした"),
+    ("Redirección sin destino", "Redirect without a destination", "リダイレクト先がありません"),
+    ("El servidor no pudo entregar la descarga", "The server couldn't deliver the download", "サーバーがダウンロードを提供できませんでした"),
+    ("El servidor respondió {0}", "The server answered {0}", "サーバーの応答：{0}"),
+    ("La descarga apunta a un servidor no permitido", "The download points to a server that isn't allowed", "許可されていないサーバーへのダウンロードです"),
+    ("Demasiadas redirecciones", "Too many redirects", "リダイレクトが多すぎます"),
+    ("El código de emparejamiento es muy corto (mínimo 16 caracteres).", "The pairing code is too short (at least 16 characters).", "ペアリングコードが短すぎます (16文字以上)。"),
+    ("La URL está vacía.", "The URL is empty.", "URL が空です。"),
+    ("Por seguridad, las URLs deben empezar con https:// (o webcal://)", "For safety, URLs must start with https:// (or webcal://)", "安全のため、URL は https:// (または webcal://) で始まる必要があります"),
+    ("Host no permitido por seguridad (red local/privada bloqueada).", "Host not allowed for safety (local and private networks are blocked).", "安全のため、このホストは使えません (ローカル・プライベートネットワークは禁止)。"),
+
+    // ---- What the companion says ----
+    ("¡Nueva versión {0} disponible!", "New version {0} available!", "新しいバージョン {0} が出たよ！"),
+    ("¡A enfocarnos!", "Let's focus!", "集中しよう！"),
+    ("¡A enfocarnos {0} min!", "Let's focus for {0} min!", "{0}分間、集中しよう！"),
+    ("¡Descanso de {0} min!", "{0} min break!", "{0}分休憩しよう！"),
+    ("¡Temporizador listo!", "Timer set!", "タイマーをセットしたよ！"),
+    ("¡Tiempo en marcha!", "The clock is running!", "計測スタート！"),
+    ("¡Tiempo terminado!", "Time's up!", "時間だよ！"),
+    ("¡Buen trabajo~!", "Good job~!", "おつかれさま〜！"),
+    ("PAUSADO", "PAUSED", "一時停止"),
+    ("ENFOQUE", "FOCUS", "集中"),
+    ("DESCANSO", "BREAK", "休憩"),
+    ("LISTO", "DONE", "完了"),
+    ("TEMPORIZADOR", "TIMER", "タイマー"),
+    ("TIEMPO", "TIME", "経過時間"),
+    ("Ritmo: {0}", "Pace: {0}", "ペース：{0}"),
+    ("Sniff... ¿por qué eres así?", "Sniff... why are you like this?", "ぐすん…なんでそんなことするの？"),
+    ("¡Ey, me mareaste!", "Hey, you made me dizzy!", "もう、目が回っちゃった！"),
+    ("Hoy: {0}", "Today: {0}", "今日：{0}"),
+    ("En {0} min: {1}", "In {0} min: {1}", "{0}分後：{1}"),
+    ("¡Ahora! {0}", "Now! {0}", "今だよ！{0}"),
+    ("{0} personajes cargados", "{0} characters loaded", "キャラクターを{0}体読み込んだよ"),
+    ("Tema: {0}", "Theme: {0}", "テーマ：{0}"),
+    ("Alarma: {0}", "Alarm: {0}", "アラーム：{0}"),
+    ("Gravedad activada", "Gravity on", "重力オン"),
+    ("Gravedad desactivada", "Gravity off", "重力オフ"),
+    ("¡Inicio automático activado!", "Autostart on!", "自動起動をオンにしたよ！"),
+    ("Inicio automático desactivado", "Autostart off", "自動起動をオフにしたよ"),
+    ("Buscando a {0}...", "Looking for {0}...", "{0} を探しています…"),
+    ("¡Chibi Link reconectando!", "Chibi Link is reconnecting!", "Chibi Link を再接続中！"),
+    ("Online pausado (conexión guardada)", "Online paused (connection saved)", "オンラインを一時停止 (接続情報は保存済み)"),
+    ("Mensaje enviado~", "Message sent~", "メッセージを送ったよ〜"),
+    ("No se pudo enviar (sin red)", "Couldn't send it (no network)", "送れなかった… (ネットワークなし)"),
+    ("¡Calendario vinculado!", "Calendar linked!", "カレンダーを連携したよ！"),
+    ("¡Archivo .ics importado!", ".ics file imported!", ".ics ファイルを読み込んだよ！"),
+    ("¡Fecha guardada!", "Date saved!", "日付を保存したよ！"),
+    ("Calendarios .ics limpiados", "Linked calendars removed", "連携カレンダーを解除したよ"),
+    ("¡Chibi Link conectado!", "Chibi Link connected!", "Chibi Link につながったよ！"),
+    ("Espera un momento...", "Wait a moment...", "ちょっと待ってね…"),
+    ("¡Sonido personalizado guardado!", "Custom sound saved!", "カスタム音声を保存したよ！"),
+    ("Esperando conexión del otro chibi...", "Waiting for the other chibi...", "相手のちびキャラを待っています…"),
+    ("Conexión anterior olvidada", "Previous connection forgotten", "前回の接続情報を削除したよ"),
+
+    // ---- Activities: Chibi Link always sends them in Spanish, translated when shown ----
+    ("En Pomodoro (No molestar)", "In a Pomodoro (Do not disturb)", "ポモドーロ中 (おやすみモード)"),
+    ("En descanso de Pomodoro", "On a Pomodoro break", "ポモドーロ休憩中"),
+    ("Con temporizador activo", "Timer running", "タイマー作動中"),
+    ("Estudiando con cronómetro", "Studying with a stopwatch", "ストップウォッチで勉強中"),
+    ("Jugando", "Gaming", "ゲーム中"),
+    ("Escuchando música", "Listening to music", "音楽を聴いています"),
+    ("Viendo algo", "Watching something", "動画を視聴中"),
+    ("Chateando", "Chatting", "チャット中"),
+    ("Estudiando / Trabajando", "Studying / Working", "勉強・作業中"),
+    ("Tomando una siestita", "Taking a nap", "お昼寝中"),
+    ("Bailando", "Dancing", "ダンス中"),
+    ("Disponible", "Available", "オンライン"),
+    ("Estudiando", "Studying", "勉強中"),
+    ("Descanso", "Break", "休憩中"),
+    ("Temporizador", "Timer", "タイマー"),
+    ("Siesta", "Nap", "お昼寝"),
+    ("Amigo", "Friend", "友だち"),
+
+    // ---- Companion menus ----
+    ("Cambiar personaje", "Change character", "キャラクターを変更"),
+    ("Estudio y reloj", "Study and timers", "勉強とタイマー"),
+    ("Tema y paleta", "Theme and palette", "テーマと配色"),
+    ("Gestos y poses", "Gestures and poses", "しぐさとポーズ"),
+    ("Tamaño del chibi", "Chibi size", "ちびキャラのサイズ"),
+    ("Tamaño: {0} px", "Size: {0} px", "サイズ：{0} px"),
+    ("Gravedad: Sí", "Gravity: On", "重力：オン"),
+    ("Gravedad: No", "Gravity: Off", "重力：オフ"),
+    ("Auto-inicio: Sí", "Autostart: On", "自動起動：オン"),
+    ("Auto-inicio: No", "Autostart: Off", "自動起動：オフ"),
+    ("Volver a la esquina", "Back to the corner", "すみっこに戻る"),
+    ("Salir", "Quit", "終了"),
+    ("< Volver", "< Back", "< 戻る"),
+    ("Recargar personajes", "Reload characters", "キャラクターを再読み込み"),
+    ("Pomodoro (Enfoque + DND)", "Pomodoro (Focus + DND)", "ポモドーロ (集中＋通知オフ)"),
+    ("Cronómetro", "Stopwatch", "ストップウォッチ"),
+    ("Reanudar", "Resume", "再開"),
+    ("Reiniciar", "Restart", "リセット"),
+    ("Detener estudio", "Stop studying", "勉強モードを終了"),
+    ("Saludar", "Wave", "手を振る"),
+    ("Bailar", "Dance", "踊る"),
+    ("Modo gamer", "Gamer mode", "ゲームモード"),
+    ("Pequeño (150 px)", "Small (150 px)", "小 (150 px)"),
+    ("Normal (195 px)", "Normal (195 px)", "標準 (195 px)"),
+    ("Grande (240 px)", "Large (240 px)", "大 (240 px)"),
+    ("Extra grande (280 px)", "Extra large (280 px)", "特大 (280 px)"),
+    ("Abrir carpeta characters/", "Open the characters/ folder", "characters/ フォルダーを開く"),
+    ("personalizado", "custom", "カスタム"),
+    ("Personalizado ({0})", "Custom ({0})", "カスタム ({0})"),
+    ("Elegir archivo (.wav / .mp3)...", "Choose file (.wav / .mp3)...", "ファイルを選ぶ (.wav / .mp3)..."),
+    ("Probar sonido actual", "Test the current sound", "現在の音を試聴"),
+    ("Volumen suave (40%)", "Low volume (40%)", "音量：小 (40%)"),
+    ("Volumen normal (75%)", "Normal volume (75%)", "音量：中 (75%)"),
+    ("Volumen alto (100%)", "High volume (100%)", "音量：大 (100%)"),
+    ("Iniciar ({0} / {1} min)", "Start ({0} / {1} min)", "開始 ({0} / {1} 分)"),
+    ("Corto (15 / 3 min)", "Short (15 / 3 min)", "短め (15 / 3 分)"),
+    ("Clásico (25 / 5 min)", "Classic (25 / 5 min)", "定番 (25 / 5 分)"),
+    ("Intenso (50 / 10 min)", "Intense (50 / 10 min)", "じっくり (50 / 10 分)"),
+    ("Personalizar tiempos...", "Customize times...", "時間をカスタマイズ..."),
+    ("5 minutos", "5 minutes", "5分"),
+    ("10 minutos", "10 minutes", "10分"),
+    ("15 minutos", "15 minutes", "15分"),
+    ("30 minutos", "30 minutes", "30分"),
+    ("Tiempo personalizado...", "Custom time...", "時間を指定..."),
+    ("Cronómetro (00:00)", "Stopwatch (00:00)", "ストップウォッチ (00:00)"),
+    ("Pausar (o clic en el chibi)", "Pause (or click the chibi)", "一時停止 (ちびキャラをクリックでも可)"),
+    ("Reanudar (o clic en el chibi)", "Resume (or click the chibi)", "再開 (ちびキャラをクリックでも可)"),
+    ("Reiniciar reloj", "Restart the clock", "時計をリセット"),
+    ("Cerrar modo estudio", "Close study mode", "勉強モードを閉じる"),
+    ("Modo No Molestar en Pomodoro", "Do Not Disturb during Pomodoro", "ポモドーロ中は通知をオフ"),
+    ("Ver próximos eventos", "See upcoming events", "今後の予定を見る"),
+    ("Vincular Google Calendar...", "Link Google Calendar...", "Google カレンダーを連携..."),
+    ("Vincular Outlook / iCloud / otro...", "Link Outlook / iCloud / other...", "Outlook / iCloud / その他を連携..."),
+    ("Importar archivo .ics local...", "Import a local .ics file...", "ローカルの .ics を読み込む..."),
+    ("Agregar fecha importante...", "Add an important date...", "大切な日を追加..."),
+    ("Recordatorios activos", "Reminders on", "リマインダーを有効にする"),
+    ("Quitar calendarios vinculados", "Remove linked calendars", "連携カレンダーを解除"),
+    ("Conectado (esperando amigo...)", "Connected (waiting for a friend...)", "接続済み (友だちを待っています...)"),
+    ("Apagado (último: {0})", "Off (last: {0})", "オフ (前回：{0})"),
+    ("Desconectado (sin tráfico)", "Disconnected (no traffic)", "未接続 (通信なし)"),
+    ("Modo online encendido ({0})", "Online mode on ({0})", "オンライン ({0})"),
+    ("Modo online encendido (auto-reconectar)", "Online mode on (reconnects by itself)", "オンライン (自動再接続)"),
+    ("Reconectar con {0} (Encender online)", "Reconnect with {0} (go online)", "{0} と再接続 (オンラインにする)"),
+    ("Encender online (última conexión)", "Go online (last connection)", "オンラインにする (前回の接続)"),
+    ("Enviar mensaje al otro chibi...", "Send the other chibi a message...", "相手のちびキャラにメッセージ..."),
+    ("Generar código nuevo...", "Generate a new code...", "新しいコードを生成..."),
+    ("Conectar con código / otro amigo...", "Connect with a code / another friend...", "コードで接続 / 別の友だち..."),
+    ("Acerca de la conexión y seguridad...", "About the connection and security...", "接続とセキュリティについて..."),
+    ("Olvidar última conexión", "Forget the last connection", "前回の接続情報を削除"),
+    ("Saltar de alegría", "Jump for joy", "喜んでジャンプ"),
+    ("Muy feliz", "Very happy", "とてもうれしい"),
+    ("Guiño / pose coqueta", "Wink / flirty pose", "ウインク / おちゃめポーズ"),
+    ("Sonrojarse (tímida)", "Blush (shy)", "照れる"),
+    ("Hacer puchero", "Pout", "ふくれる"),
+    ("Enojarse", "Get angry", "怒る"),
+    ("Triste / llorar", "Sad / cry", "悲しい / 泣く"),
+    ("Tomar té", "Drink tea", "お茶を飲む"),
+    ("Comer galleta", "Eat a cookie", "クッキーを食べる"),
+    ("Acostarse relajada", "Lie down and relax", "ごろんとくつろぐ"),
+    ("Tomar siestita", "Take a nap", "お昼寝する"),
+    ("Dar un paseo", "Go for a walk", "お散歩する"),
+    ("Correr rápido", "Run fast", "走り回る"),
+    ("Audífonos (música)", "Headphones (music)", "ヘッドホン (音楽)"),
+    ("Sentarse con palomitas", "Sit with popcorn", "ポップコーンを食べながら座る"),
+    ("Espiar chat", "Peek at the chat", "チャットをのぞく"),
+    ("Pose de estudio", "Study pose", "勉強ポーズ"),
+    ("Pequeña (145 px)", "Small (145 px)", "小 (145 px)"),
+    ("Mediana (190 px)", "Medium (190 px)", "中 (190 px)"),
+    ("Grande (235 px)", "Large (235 px)", "大 (235 px)"),
+    ("Extra grande (285 px)", "Extra large (285 px)", "特大 (285 px)"),
+    ("Tema y paleta de color", "Theme and color palette", "テーマと配色"),
+    ("Sonidos y alarmas", "Sounds and alarms", "サウンドとアラーム"),
+    ("Calendario y fechas", "Calendar and dates", "カレンダーと日付"),
+    ("Chibi Link (Conectar otro PC)", "Chibi Link (connect another PC)", "Chibi Link (別のPCと接続)"),
+    ("Gestos y acciones", "Gestures and actions", "しぐさと行動"),
+    ("Detectar música", "Detect music", "音楽を検出"),
+    ("Detectar juegos, series y estudio", "Detect games, shows and study", "ゲーム・動画・勉強を検出"),
+    ("Movimiento automático", "Move by itself", "自動で動く"),
+    ("Siempre encima", "Always on top", "常に手前に表示"),
+    ("Gravedad al borde", "Gravity to the edge", "画面の下に落ちる重力"),
+    ("Mensajitos bonitos", "Cute little messages", "かわいいひとこと"),
+    ("Iniciar con Windows", "Start with Windows", "Windows と同時に起動"),
+    ("Tamaño", "Size", "サイズ"),
+    ("Despedirse y cerrar", "Say goodbye and close", "お別れして閉じる"),
+    ("Responder a {0}...", "Reply to {0}...", "{0} に返信..."),
+    ("Traer junto a mi chibi", "Bring next to my chibi", "自分のちびキャラのそばに呼ぶ"),
+    ("Desconectar Chibi Link", "Disconnect Chibi Link", "Chibi Link を切断"),
+    ("Chibi Companion — {0} (Clic derecho para menú)", "Chibi Companion — {0} (right-click for menu)", "Chibi Companion — {0} (右クリックでメニュー)"),
+
+    // ---- Companion dialogs (Windows) ----
+    ("Entendido", "Got it", "OK"),
+    ("Cancelar", "Cancel", "キャンセル"),
+    ("Personalizar Pomodoro", "Customize Pomodoro", "ポモドーロをカスタマイズ"),
+    ("Define tus minutos de enfoque y descanso. Se guardan automáticamente.", "Set your focus and break minutes. They are saved automatically.", "集中と休憩の時間 (分) を設定します。自動で保存されます。"),
+    ("Minutos de enfoque (1–180):", "Focus minutes (1–180):", "集中時間・分 (1〜180)："),
+    ("Minutos de descanso (1–60):", "Break minutes (1–60):", "休憩時間・分 (1〜60)："),
+    ("Iniciar Pomodoro", "Start Pomodoro", "ポモドーロを開始"),
+    ("Temporizador personalizado", "Custom timer", "カスタムタイマー"),
+    ("Escribe los minutos (ej. 15) o el formato MM:SS (ej. 02:30).", "Type the minutes (e.g. 15) or use MM:SS (e.g. 02:30).", "分 (例：15) または MM:SS 形式 (例：02:30) で入力してください。"),
+    ("Duración del temporizador:", "Timer length:", "タイマーの長さ："),
+    ("Iniciar", "Start", "開始"),
+    ("1. Pulsa «Abrir Google Calendar» para ir directo a tus ajustes.\n2. En el panel izquierdo elige tu calendario y baja a «Integrar el calendario».\n3. Copia «Dirección secreta en formato iCal» y pégala abajo (solo lectura):", "1. Press “Open Google Calendar” to go straight to your settings.\n2. Choose your calendar on the left and scroll down to “Integrate calendar”.\n3. Copy “Secret address in iCal format” and paste it below (read-only):", "1.「Google カレンダーを開く」を押して設定画面へ移動します。\n2. 左側でカレンダーを選び、「カレンダーの統合」まで下へ進みます。\n3.「iCal 形式の非公開 URL」をコピーして下に貼り付けます (読み取り専用)："),
+    ("Vincular Google Calendar", "Link Google Calendar", "Google カレンダーを連携"),
+    ("Enlace iCal de Google Calendar (https://...basic.ics):", "Google Calendar iCal link (https://...basic.ics):", "Google カレンダーの iCal リンク (https://...basic.ics)："),
+    ("Vincular", "Link", "連携"),
+    ("Abrir Google Calendar", "Open Google Calendar", "Google カレンダーを開く"),
+    ("Compatible con Outlook, Apple iCloud, Nextcloud, Proton, Canvas o Moodle.\nEn Outlook: Configuración → Calendario → Calendarios compartidos → Publicar un calendario (ICS).\nAcepta enlaces https:// y webcal:// (solo lectura, sin contraseñas):", "Works with Outlook, Apple iCloud, Nextcloud, Proton, Canvas or Moodle.\nIn Outlook: Settings → Calendar → Shared calendars → Publish a calendar (ICS).\nAccepts https:// and webcal:// links (read-only, no passwords):", "Outlook、Apple iCloud、Nextcloud、Proton、Canvas、Moodle に対応。\nOutlook の場合：設定 → 予定表 → 共有の予定表 → 予定表を公開する (ICS)。\nhttps:// と webcal:// のリンクが使えます (読み取り専用・パスワード不要)："),
+    ("Vincular Outlook / iCloud / otro (.ics)", "Link Outlook / iCloud / other (.ics)", "Outlook / iCloud / その他を連携 (.ics)"),
+    ("Enlace del calendario (https:// o webcal://):", "Calendar link (https:// or webcal://):", "カレンダーのリンク (https:// または webcal://)："),
+    ("Abrir Outlook", "Open Outlook", "Outlook を開く"),
+    ("Archivos de calendario (*.ics)", "Calendar files (*.ics)", "カレンダーファイル (*.ics)"),
+    ("Archivos de audio (*.wav;*.mp3;*.wma)", "Audio files (*.wav;*.mp3;*.wma)", "音声ファイル (*.wav;*.mp3;*.wma)"),
+    ("Todos los archivos (*.*)", "All files (*.*)", "すべてのファイル (*.*)"),
+    ("Seleccionar archivo de calendario (.ics)", "Choose a calendar file (.ics)", "カレンダーファイルを選択 (.ics)"),
+    ("Seleccionar sonido personalizado para alarmas", "Choose a custom alarm sound", "カスタムアラーム音を選択"),
+    ("Agregar fecha importante", "Add an important date", "大切な日を追加"),
+    ("Usa AAAA-MM-DD para una fecha específica o MM-DD para recordatorios anuales (cumpleaños/aniversarios).", "Use YYYY-MM-DD for a specific date or MM-DD for yearly reminders (birthdays/anniversaries).", "特定の日は YYYY-MM-DD、毎年の記念日 (誕生日など) は MM-DD で入力してください。"),
+    ("Fecha (AAAA-MM-DD o MM-DD):", "Date (YYYY-MM-DD or MM-DD):", "日付 (YYYY-MM-DD または MM-DD)："),
+    ("Título del recordatorio:", "Reminder title:", "リマインダーのタイトル："),
+    ("Guardar fecha", "Save date", "日付を保存"),
+    ("Comparte este código secreto con tu amigo (Ctrl+C en el campo de abajo) para ver qué está haciendo su chibi y enviarse mensajes privados.", "Share this secret code with your friend (Ctrl+C in the field below) to see what their chibi is doing and send each other private messages.", "この秘密のコードを友だちに共有すると (下の欄で Ctrl+C)、相手のちびキャラの様子を見たり、プライベートメッセージを送り合ったりできます。"),
+    ("Conectar con otro PC — Chibi Link", "Connect to another PC — Chibi Link", "別のPCと接続 — Chibi Link"),
+    ("Tu apodo visible:", "Your visible nickname:", "表示されるニックネーム："),
+    ("Código secreto compartido:", "Shared secret code:", "共有する秘密のコード："),
+    ("Conectar", "Connect", "接続"),
+    ("El mensaje aparecerá en la burbuja del chibi de {0} (máximo 160 caracteres).", "The message will appear in {0}'s chibi bubble (160 characters at most).", "メッセージは {0} のちびキャラの吹き出しに表示されます (最大160文字)。"),
+    ("Enviar mensaje al otro chibi", "Send the other chibi a message", "相手のちびキャラにメッセージを送る"),
+    ("Tu mensaje:", "Your message:", "メッセージ："),
+    ("Enviar", "Send", "送信"),
+    ("tu amigo", "your friend", "友だち"),
+    ("Calendario y fechas importantes", "Calendar and important dates", "カレンダーと大切な日"),
+    ("Enlace no válido", "Invalid link", "リンクが無効です"),
+    ("Formato de fecha inválido", "Invalid date format", "日付の形式が正しくありません"),
+    ("Usa AAAA-MM-DD (ej. 2026-08-15) o MM-DD para fechas anuales (ej. 12-25).", "Use YYYY-MM-DD (e.g. 2026-08-15) or MM-DD for yearly dates (e.g. 12-25).", "YYYY-MM-DD (例：2026-08-15)、毎年の日付は MM-DD (例：12-25) で入力してください。"),
+    ("Código inválido", "Invalid code", "コードが無効です"),
+    ("Seguridad y privacidad de Chibi Link", "Chibi Link security and privacy", "Chibi Link のセキュリティとプライバシー"),
+    ("Cómo funciona Chibi Link (100% gratis, rápido y seguro):\n\n• Tiempo real vía WebSocket TLS 1.3 (wss://ntfy.sh): entrega mensajes en ~100–250 ms sin abrir puertos ni exponer jamás tu IP.\n• Cifrado real de extremo a extremo (ChaCha20-Poly1305): cada mensaje y estado se cifra en tu PC antes de salir usando tu código secreto aleatorio de 160 bits.\n• Protección anti-replay + cero mensajes perdidos: nonce único por paquete, cursor automático de reconexión y confirmación real de entrega.\n• Privacidad por diseño: solo comparte estados generales (ej. «Jugando», «En Pomodoro»), nunca títulos de ventanas ni archivos privados.\n• Eficiencia total: 0.00% CPU en reposo; desconectado consume 0 hilos y 0 tráfico de red.",
+     "How Chibi Link works (100% free, fast and secure):\n\n• Real time over WebSocket TLS 1.3 (wss://ntfy.sh): delivers messages in ~100–250 ms without opening ports or ever exposing your IP.\n• True end-to-end encryption (ChaCha20-Poly1305): every message and status is encrypted on your PC before it leaves, using your random 160-bit secret code.\n• Replay protection and no lost messages: a unique nonce per packet, an automatic reconnection cursor and real delivery confirmation.\n• Private by design: it only shares general statuses (e.g. “Gaming”, “In a Pomodoro”), never window titles or private files.\n• Fully efficient: 0.00% CPU when idle; while disconnected it uses 0 threads and 0 network traffic.",
+     "Chibi Link のしくみ (完全無料・高速・安全)：\n\n• WebSocket TLS 1.3 (wss://ntfy.sh) によるリアルタイム通信：ポート開放も IP の公開もなしに、約100〜250 ms でメッセージが届きます。\n• 本物のエンドツーエンド暗号化 (ChaCha20-Poly1305)：メッセージと状態は、ランダムな160ビットの秘密コードを使い、送信前にあなたのPCで暗号化されます。\n• リプレイ攻撃対策とメッセージ欠落ゼロ：パケットごとに固有の nonce、自動再接続カーソル、確実な配信確認。\n• プライバシー重視の設計：共有するのは大まかな状態 (例：「ゲーム中」「ポモドーロ中」) だけ。ウィンドウ名や個人のファイルは決して送りません。\n• 徹底した省エネ：待機中の CPU は 0.00%。未接続時はスレッドも通信もゼロです。"),
+    ("No hay eventos próximos en los siguientes 60 días.\n\nAgrega una URL .ics (Google Calendar, Outlook, iCloud, Nextcloud) o una fecha importante desde el menú.", "There are no events in the next 60 days.\n\nAdd an .ics URL (Google Calendar, Outlook, iCloud, Nextcloud) or an important date from the menu.", "今後60日間に予定はありません。\n\nメニューから .ics の URL (Google カレンダー、Outlook、iCloud、Nextcloud) または大切な日を追加してください。"),
+    ("Próximos eventos y fechas importantes:\n\n", "Upcoming events and important dates:\n\n", "今後の予定と大切な日：\n\n"),
+    ("HOY", "TODAY", "今日"),
+    ("MAÑANA", "TOMORROW", "明日"),
+    ("En {0} días ({1}/{2})", "In {0} days ({2}/{1})", "{0}日後 ({2}/{1})"),
+    ("• {0} a las {1} — {2}\n", "• {0} at {1} — {2}\n", "• {0} {1} — {2}\n"),
+
+    // ---- Default phrases of a character without its own ----
+    ("¡Hola! Agrega personajes en characters/", "Hi! Add characters in characters/", "こんにちは！characters/ にキャラクターを追加してね"),
+    ("Clic derecho → Abrir carpeta characters/", "Right-click → Open the characters/ folder", "右クリック → characters/ フォルダーを開く"),
+    ("¡Holaa! ¡Ya llegué!", "Hiii! I'm here!", "やっほー！来たよ！"),
+    ("¡Holi~! Lista para acompañarte", "Hey hey~! Ready to keep you company", "はろ〜！一緒にいるね"),
+    ("¡Hola! Qué gusto verte~", "Hi! So good to see you~", "こんにちは！会えてうれしいな〜"),
+    ("¡Adiós~! ¡Nos vemos pronto!", "Bye~! See you soon!", "ばいばい〜！またすぐ会おうね！"),
+    ("¡Hasta luego~! ¡Cuídate!", "See you later~! Take care!", "またね〜！元気でね！"),
+    ("¡Bye bye~!", "Bye bye~!", "ばいば〜い！"),
+    ("¡Holaa~!", "Hiii~!", "やっほ〜！"),
+    ("¡Aquí estoy!", "Here I am!", "ここにいるよ！"),
+    ("¡Ánimo hoy!", "You've got this today!", "今日もがんばろう！"),
+    ("¡Jeje~!", "Hehe~!", "えへへ〜！"),
+    ("¡Yaaay!", "Yaaay!", "やったー！"),
+    ("¡Tú puedes!", "You can do it!", "きみならできる！"),
+    ("¡Con estilo!", "With style!", "キマってるでしょ！"),
+    ("Todo bajo control~", "Everything under control~", "ぜんぶおまかせ〜"),
+    ("Obvio~ :3", "Obviously~ :3", "とうぜん〜 :3"),
+    ("¡A bailar!", "Let's dance!", "踊ろう！"),
+    ("¡Vibing~!", "Vibing~!", "ノリノリ〜！"),
+    ("¡Ritmito!", "Feel the beat!", "リズムにのって！"),
+    ("¡Jeje, cosquillas!", "Hehe, that tickles!", "えへへ、くすぐったい！"),
+    ("¡Aww, gracias!", "Aww, thank you!", "わぁ、ありがとう！"),
+    ("¡Más mimos~!", "More cuddles~!", "もっとなでて〜！"),
+    ("¡Ey, cuidado!", "Hey, careful!", "わっ、気をつけて！"),
+    ("¡Estoy volando!", "I'm flying!", "飛んでる！"),
+    ("¡Wiii~!", "Wheee~!", "ひゃっほ〜！"),
+    ("Mmm... ¡ya desperté!", "Mmm... I'm awake!", "んん…起きたよ！"),
+    ("¡Ups, me dormí!", "Oops, I fell asleep!", "あっ、寝ちゃってた！"),
+    ("¡Ups, me atrapaste!", "Oops, you caught me!", "あっ、見つかっちゃった！"),
+    ("¡Yo no vi nada~!", "I didn't see anything~!", "なにも見てないよ〜！"),
+    ("¡Solo miraba un poquito!", "I was only peeking a little!", "ちょっと見てただけ！"),
+    ("¡Oye, deja de picarme tanto!", "Hey, stop poking me so much!", "ねえ、つつきすぎ！"),
+    ("¡Ya basta, qué travieso!", "Enough, you rascal!", "もうやめて、いたずらっ子！"),
+    ("¡Hmph! ¡Me vas a marear!", "Hmph! You'll make me dizzy!", "ふんっ！目が回っちゃうよ！"),
+    ("Hmph... no me hagas eso~", "Hmph... don't do that to me~", "むぅ…そんなことしないで〜"),
+    ("Mmmph... ¡qué malo!", "Mmmph... so mean!", "むぅ…いじわる！"),
+    ("¡Hazme caso bien~!", "Pay attention to me~!", "ちゃんとかまってよ〜！"),
+    ("¡Mmm, qué rica galleta!", "Mmm, what a tasty cookie!", "ん〜、このクッキーおいしい！"),
+    ("¡Hora de la merienda~!", "Snack time~!", "おやつの時間〜！"),
+    ("Un tecito caliente~", "A nice hot tea~", "あったかいお茶〜"),
+    ("¡Qué paz y calma~!", "So calm and peaceful~!", "落ち着くなぁ〜！"),
+    ("No te acostumbres, solo pasé a vigilar que trabajes.", "Don't get used to it, I only came to make sure you work.", "勘違いしないで。サボってないか見に来ただけだから。"),
+    ("Hmph... ya llegué. A lo tuyo.", "Hmph... I'm here. Get on with it.", "ふん…来てあげたわよ。続けて。"),
+    ("Me voy. Más te vale descansar.", "I'm leaving. You'd better get some rest.", "帰るわ。ちゃんと休みなさいよ。"),
+    ("Hmph... nos vemos luego.", "Hmph... see you later.", "ふん…またね。"),
+    ("Nada mal... te doy crédito esta vez.", "Not bad... I'll give you credit this time.", "悪くないわね…今回は認めてあげる。"),
+    ("¡Tsk! Quita esa mano... bueno, solo un segundo.", "Tsk! Move that hand... fine, just for a second.", "ちょっと！手をどけて…まあ、少しだけなら。"),
+    ("¡Suéltame! ¡No me levantes así!", "Let go! Don't pick me up like that!", "離して！そんなふうに持ち上げないで！"),
+    ("¡Tsk! Aterrizaje limpio... pero no vuelvas a soltarme tan alto.", "Tsk! Clean landing... but never drop me from that high again.", "ちっ、着地は完璧…でももう、あんな高さから落とさないで。"),
+    ("Hola~ sin prisas, hoy vamos paso a paso.", "Hi~ no rush, one step at a time today.", "やあ〜。今日もゆっくりいこうね。"),
+    ("Lista para acompañarte en calma.", "Ready to keep you calm company.", "のんびり一緒にいるね。"),
+    ("Descansa bien, nos vemos pronto~", "Rest well, see you soon~", "ゆっくり休んでね。またね〜"),
+    ("Qué buen ritmo llevas~", "You're going at a great pace~", "いい調子だね〜"),
+    ("Mmm... qué relajante~", "Mmm... so relaxing~", "ん〜…癒やされる〜"),
+    ("Oye, despacio que me mareo~", "Hey, slowly, I get dizzy~", "ねえ、ゆっくり…目が回っちゃう〜"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    /// Source code of every other file, without its tests.
+    fn sources(dir: &Path, out: &mut String) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("i18n.rs") {
+                let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
+                out.push_str(text.split("#[cfg(test)]\nmod tests").next().unwrap());
+            }
+        }
+    }
+
+    /// Reads a string literal that starts right after its opening quote.
+    fn literal(source: &str) -> String {
+        let mut out = String::new();
+        let mut chars = source.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('\n') => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+                    other => out.extend(other),
+                },
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn code_and_translations_match() {
+        let mut code = String::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut code,
+        );
+        let known: HashSet<&str> = TEXTS.iter().map(|t| t.0).collect();
+        assert_eq!(known.len(), TEXTS.len(), "a text is repeated");
+
+        let mut calls = 0;
+        for call in ["tr(", "trf("] {
+            for (at, _) in code.match_indices(call) {
+                let inside_name = code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                let argument = code[at + call.len()..].trim_start();
+                if let (false, Some(text)) = (inside_name, argument.strip_prefix('"')) {
+                    let text = literal(text);
+                    assert!(known.contains(text.as_str()), "missing in TEXTS: {text:?}");
+                    calls += 1;
+                }
+            }
+        }
+        assert!(calls > 400, "only found {calls} calls");
+
+        let literals: HashSet<String> = code
+            .match_indices('"')
+            .map(|(at, _)| literal(&code[at + 1..]))
+            .collect();
+        for text in &known {
+            assert!(literals.contains(*text), "no longer used: {text:?}");
+        }
+    }
+
+    #[test]
+    fn every_translation_is_complete() {
+        for (es, en, ja) in TEXTS {
+            for text in [es, en, ja] {
+                assert!(!text.trim().is_empty(), "{es:?}");
+                for slot in 0..4 {
+                    let slot = format!("{{{slot}}}");
+                    assert_eq!(es.contains(&slot), text.contains(&slot), "{slot} in {es:?}");
+                }
+            }
+            assert_eq!(es.ends_with('\n'), ja.ends_with('\n'), "{es:?}");
+        }
+    }
+
+    #[test]
+    fn texts_are_translated_and_filled() {
+        assert_eq!(tr_in(Lang::Es, "Galería"), "Galería");
+        assert_eq!(tr_in(Lang::En, "Galería"), "Gallery");
+        assert_eq!(tr_in(Lang::Ja, "Galería"), "ギャラリー");
+        assert_eq!(tr_in(Lang::Ja, "Rias"), "Rias");
+        // A value that looks like a slot is not replaced again.
+        assert_eq!(fill("{1} · {0} {", &[&"{1}", &2]), "2 · {1} {");
+    }
+
+    #[test]
+    fn system_language_is_detected() {
+        for (locale, lang) in [
+            ("es_MX.UTF-8", Lang::Es),
+            ("es", Lang::Es),
+            ("ja_JP.UTF-8", Lang::Ja),
+            ("en_US.UTF-8", Lang::En),
+            ("et_EE", Lang::En),
+            ("C", Lang::En),
+            ("", Lang::En),
+        ] {
+            assert_eq!(from_locale(locale), lang, "{locale}");
+        }
+        let env = |name: &str| match name {
+            "LC_ALL" => Some(String::new()),
+            "LC_MESSAGES" => Some("ja_JP".to_string()),
+            _ => Some("es_ES".to_string()),
+        };
+        assert_eq!(pick_locale(env).as_deref(), Some("ja_JP"));
+        assert_eq!(from_windows_id(0x080a), Lang::Es);
+        assert_eq!(from_windows_id(0x0411), Lang::Ja);
+        assert_eq!(from_windows_id(0x0409), Lang::En);
+    }
+}

@@ -145,7 +145,7 @@ export const STRINGS = {
     chat3: '¿Y qué hace?',
     chat4: 'Ahora mismo creo que está leyendo esto',
     playTitle: 'Tócala. Tiene peso.',
-    playLead: 'Es la misma física de la app: cae a 1650\u00A0px/s², se balancea como péndulo cuando la arrastras y rebota al llegar al suelo.',
+    playLead: 'Es la misma física de la app: cuelga de donde la agarras y se balancea por inercia, cae a 1650\u00A0px/s² y rebota en el suelo y en los bordes.',
     tryClickTitle: 'Haz clic sobre ella',
     tryClickSub: 'Salta de alegría. Si insistes seis veces, se enoja.',
     tryClickBtn: 'Clic',
@@ -333,6 +333,45 @@ export const STRINGS = {
     dockHide: 'Ocultar',
     startThemeLabel: 'Paleta',
     startLangLabel: 'Idioma',
+    linkTitle: 'La chibi de tu amigo, en tu escritorio',
+    linkLead: 'Chibi Link une dos computadoras en tiempo real. La otra chibi aparece junto a la tuya, hace lo mismo que en su pantalla y te trae sus mensajes en una burbuja.',
+    linkActsLabel: 'Lo que hace Lenis',
+    linkMsgLabel: 'Escribe como si fueras Lenis',
+    linkSend: 'Enviar',
+    linkCut: 'Cortar la conexión',
+    linkNote: 'Demostración en tu navegador: no se conecta con nadie.',
+    linkWire: 'Lo que ve el servidor',
+    linkF1: 'Tiempo real',
+    linkF1Body: 'Va por WebSocket con TLS. En nuestras pruebas, un mensaje llega en unos 92 ms.',
+    linkF2: 'Solo lo leen ustedes',
+    linkF2Body: 'Cifrado de extremo a extremo con ChaCha20-Poly1305. Sin cuentas y sin abrir puertos.',
+    linkF3: 'También tiene peso',
+    linkF3Body: 'Arrástrala, suéltala o lánzala: cuelga, cae y rebota como la tuya.',
+    linkF4: 'Se acuerda de tu amigo',
+    linkF4Body: 'Guarda la última conexión y la recupera sola cuando se corta, sin pedirte otro código.',
+    navLink: 'Chibi Link',
+    tryTossTitle: 'Lánzala contra el borde',
+    tryTossSub: 'Suéltala en pleno impulso: vuela, rebota en el lateral y cae.',
+    tryTossBtn: 'Lanzar',
+    tuneTitle: 'Suena y se mueve como tú quieras',
+    tuneSub: 'Las dos cosas se ajustan en Chibi Studio, junto al panel de Chibi Link.',
+    soundTitle: 'Sonidos de alarma',
+    soundBody: 'Avisan cuando termina un bloque, un temporizador o se acerca un evento. Toca uno para oírlo, o usa en la app tu propio archivo .wav.',
+    soundChime: 'Campanita dulce',
+    soundCrystal: 'Cristal kawaii',
+    soundZen: 'Campana zen',
+    soundRetro: 'Melodía 8-bit',
+    soundVolume: 'Volumen:',
+    paceTitle: 'Ritmo de acciones',
+    paceBody: 'Cada cuánto hace algo por su cuenta, desde inquieta hasta casi inmóvil. Mueve el control y la chibi de esta página te hará caso.',
+    paceLabel: 'Actúa:',
+    chibiHit: (name) => `${name}: haz clic para que reaccione`,
+    linkActs: { gaming: 'Jugando', music: 'Música', study: 'Estudiando', popcorn: 'Viendo algo', peek: 'Chateando' },
+    linkOnline: (name) => `En línea con ${name}`,
+    linkSearching: (name) => `Buscando a ${name}…`,
+    linkBack: '¡Ya volví!',
+    linkSamples: ['¿Jugamos una partida?', '¡Cinco minutos y descanso!', '¡Escucha esta canción!'],
+    paceNames: ['cada 3 s', 'cada 6 s', 'cada 10 s', 'cada 30 s', 'cada minuto', 'cada 2 min', 'cada 3 min', 'cada 5 min'],
     docsPanels: null, // En español se usa el HTML original tal cual.
   },
   en: {
@@ -374,7 +413,7 @@ export const STRINGS = {
     chat3: 'What does she do?',
     chat4: 'Pretty sure she is reading this right now',
     playTitle: 'Touch her. She has weight.',
-    playLead: 'The exact physics engine from the app: 1650\u00A0px/s² gravity, pendulum swing when dragged, and a squash-and-stretch bounce on landing.',
+    playLead: 'The same physics as the app: she hangs from where you grab her and swings with inertia, falls at 1650\u00A0px/s², and bounces off the floor and the screen edges.',
     tryClickTitle: 'Click on her',
     tryClickSub: 'Jumps happily. Poke her six times in a row and she gets mad.',
     tryClickBtn: 'Click',
@@ -562,6 +601,45 @@ export const STRINGS = {
     dockHide: 'Hide',
     startThemeLabel: 'Palette',
     startLangLabel: 'Language',
+    linkTitle: 'Your friend’s chibi, on your desktop',
+    linkLead: 'Chibi Link connects two computers in real time. The other chibi shows up next to yours, does whatever it is doing on their screen, and brings you their messages in a speech bubble.',
+    linkActsLabel: 'What Lenis is doing',
+    linkMsgLabel: 'Write as if you were Lenis',
+    linkSend: 'Send',
+    linkCut: 'Cut the connection',
+    linkNote: 'A demo inside your browser: it does not connect to anyone.',
+    linkWire: 'What the server sees',
+    linkF1: 'Real time',
+    linkF1Body: 'Runs over a TLS WebSocket. In our tests, a message arrives in about 92 ms.',
+    linkF2: 'Only you two can read it',
+    linkF2Body: 'End-to-end encrypted with ChaCha20-Poly1305. No accounts, no open ports.',
+    linkF3: 'It has weight too',
+    linkF3Body: 'Drag it, drop it, or toss it: it swings, falls, and bounces like yours.',
+    linkF4: 'It remembers your friend',
+    linkF4Body: 'Saves your last connection and restores it on its own after a drop, with no new code.',
+    navLink: 'Chibi Link',
+    tryTossTitle: 'Toss her at the edge',
+    tryTossSub: 'Let go mid-swing: she flies, bounces off the side, and falls.',
+    tryTossBtn: 'Toss',
+    tuneTitle: 'Sounds and moves the way you like',
+    tuneSub: 'You can set both in Chibi Studio, next to the Chibi Link panel.',
+    soundTitle: 'Alarm sounds',
+    soundBody: 'They play when a block or timer ends, or when an event is coming up. Tap one to hear it, or use your own .wav file in the app.',
+    soundChime: 'Sweet chime',
+    soundCrystal: 'Kawaii crystal',
+    soundZen: 'Zen bell',
+    soundRetro: '8-bit melody',
+    soundVolume: 'Volume:',
+    paceTitle: 'Action pace',
+    paceBody: 'How often she does something on her own, from restless to nearly still. Move the slider and the chibi on this page will follow.',
+    paceLabel: 'Acts:',
+    chibiHit: (name) => `${name}: click for a reaction`,
+    linkActs: { gaming: 'Gaming', music: 'Music', study: 'Studying', popcorn: 'Watching', peek: 'Chatting' },
+    linkOnline: (name) => `Online with ${name}`,
+    linkSearching: (name) => `Looking for ${name}…`,
+    linkBack: 'I’m back!',
+    linkSamples: ['Up for a match?', 'Five more minutes, then a break!', 'Listen to this song!'],
+    paceNames: ['every 3 s', 'every 6 s', 'every 10 s', 'every 30 s', 'every minute', 'every 2 min', 'every 3 min', 'every 5 min'],
     docsPanels: {
       'doc-instalacion': `<h3>Installation</h3>
         <h4>Windows</h4><p>Download the <code>.exe</code> installer and run it from your Downloads folder.</p>
@@ -582,7 +660,7 @@ export const STRINGS = {
             <tr><th scope="row">Left click</th><td>Happy gesture</td><td>Pause or resume</td></tr>
             <tr><th scope="row">Double click</th><td>Dance</td><td>Cycle Pomodoro / Timer / Stopwatch</td></tr>
             <tr><th scope="row">Hover over head</th><td colspan="2">Hearts, or wakes her from a nap</td></tr>
-            <tr><th scope="row">Drag &amp; drop</th><td colspan="2">Pendulum swing, gravity fall, and bounce</td></tr>
+            <tr><th scope="row">Drag &amp; drop</th><td colspan="2">Pendulum swing, fall, and bounce; let go mid-swing to toss her at the edge</td></tr>
             <tr><th scope="row">Right click</th><td colspan="2">Menu: character, clock, palette, gestures, size, and gravity</td></tr>
           </tbody>
         </table></div>
@@ -593,6 +671,8 @@ export const STRINGS = {
           <div><dt><kbd>Space</kbd></dt><dd>Pause or resume</dd></div>
           <div><dt><kbd>R</kbd> <kbd>S</kbd></dt><dd>Reset or stop clock</dd></div>
           <div><dt><kbd>M</kbd></dt><dd>Next palette</dd></div>
+          <div><dt><kbd>B</kbd> <kbd>V</kbd></dt><dd>Next alarm sound, next action pace</dd></div>
+          <div><dt><kbd>L</kbd></dt><dd>Turn Chibi Link on or off</dd></div>
           <div><dt><kbd>N</kbd> or middle click</dt><dd>Next character</dd></div>
           <div><dt><kbd>W</kbd> <kbd>G</kbd></dt><dd>Wave, gamer mode</dd></div>
           <div><dt><kbd>H</kbd></dt><dd>Return to corner</dd></div>
@@ -606,6 +686,9 @@ export const STRINGS = {
           <div><dt>Editor</dt><dd>Edit metadata, phrases, sprites, and animations with a live preview.</dd></div>
           <div><dt>Creator</dt><dd>Guided 3-step wizard that turns your drawings into a character and cleans white backgrounds automatically.</dd></div>
           <div><dt>Performance &amp; theme</dt><dd>Eco, Balanced, and Smooth presets plus all six palettes.</dd></div>
+          <div><dt>Alarm sounds</dt><dd>Four built-in sounds, your own .wav file, or silence, with volume control.</dd></div>
+          <div><dt>Action pace</dt><dd>How often she acts on her own, from every 3 seconds to every 5 minutes.</dd></div>
+          <div><dt>Chibi Link</dt><dd>Create or paste a code, go online, and see your friend’s status.</dd></div>
         </dl>
         <h4>System tray</h4>
         <p>Closing the window keeps Studio tucked in the system tray at 0% CPU. From there you can reopen it, toggle the chibi, or switch presets. Use <b>Quit completely</b> to exit.</p>`,
@@ -628,11 +711,20 @@ export const STRINGS = {
         <h4>Update now</h4><p>Downloads the release, verifies its SHA-256 against <code>SHA256SUMS.txt</code>, swaps the executable safely, and restarts Studio while keeping all your characters and settings intact.</p>
         <h4>Linux packages</h4><p>If installed via <code>.deb</code>, <code>.rpm</code>, or <code>pacman</code>, download the updated package and install it with your package manager.</p>`,
       'doc-link': `<h3>Chibi Link</h3>
-        <p>Pair your chibi with a friend’s to see when they are gaming, studying, or listening to music, and send short messages up to 160 characters—no accounts or port forwarding.</p>
+        <p>Pair your chibi with a friend’s to see when they are gaming, studying, or listening to music, and send short messages up to 160 characters—no accounts or port forwarding. Their chibi stands next to yours, with their name and what they are doing.</p>
+        <h4>Connect two computers</h4>
+        <ol>
+          <li>Open <b>Chibi Studio</b> and go to <b>Chibi Link</b>. On Windows you can also right-click the chibi.</li>
+          <li>Generate a code and send it to the other person privately.</li>
+          <li>On the other computer, paste that code to connect.</li>
+        </ol>
+        <p>The connection is saved: if it drops, the app looks for your friend again on its own.</p>
+        <h4>With your friend’s chibi</h4>
+        <p>Click it to see what they are doing, or drag it, drop it, and toss it like your own. On Windows, double-click to reply.</p>
         <h4>Security &amp; privacy</h4>
         <dl class="facts">
           <div><dt>Encryption</dt><dd>End-to-end ChaCha20-Poly1305 derived from a 160-bit pairing code only you two share.</dd></div>
-          <div><dt>Replay protection</dt><dd>Duplicate or stale messages (&gt;180 s) are dropped.</dd></div>
+          <div><dt>Replay protection</dt><dd>Duplicate messages, or ones more than 15 minutes old, are dropped.</dd></div>
           <div><dt>Relay</dt><dd>Encrypted payloads travel over <code>ntfy.sh</code> or your own ntfy server, which cannot read them.</dd></div>
           <div><dt>Never sent</dt><dd>Window titles, process names, files, or screenshots.</dd></div>
         </dl>`,
@@ -680,7 +772,7 @@ export const STRINGS = {
     chat3: '何をしてくれるの？',
     chat4: 'たぶん今この会話も読んでる',
     playTitle: '触れると、ちゃんと重みがある。',
-    playLead: 'アプリ本体の物理演算をそのまま再現：1650\u00A0px/s²の重力、ドラッグ時の振り子、着地時のバウンド。',
+    playLead: 'アプリ本体と同じ物理演算です。つまんだ所からぶら下がって慣性で揺れ、1650\u00A0px/s²で落下し、床や画面の端で跳ね返ります。',
     tryClickTitle: 'クリックする',
     tryClickSub: 'うれしそうにジャンプ。6回連打すると怒ります。',
     tryClickBtn: 'クリック',
@@ -868,6 +960,45 @@ export const STRINGS = {
     dockHide: '隠す',
     startThemeLabel: 'パレット',
     startLangLabel: '言語',
+    linkTitle: '友だちのちびキャラが、あなたのデスクトップに',
+    linkLead: 'Chibi Linkは2台のPCをリアルタイムでつなぎます。相手のちびキャラがあなたのキャラの隣に現れ、向こうの画面と同じ動きをして、メッセージを吹き出しで届けます。',
+    linkActsLabel: 'Lenisがしていること',
+    linkMsgLabel: 'Lenisになりきって書いてみよう',
+    linkSend: '送信',
+    linkCut: '接続を切ってみる',
+    linkNote: 'ブラウザ内のデモです。実際の通信は行いません。',
+    linkWire: 'サーバーに見える内容',
+    linkF1: 'リアルタイム',
+    linkF1Body: 'TLSで保護したWebSocketを使用。計測では約92 msでメッセージが届きました。',
+    linkF2: '読めるのは2人だけ',
+    linkF2Body: 'ChaCha20-Poly1305によるエンドツーエンド暗号化。アカウントもポート開放も不要です。',
+    linkF3: 'こちらにも重みがある',
+    linkF3Body: 'つまむ、落とす、投げる。あなたのキャラと同じように揺れて、落ちて、弾みます。',
+    linkF4: '友だちを覚えている',
+    linkF4Body: '最後の接続を保存し、切れても自動で復帰します。コードの再入力は不要です。',
+    navLink: 'Chibi Link',
+    tryTossTitle: '画面の端へ投げる',
+    tryTossSub: '勢いをつけて離すと、飛んで端で跳ね返り、落ちてきます。',
+    tryTossBtn: '投げる',
+    tuneTitle: '音も動きも、お好みで',
+    tuneSub: 'どちらもChibi Studioで、Chibi Linkパネルの隣から設定できます。',
+    soundTitle: 'アラーム音',
+    soundBody: '集中ブロックやタイマーの終了時、予定が近づいた時に鳴ります。タップで試聴でき、アプリでは自分の .wav ファイルも使えます。',
+    soundChime: 'やさしいチャイム',
+    soundCrystal: 'きらきらクリスタル',
+    soundZen: '禅の鐘',
+    soundRetro: '8ビットメロディ',
+    soundVolume: '音量：',
+    paceTitle: 'アクションの頻度',
+    paceBody: '自分から何かをする間隔です。落ち着きなく動くか、ほとんど動かないか。スライダーを動かすと、このページのちびキャラにも反映されます。',
+    paceLabel: '間隔：',
+    chibiHit: (name) => `${name}：クリックすると反応します`,
+    linkActs: { gaming: 'ゲーム中', music: '音楽', study: '勉強中', popcorn: '視聴中', peek: 'チャット中' },
+    linkOnline: (name) => `${name}とオンライン`,
+    linkSearching: (name) => `${name}を探しています…`,
+    linkBack: 'ただいま！',
+    linkSamples: ['一戦どう？', 'あと5分で休憩！', 'この曲、聴いてみて！'],
+    paceNames: ['3秒ごと', '6秒ごと', '10秒ごと', '30秒ごと', '1分ごと', '2分ごと', '3分ごと', '5分ごと'],
     docsPanels: {
       'doc-instalacion': `<h3>インストール</h3>
         <h4>Windows</h4><p><code>.exe</code> インストーラーをダウンロードし、ダウンロードフォルダから実行してください。</p>
@@ -888,7 +1019,7 @@ export const STRINGS = {
             <tr><th scope="row">左クリック</th><td>うれしいリアクション</td><td>一時停止／再開</td></tr>
             <tr><th scope="row">ダブルクリック</th><td>ダンス</td><td>ポモドーロ／タイマー／ストップウォッチ切替</td></tr>
             <tr><th scope="row">頭の上でカーソル移動</th><td colspan="2">なでなで（ハート表示）・お昼寝から起こす</td></tr>
-            <tr><th scope="row">ドラッグ＆ドロップ</th><td colspan="2">振り子・重力落下・バウンド</td></tr>
+            <tr><th scope="row">ドラッグ＆ドロップ</th><td colspan="2">振り子・落下・バウンド。勢いをつけて離すと画面の端で跳ね返ります</td></tr>
             <tr><th scope="row">右クリック</th><td colspan="2">メニュー：キャラ・タイマー・パレット・ポーズ・サイズ・重力</td></tr>
           </tbody>
         </table></div>
@@ -899,6 +1030,8 @@ export const STRINGS = {
           <div><dt><kbd>Space</kbd></dt><dd>一時停止／再開</dd></div>
           <div><dt><kbd>R</kbd> <kbd>S</kbd></dt><dd>リセット／停止</dd></div>
           <div><dt><kbd>M</kbd></dt><dd>次のパレット</dd></div>
+          <div><dt><kbd>B</kbd> <kbd>V</kbd></dt><dd>次のアラーム音・次のアクション頻度</dd></div>
+          <div><dt><kbd>L</kbd></dt><dd>Chibi Linkのオン／オフ</dd></div>
           <div><dt><kbd>N</kbd> または中クリック</dt><dd>次のキャラクター</dd></div>
           <div><dt><kbd>W</kbd> <kbd>G</kbd></dt><dd>手を振る・ゲームモード</dd></div>
           <div><dt><kbd>H</kbd></dt><dd>画面端へ戻る</dd></div>
@@ -912,6 +1045,9 @@ export const STRINGS = {
           <div><dt>エディター</dt><dd>プロフィール・セリフ・画像・アニメーションをプレビュー付きで編集。</dd></div>
           <div><dt>作成ウィザード</dt><dd>3ステップでイラストからキャラを作成し、白背景の自動透過も行えます。</dd></div>
           <div><dt>性能と見た目</dt><dd>エコ・バランス・スムーズの3プロファイルと6つのパレット。</dd></div>
+          <div><dt>アラーム音</dt><dd>内蔵4種類、自分の .wav ファイル、または無音。音量も調整できます。</dd></div>
+          <div><dt>アクションの頻度</dt><dd>自分から動く間隔を3秒から5分まで選べます。</dd></div>
+          <div><dt>Chibi Link</dt><dd>コードの作成と入力、オンラインの切替、友だちの状態の確認。</dd></div>
         </dl>
         <h4>システムトレイ</h4>
         <p>ウィンドウを閉じてもCPU負荷0%でトレイに常駐します。完全終了するには <b>完全に終了</b> を選んでください。</p>`,
@@ -934,11 +1070,20 @@ export const STRINGS = {
         <h4>今すぐ更新</h4><p>パッケージをダウンロードし <code>SHA256SUMS.txt</code> で検証後、設定やキャラを保持したまま安全に置き換えて再起動します。</p>
         <h4>Linux パッケージ</h4><p><code>.deb</code>・<code>.rpm</code>・<code>pacman</code> で導入した場合は、新しいパッケージを取得してパッケージマネージャから更新します。</p>`,
       'doc-link': `<h3>Chibi Link</h3>
-        <p>友だちのちびキャラとペアリングして、ゲーム中・勉強中・音楽中などの状態を共有したり、最大160文字のメッセージを送れます。アカウントもポート開放も不要です。</p>
+        <p>友だちのちびキャラとペアリングして、ゲーム中・勉強中・音楽中などの状態を共有したり、最大160文字のメッセージを送れます。アカウントもポート開放も不要です。相手のちびキャラは、名前と今していることと一緒に、あなたのキャラの隣に立ちます。</p>
+        <h4>2台のPCをつなぐ</h4>
+        <ol>
+          <li><b>Chibi Studio</b>を開き、<b>Chibi Link</b>へ進みます。Windowsではちびキャラの右クリックからも開けます。</li>
+          <li>コードを生成し、相手に非公開の方法で伝えます。</li>
+          <li>もう1台のPCでそのコードを貼り付けて接続します。</li>
+        </ol>
+        <p>接続は保存されます。切れた場合も、アプリが自動で友だちを探し直します。</p>
+        <h4>友だちのちびキャラとの操作</h4>
+        <p>クリックすると今していることが分かり、自分のキャラと同じようにつまんだり、落としたり、投げたりできます。Windowsではダブルクリックで返信できます。</p>
         <h4>暗号化とプライバシー</h4>
         <dl class="facts">
           <div><dt>暗号化</dt><dd>160ビットのペアリングコードから生成した鍵で ChaCha20-Poly1305 エンドツーエンド暗号化。</dd></div>
-          <div><dt>リプレイ防止</dt><dd>重複メッセージや180秒以上古いパケットは破棄。</dd></div>
+          <div><dt>リプレイ防止</dt><dd>重複メッセージや15分以上古いパケットは破棄。</dd></div>
           <div><dt>中継</dt><dd><code>ntfy.sh</code> または自前ntfyサーバー経由（暗号化済みのため内容は読めません）。</dd></div>
           <div><dt>送信しない情報</dt><dd>ウィンドウタイトル・プロセス名・ファイル・画面キャプチャ。</dd></div>
         </dl>`,

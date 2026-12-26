@@ -12,12 +12,13 @@ use serde::Deserialize;
 
 use crate::config::Settings;
 use crate::http_client;
+use crate::i18n::{tr, trf};
 use crate::process::spawn_reaped;
 use install::{Asset, Package};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_URL: &str = "https://api.github.com/repos/Vasitos/chibi-companion/releases/latest";
-const RELEASES_PAGE: &str = "https://github.com/Vasitos/chibi-companion/releases/";
+pub const RELEASES_PAGE: &str = "https://github.com/Vasitos/chibi-companion/releases/";
 const STARTUP_DELAY: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +370,7 @@ pub fn notify_os_update(title: &str, body: &str) {
 /// Opens a release page in the default browser.
 pub fn open_release_page(url: &str) -> Result<(), String> {
     if !url.starts_with(RELEASES_PAGE) {
-        return Err("Enlace de descarga no válido".to_string());
+        return Err(tr("Enlace de descarga no válido").to_string());
     }
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "windows") {
         ("rundll32.exe", &["url.dll,FileProtocolHandler", url])
@@ -380,7 +381,7 @@ pub fn open_release_page(url: &str) -> Result<(), String> {
     };
     let mut cmd = Command::new(program);
     cmd.args(args);
-    spawn_reaped(cmd).map_err(|e| format!("No se pudo abrir el navegador: {e}"))
+    spawn_reaped(cmd).map_err(|e| trf("No se pudo abrir el navegador: {0}", &[&e]))
 }
 
 #[cfg(test)]

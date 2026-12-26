@@ -1,0 +1,291 @@
+//! Chibi Link: pair with a friend so each one sees the other's chibi.
+
+use chibi_companion::calendar::validate_safe_https_url;
+use chibi_companion::chibi_link::{
+    derive_topic_and_key, generate_pairing_code, LinkConfig, DEFAULT_RELAY_URL,
+};
+use chibi_companion::i18n::{tr, trf};
+use eframe::egui::{self, RichText, Ui};
+
+use crate::studio::theme_bridge::{color, success};
+use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
+use crate::studio::Cx;
+
+/// Longest name the link sends to the other computer.
+const MAX_NICKNAME: usize = 24;
+
+pub struct ChibiLink {
+    draft: LinkConfig,
+}
+
+impl ChibiLink {
+    pub fn new(saved: &LinkConfig) -> Self {
+        Self {
+            draft: saved.clone(),
+        }
+    }
+
+    /// Follows changes made by the companion unless there are unsaved edits.
+    pub fn sync(&mut self, before: &LinkConfig, after: &LinkConfig) {
+        if self.draft.same_connection(before) {
+            self.draft = after.clone();
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.horizontal(|ui| {
+            title(
+                ui,
+                &p,
+                "Chibi Link",
+                tr("El chibi de tu amigo aparece en tu pantalla, y el tuyo en la suya"),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let dirty = !self.draft.same_connection(&cx.settings.chibi_link);
+                ui.add_enabled_ui(dirty, |ui| {
+                    if primary(ui, &p, tr("Guardar cambios")).clicked() {
+                        self.save(cx, cx.settings.chibi_link.enabled);
+                    }
+                });
+                if dirty && ui.button(tr("Descartar")).clicked() {
+                    self.draft = cx.settings.chibi_link.clone();
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(940.0) - 8.0);
+                card(&p).show(ui, |ui| self.connection(ui, cx));
+                card(&p).show(ui, |ui| self.friend(ui, cx));
+            });
+    }
+
+    fn connection(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            section(ui, tr("Conexión"));
+            if cx.settings.chibi_link.enabled {
+                badge(ui, tr("Activado"), success(&p));
+            }
+        });
+        let mut enabled = cx.settings.chibi_link.enabled;
+        if ui
+            .checkbox(&mut enabled, tr("Activar Chibi Link"))
+            .changed()
+        {
+            if enabled {
+                self.save(cx, true);
+            } else {
+                self.disconnect(cx);
+            }
+        }
+        ui.add_space(4.0);
+        text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
+        text_field(
+            ui,
+            &p,
+            tr("Código de emparejamiento (el mismo en los dos equipos)"),
+            &mut self.draft.pairing_code,
+        );
+        ui.horizontal(|ui| {
+            if ui.button(tr("Generar código")).clicked() {
+                self.draft.pairing_code = generate_pairing_code();
+            }
+            let has_code = !self.draft.pairing_code.trim().is_empty();
+            if ui
+                .add_enabled(has_code, egui::Button::new(tr("Copiar")))
+                .clicked()
+            {
+                ui.ctx()
+                    .copy_text(self.draft.pairing_code.trim().to_string());
+                cx.toast(tr("Código copiado"));
+            }
+        });
+        muted(
+            ui,
+            &p,
+            tr("Compártelo solo con tu amigo: cifra de extremo a extremo todo lo que se envían."),
+        );
+        ui.collapsing(tr("Opciones avanzadas"), |ui| {
+            text_field(
+                ui,
+                &p,
+                tr("Servidor de retransmisión"),
+                &mut self.draft.relay_url,
+            );
+            muted(
+                ui,
+                &p,
+                trf(
+                    "Debe ser el mismo en los dos equipos. Vacío usa {0}",
+                    &[&DEFAULT_RELAY_URL],
+                ),
+            );
+        });
+    }
+
+    fn friend(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Tu amigo"));
+        let link = &cx.settings.chibi_link;
+        if link.last_peer_name.is_empty() {
+            muted(
+                ui,
+                &p,
+                tr("Todavía no se ha conectado nadie con este código."),
+            );
+        } else {
+            ui.label(
+                RichText::new(&link.last_peer_name)
+                    .size(20.0)
+                    .color(color(p.accent)),
+            );
+            if !link.last_peer_char_id.is_empty() {
+                muted(ui, &p, trf("Personaje: {0}", &[&link.last_peer_char_id]));
+            }
+            muted(
+                ui,
+                &p,
+                tr("Se reconecta solo cuando los dos están en línea."),
+            );
+        }
+        let (enabled, saved) = (link.enabled, !link.pairing_code.is_empty());
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(enabled, egui::Button::new(tr("Desconectar")))
+                .clicked()
+            {
+                self.disconnect(cx);
+            }
+            if ui
+                .add_enabled(saved, egui::Button::new(tr("Olvidar conexión")))
+                .on_hover_text(tr("Borra el código y el amigo recordado de este equipo"))
+                .clicked()
+                && cx.update_settings(|s| s.chibi_link.forget())
+            {
+                self.draft = cx.settings.chibi_link.clone();
+                cx.toast(tr("Conexión olvidada"));
+            }
+        });
+    }
+
+    /// Leaves unsaved edits alone, so it works even with a half-typed code.
+    fn disconnect(&mut self, cx: &mut Cx) {
+        if cx.update_settings(|s| s.chibi_link.enabled = false) {
+            self.draft.enabled = false;
+            cx.toast(tr("Chibi Link en pausa; el código sigue guardado"));
+        }
+    }
+
+    fn save(&mut self, cx: &mut Cx, enabled: bool) {
+        let new = match cleaned(&self.draft, enabled) {
+            Ok(new) => new,
+            Err(e) => return cx.error(e),
+        };
+        if cx.update_settings(|s| apply(&mut s.chibi_link, new)) {
+            self.draft = cx.settings.chibi_link.clone();
+            cx.toast(if enabled {
+                tr("Chibi Link activado")
+            } else {
+                tr("Cambios guardados")
+            });
+        }
+    }
+}
+
+fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str> {
+    let mut new = LinkConfig {
+        enabled,
+        ..LinkConfig::default()
+    };
+    let nickname: String = draft.nickname.trim().chars().take(MAX_NICKNAME).collect();
+    if !nickname.is_empty() {
+        new.nickname = nickname;
+    }
+    new.pairing_code = draft.pairing_code.trim().to_string();
+    if enabled || !new.pairing_code.is_empty() {
+        derive_topic_and_key(&new.pairing_code)?;
+    }
+    if !draft.relay_url.trim().is_empty() {
+        new.relay_url = validate_safe_https_url(&draft.relay_url)?;
+    }
+    Ok(new)
+}
+
+/// Keeps the remembered friend, which the companion may have just updated, unless the
+/// code now belongs to someone else.
+fn apply(saved: &mut LinkConfig, new: LinkConfig) {
+    if saved.pairing_code != new.pairing_code {
+        saved.forget_peer();
+    }
+    *saved = LinkConfig {
+        last_peer_name: std::mem::take(&mut saved.last_peer_name),
+        last_peer_char_id: std::mem::take(&mut saved.last_peer_char_id),
+        ..new
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(code: &str) -> LinkConfig {
+        LinkConfig {
+            pairing_code: code.into(),
+            last_peer_name: "Lenis".into(),
+            last_peer_char_id: "rias".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn drafts_are_cleaned_and_validated() {
+        let code = generate_pairing_code();
+        let mut draft = link(&format!("  {code} "));
+        draft.nickname = "  ".into();
+        draft.relay_url = String::new();
+        let new = cleaned(&draft, true).unwrap();
+        assert_eq!((new.pairing_code, new.enabled), (code.clone(), true));
+        assert_eq!(new.nickname, LinkConfig::default().nickname);
+        assert_eq!(new.relay_url, DEFAULT_RELAY_URL);
+
+        assert!(cleaned(&link(""), true).is_err());
+        assert!(cleaned(&link(""), false).is_ok());
+        assert!(cleaned(&link("corto"), false).is_err());
+        draft.relay_url = "http://example.com".into();
+        assert!(cleaned(&draft, true).is_err());
+    }
+
+    #[test]
+    fn a_new_code_forgets_the_previous_friend() {
+        let (a, b) = (generate_pairing_code(), generate_pairing_code());
+        let mut saved = link(&a);
+        apply(&mut saved, cleaned(&link(&a), true).unwrap());
+        assert!(saved.enabled && saved.last_peer_name == "Lenis");
+        apply(&mut saved, cleaned(&link(&b), true).unwrap());
+        assert_eq!(
+            (saved.pairing_code.as_str(), saved.last_peer_name.as_str()),
+            (&*b, "")
+        );
+        assert!(saved.last_peer_char_id.is_empty());
+    }
+
+    #[test]
+    fn a_remembered_friend_does_not_count_as_an_edit() {
+        let before = link("a");
+        let mut after = before.clone();
+        after.last_peer_name = "Otra".into();
+        let mut view = ChibiLink::new(&before);
+        view.sync(&before, &after);
+        assert_eq!(view.draft, after);
+        view.draft.nickname = "Yo".into();
+        view.sync(&after, &before);
+        assert_eq!(view.draft.nickname, "Yo");
+    }
+}

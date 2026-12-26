@@ -2,6 +2,7 @@
 //! to one callback, so the rest of the Studio does not know which one is in use.
 
 use chibi_companion::config::PerformancePreset;
+use chibi_companion::i18n::tr;
 use image::RgbaImage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +17,7 @@ pub type OnCommand = Box<dyn Fn(TrayCommand) + Send + Sync>;
 
 const TOOLTIP: &str = "Chibi Studio";
 
-/// Menu entries in order; `None` is a separator.
+/// Menu entries in order, translated when shown; `None` is a separator.
 const MENU: &[Option<(&str, TrayCommand)>] = &[
     Some(("Abrir Chibi Studio", TrayCommand::OpenStudio)),
     Some(("Lanzar / Mostrar Chibi", TrayCommand::LaunchChibi)),
@@ -56,7 +57,7 @@ impl TrayHandle {
     }
 }
 
-pub use backend::exit_process;
+pub use backend::{exit_process, refresh_menu};
 
 /// StatusNotifierItem over D-Bus, served from ksni's own thread.
 #[cfg(target_os = "linux")]
@@ -101,7 +102,7 @@ mod backend {
                 .map(|entry| match *entry {
                     None => ksni::MenuItem::Separator,
                     Some((label, command)) => StandardItem {
-                        label: label.into(),
+                        label: tr(label).into(),
                         activate: Box::new(move |tray: &mut Self| (tray.on_command)(command)),
                         ..Default::default()
                     }
@@ -124,6 +125,11 @@ mod backend {
         StudioTray { icon, on_command }
             .spawn()
             .map_err(|e| e.to_string())
+    }
+
+    /// Shows the menu in the current language.
+    pub fn refresh_menu(tray: &TrayHandle) {
+        tray._backend.update(|_| {});
     }
 
     /// The window closes normally; this only covers a compositor that keeps a hidden
@@ -161,23 +167,38 @@ mod backend {
         }
     }
 
-    pub fn spawn(icon: &RgbaImage, on_command: OnCommand) -> Result<Backend, String> {
+    fn menu() -> Result<Menu, String> {
         let menu = Menu::new();
         for (i, entry) in MENU.iter().enumerate() {
             match entry {
                 None => menu.append(&PredefinedMenuItem::separator()),
                 Some((label, _)) => {
-                    menu.append(&MenuItem::with_id(i.to_string(), *label, true, None))
+                    menu.append(&MenuItem::with_id(i.to_string(), tr(label), true, None))
                 }
             }
             .map_err(|e| e.to_string())?;
         }
+        Ok(menu)
+    }
+
+    /// Shows the menu in the current language.
+    pub fn refresh_menu(_tray: &TrayHandle) {
+        if let Ok(menu) = menu() {
+            TRAY.with(|t| {
+                if let Some(tray) = &*t.borrow() {
+                    tray.set_menu(Some(Box::new(menu)));
+                }
+            });
+        }
+    }
+
+    pub fn spawn(icon: &RgbaImage, on_command: OnCommand) -> Result<Backend, String> {
         let icon = Icon::from_rgba(icon.as_raw().clone(), icon.width(), icon.height())
             .map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
             .with_tooltip(TOOLTIP)
             .with_icon(icon)
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu()?))
             .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build()
             .map_err(|e| e.to_string())?;

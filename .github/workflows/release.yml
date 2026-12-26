@@ -454,10 +454,11 @@ jobs:
   # =========================================================================
   # 5. LINUX — FEDORA (native .rpm + portable .tar.gz inside fedora:latest)
   # =========================================================================
+  # Fedora builds temporarily disabled to keep releases fast (Windows + Ubuntu/Debian + Arch only).
   build-fedora:
-    name: Build Linux Fedora (.rpm + .tar.gz)
+    name: Build Linux Fedora (.rpm + .tar.gz — disabled)
     needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -712,7 +713,6 @@ jobs:
       - prepare
       - build-windows
       - build-ubuntu
-      - build-fedora
       - build-arch
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
@@ -740,8 +740,6 @@ jobs:
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"
-            "chibi-companion-${RPM_VERSION}-1.fedora.x86_64.rpm"
-            "ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz"
             "chibi-companion-${ARCH_VERSION}-1-arch-x86_64.pkg.tar.zst"
             "ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz"
           )
@@ -784,7 +782,7 @@ jobs:
           echo "## Release ${VERSION} Published Successfully" >> "${GITHUB_STEP_SUMMARY}"
           echo "" >> "${GITHUB_STEP_SUMMARY}"
           echo "- **Release URL:** ${PUB_URL}" >> "${GITHUB_STEP_SUMMARY}"
-          echo "- **Platforms:** Windows x86_64, macOS Universal2, Ubuntu (.deb + .tar.gz), Fedora (.rpm + .tar.gz), Arch Linux (.pkg.tar.zst + .tar.gz)" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Platforms:** Windows x86_64, Ubuntu/Debian (.deb + .tar.gz), Arch Linux (.pkg.tar.zst + .tar.gz)" >> "${GITHUB_STEP_SUMMARY}"
           echo "- **Checksums:** \`SHA256SUMS.txt\`" >> "${GITHUB_STEP_SUMMARY}"
 
   # =========================================================================
@@ -797,7 +795,6 @@ jobs:
       - prepare
       - build-windows
       - build-ubuntu
-      - build-fedora
       - build-arch
       - publish
     if: >-
@@ -807,7 +804,6 @@ jobs:
         needs.prepare.result != 'success' ||
         needs.build-windows.result != 'success' ||
         needs.build-ubuntu.result != 'success' ||
-        needs.build-fedora.result != 'success' ||
         needs.build-arch.result != 'success' ||
         needs.publish.result != 'success'
       )
@@ -822,7 +818,6 @@ jobs:
           RES_PREPARE: ${{ needs.prepare.result }}
           RES_WIN: ${{ needs.build-windows.result }}
           RES_UBUNTU: ${{ needs.build-ubuntu.result }}
-          RES_FEDORA: ${{ needs.build-fedora.result }}
           RES_ARCH: ${{ needs.build-arch.result }}
           RES_PUBLISH: ${{ needs.publish.result }}
         run: |

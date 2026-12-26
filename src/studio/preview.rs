@@ -3,6 +3,7 @@
 use chibi_companion::character::{
     load_character_with, CharacterEntry, CharacterManifest, LoadedCharacter, SpriteKey,
 };
+use chibi_companion::i18n::tr;
 use chibi_companion::theme::ThemePalette;
 use eframe::egui::{self, TextureHandle, TextureOptions, Ui};
 use tiny_skia::Pixmap;
@@ -68,7 +69,7 @@ impl Preview {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Falta el sprite «idle»",
+                tr("Falta el sprite «idle»"),
                 egui::FontId::proportional(14.0),
                 color(p.text_muted),
             );
@@ -82,7 +83,11 @@ impl Preview {
                         ui.selectable_value(&mut self.pose, key, pose_label(key));
                     }
                 });
-            let text = if self.playing { "Pausar" } else { "Reproducir" };
+            let text = if self.playing {
+                tr("Pausar")
+            } else {
+                tr("Reproducir")
+            };
             if ui.button(text).clicked() {
                 self.playing = !self.playing;
             }

@@ -1,14 +1,18 @@
-//! Theme, resource limits and update settings.
+//! Language, theme, resource limits, behaviour, alarm sound and update settings.
+
+use std::path::Path;
 
 use chibi_companion::character::LoadedCharacter;
-use chibi_companion::config::{PerformanceConfig, PerformancePreset, Settings};
+use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
+use chibi_companion::i18n::{self, tr, trf, Lang, Language};
+use chibi_companion::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use chibi_companion::theme::ThemeId;
 use chibi_companion::updater::{UpdateStatus, CURRENT_VERSION};
 use eframe::egui::{self, RichText, Slider, Ui};
 
 use crate::studio::theme_bridge::color;
 use crate::studio::widgets::{card, chip, muted, primary, section, title};
-use crate::studio::Cx;
+use crate::studio::{Cx, Purpose};
 
 const PRESETS: &[(PerformancePreset, &str, &str)] = &[
     (
@@ -35,12 +39,15 @@ const PRESETS: &[(PerformancePreset, &str, &str)] = &[
 
 pub struct Performance {
     draft: PerformanceConfig,
+    /// Alarm volume while its slider moves; saved once it is released.
+    volume: Option<u8>,
 }
 
 impl Performance {
     pub fn new(settings: &Settings) -> Self {
         Self {
             draft: settings.performance.clone(),
+            volume: None,
         }
     }
 
@@ -57,20 +64,20 @@ impl Performance {
             title(
                 ui,
                 &p,
-                "Rendimiento y apariencia",
-                "Los cambios se aplican también al chibi en ejecución",
+                tr("Ajustes"),
+                tr("Los cambios se aplican también al chibi en ejecución"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dirty = self.draft != cx.settings.performance;
                 ui.add_enabled_ui(dirty, |ui| {
-                    if primary(ui, &p, "Guardar configuración").clicked() {
+                    if primary(ui, &p, tr("Guardar configuración")).clicked() {
                         let draft = self.draft.clone();
                         if cx.update_settings(|s| s.performance = draft) {
-                            cx.toast("Configuración guardada");
+                            cx.toast(tr("Configuración guardada"));
                         }
                     }
                 });
-                if dirty && ui.button("Descartar").clicked() {
+                if dirty && ui.button(tr("Descartar")).clicked() {
                     self.draft = cx.settings.performance.clone();
                 }
             });
@@ -81,21 +88,97 @@ impl Performance {
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
+                card(&p).show(ui, |ui| language(ui, cx));
                 card(&p).show(ui, |ui| theme_picker(ui, cx));
+                card(&p).show(ui, |ui| action_pace(ui, cx));
+                card(&p).show(ui, |ui| self.alarm(ui, cx));
                 card(&p).show(ui, |ui| self.limits(ui, cx));
                 card(&p).show(ui, |ui| updates(ui, cx));
             });
     }
 
+    fn alarm(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Sonido de alarmas"));
+        let current = cx.settings.alarm_sound;
+        let mut pick_file = false;
+        ui.horizontal_wrapped(|ui| {
+            for preset in AlarmSoundPreset::ALL {
+                let selected = current == preset;
+                if !chip(ui, &p, preset.display_name(), selected, false).clicked() || selected {
+                    continue;
+                }
+                if preset == AlarmSoundPreset::Custom && cx.settings.custom_alarm_path.is_empty() {
+                    pick_file = true;
+                } else if cx.update_settings(|s| s.alarm_sound = preset) {
+                    play_alarm(cx);
+                }
+            }
+        });
+        if current == AlarmSoundPreset::Custom {
+            let path = Path::new(&cx.settings.custom_alarm_path);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            muted(
+                ui,
+                &p,
+                if path.is_file() {
+                    trf("Archivo: {0}", &[&name])
+                } else {
+                    trf(
+                        "No se encuentra «{0}»; mientras tanto sonará Campanita dulce",
+                        &[&name],
+                    )
+                },
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("Volumen"));
+            let mut volume = self.volume.unwrap_or(cx.settings.alarm_volume).min(100);
+            let slider = ui.add(Slider::new(&mut volume, 0..=100).suffix(" %"));
+            if slider.changed() {
+                self.volume = Some(volume);
+            }
+            if !slider.dragged() {
+                if let Some(volume) = self.volume.take() {
+                    cx.update_settings(|s| s.alarm_volume = volume);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let audible = current != AlarmSoundPreset::Silent && cx.settings.alarm_volume > 0;
+            if ui
+                .add_enabled(audible, egui::Button::new(tr("Probar sonido")))
+                .clicked()
+            {
+                play_alarm(cx);
+            }
+            pick_file |= ui
+                .add_enabled(!cx.is_busy(), egui::Button::new(tr("Elegir archivo…")))
+                .clicked();
+        });
+        muted(
+            ui,
+            &p,
+            tr("Suena al terminar el Pomodoro o el temporizador y con los avisos del calendario."),
+        );
+        if pick_file {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title(tr("Elegir sonido de alarma"))
+                .add_filter("Audio", &["wav", "mp3"]);
+            cx.pick(Purpose::AlarmSound, dialog.pick_file());
+        }
+    }
+
     fn limits(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "Rendimiento");
+        section(ui, tr("Rendimiento"));
         ui.horizontal_wrapped(|ui| {
             for &(preset, name, hint) in PRESETS {
                 let selected = self.draft.preset == preset;
-                if chip(ui, &p, name, selected, false)
-                    .on_hover_text(hint)
+                if chip(ui, &p, tr(name), selected, false)
+                    .on_hover_text(tr(hint))
                     .clicked()
                 {
                     self.draft = self.draft.with_preset(preset);
@@ -103,7 +186,7 @@ impl Performance {
             }
         });
         let hint = PRESETS.iter().find(|x| x.0 == self.draft.preset);
-        muted(ui, &p, hint.map(|x| x.2).unwrap_or_default());
+        muted(ui, &p, tr(hint.map(|x| x.2).unwrap_or_default()));
         ui.add_space(4.0);
 
         let before = self.draft.clone();
@@ -112,26 +195,26 @@ impl Performance {
             .num_columns(2)
             .spacing([24.0, 10.0])
             .show(ui, |ui| {
-                ui.label("FPS en movimiento");
+                ui.label(tr("FPS en movimiento"));
                 ui.add(Slider::new(&mut d.active_fps, 15..=120));
                 ui.end_row();
-                ui.label("FPS en reposo");
+                ui.label(tr("FPS en reposo"));
                 ui.add(Slider::new(&mut d.idle_fps, 5..=60));
                 ui.end_row();
-                ui.label("FPS durmiendo");
+                ui.label(tr("FPS durmiendo"));
                 ui.add(Slider::new(&mut d.sleep_fps, 2..=30));
                 ui.end_row();
-                ui.label("Resolución máxima de sprites");
+                ui.label(tr("Resolución máxima de sprites"));
                 ui.add(
                     Slider::new(&mut d.max_sprite_px, 128..=512)
                         .step_by(64.0)
                         .suffix(" px"),
                 );
                 ui.end_row();
-                ui.label("Sprites en memoria");
+                ui.label(tr("Sprites en memoria"));
                 ui.add(Slider::new(&mut d.sprite_cache_slots, 1..=32));
                 ui.end_row();
-                ui.label("Revisar actividad cada");
+                ui.label(tr("Revisar actividad cada"));
                 ui.add(
                     Slider::new(&mut d.activity_poll_ms, 500..=10_000)
                         .step_by(100.0)
@@ -141,9 +224,12 @@ impl Performance {
             });
         ui.checkbox(
             &mut d.particles_enabled,
-            "Partículas (corazones, notas, destellos)",
+            tr("Partículas (corazones, notas, destellos)"),
         );
-        ui.checkbox(&mut d.animations_enabled, "Animaciones de varios cuadros");
+        ui.checkbox(
+            &mut d.animations_enabled,
+            tr("Animaciones de varios cuadros"),
+        );
         if *d != before && d.preset == before.preset {
             d.preset = PerformancePreset::Custom;
         }
@@ -154,12 +240,12 @@ impl Performance {
         ui.horizontal_wrapped(|ui| {
             for (label, value, delta) in [
                 (
-                    "RAM máxima de sprites",
+                    tr("RAM máxima de sprites"),
                     format!("{:.1} MiB", now.ram_mib),
                     percent(now.ram_mib, base.ram_mib),
                 ),
                 (
-                    "Redibujos por segundo (media)",
+                    tr("Redibujos por segundo (media)"),
                     format!("{:.0}", now.average_fps),
                     percent(now.average_fps, base.average_fps),
                 ),
@@ -176,20 +262,87 @@ impl Performance {
         muted(
             ui,
             &p,
-            "Estimación: 70 % del tiempo en reposo, 20 % en movimiento y 10 % durmiendo.",
+            tr("Estimación: 70 % del tiempo en reposo, 20 % en movimiento y 10 % durmiendo."),
         );
     }
+}
+
+pub fn alarm_picked(cx: &mut Cx, path: &Path) {
+    let Some(path) = path.to_str().map(str::to_string) else {
+        return cx.error(tr("El nombre de ese archivo tiene caracteres no válidos"));
+    };
+    let saved = cx.update_settings(|s| {
+        s.alarm_sound = AlarmSoundPreset::Custom;
+        s.custom_alarm_path = path;
+    });
+    if saved {
+        play_alarm(cx);
+    }
+}
+
+fn play_alarm(cx: &Cx) {
+    let s = &cx.settings;
+    play_event_sound(
+        s.alarm_sound,
+        &s.custom_alarm_path,
+        s.alarm_volume,
+        SoundEvent::TimerDone,
+    );
+}
+
+fn action_pace(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Ritmo de acciones"));
+    ui.horizontal_wrapped(|ui| {
+        for pace in ActionPace::ALL {
+            let selected = cx.settings.action_pace == pace;
+            if chip(ui, &p, pace.display_name(), selected, false).clicked() && !selected {
+                cx.update_settings(|s| s.action_pace = pace);
+            }
+        }
+    });
+    muted(
+        ui,
+        &p,
+        tr("Cuánto espera tu chibi entre una acción espontánea y la siguiente."),
+    );
+}
+
+fn language(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Idioma"));
+    let current = cx.settings.language;
+    ui.horizontal_wrapped(|ui| {
+        for language in Language::ALL {
+            let selected = current == language;
+            if chip(ui, &p, language.display_name(), selected, false).clicked() && !selected {
+                cx.update_settings(|s| s.language = language);
+            }
+        }
+    });
+    let no_font = current.resolve() == Lang::Ja && i18n::current() != Lang::Ja;
+    muted(
+        ui,
+        &p,
+        if no_font {
+            tr("Falta una fuente japonesa: instala Noto Sans CJK y reinicia la app. Mientras tanto se usa inglés.")
+        } else {
+            tr("Se aplica al instante en Chibi Studio y en los menús del chibi.")
+        },
+    );
 }
 
 fn theme_picker(ui: &mut Ui, cx: &mut Cx) {
     let p = cx.palette();
     let mut theme = cx.settings.theme;
     ui.set_width(ui.available_width());
-    section(ui, "Apariencia");
+    section(ui, tr("Apariencia"));
     ui.horizontal(|ui| {
         for (dark, name, target) in [
-            (true, "Modo oscuro", ThemeId::Dark),
-            (false, "Modo claro", ThemeId::Light),
+            (true, tr("Modo oscuro"), ThemeId::Dark),
+            (false, tr("Modo claro"), ThemeId::Light),
         ] {
             let selected = p.is_dark == dark;
             if chip(ui, &p, name, selected, false).clicked() && !selected {
@@ -258,11 +411,11 @@ fn swatch(ui: &mut Ui, id: ThemeId, selected: bool) -> egui::Response {
 
 fn updates(ui: &mut Ui, cx: &mut Cx) {
     ui.set_width(ui.available_width());
-    section(ui, "Actualizaciones");
+    section(ui, tr("Actualizaciones"));
     let mut enabled = cx.settings.auto_check_updates;
     let mut hours = cx.settings.update_check_hours.clamp(1, 168);
     let mut changed = ui
-        .checkbox(&mut enabled, "Buscar actualizaciones automáticamente")
+        .checkbox(&mut enabled, tr("Buscar actualizaciones automáticamente"))
         .changed();
     ui.add_enabled_ui(enabled, |ui| {
         egui::ComboBox::from_id_salt("update_hours")
@@ -285,27 +438,30 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
         let status = cx.updates.status();
         let idle = status != UpdateStatus::Checking;
         if ui
-            .add_enabled(idle, egui::Button::new("Buscar actualizaciones ahora"))
+            .add_enabled(idle, egui::Button::new(tr("Buscar actualizaciones ahora")))
             .clicked()
         {
             cx.updates.check_now();
         }
+        if ui.button(tr("Ver novedades")).clicked() {
+            cx.whats_new = true;
+        }
         ui.label(match status {
-            UpdateStatus::Unknown => format!("Versión instalada v{CURRENT_VERSION}"),
-            UpdateStatus::Checking => "Buscando…".to_string(),
-            UpdateStatus::UpToDate => format!("Al día v{CURRENT_VERSION}"),
-            UpdateStatus::Available(info) => format!("Disponible {}", info.tag),
-            UpdateStatus::Failed => "No se pudo comprobar. Inténtalo más tarde.".to_string(),
+            UpdateStatus::Unknown => trf("Versión instalada v{0}", &[&CURRENT_VERSION]),
+            UpdateStatus::Checking => tr("Buscando…").to_string(),
+            UpdateStatus::UpToDate => trf("Al día v{0}", &[&CURRENT_VERSION]),
+            UpdateStatus::Available(info) => trf("Disponible {0}", &[&info.tag]),
+            UpdateStatus::Failed => tr("No se pudo comprobar. Inténtalo más tarde.").to_string(),
         });
     });
 }
 
 fn every(hours: u32) -> String {
     match hours {
-        1 => "Cada hora".to_string(),
-        24 => "Cada día".to_string(),
-        168 => "Cada semana".to_string(),
-        h => format!("Cada {h} horas"),
+        1 => tr("Cada hora").to_string(),
+        24 => tr("Cada día").to_string(),
+        168 => tr("Cada semana").to_string(),
+        h => trf("Cada {0} horas", &[&h]),
     }
 }
 
@@ -329,9 +485,9 @@ fn estimate(perf: &PerformanceConfig, display_size: i32) -> Estimate {
 fn percent(value: f32, base: f32) -> String {
     let delta = ((value / base - 1.0) * 100.0).round() as i32;
     match delta {
-        0 => "Igual que Balanceado".to_string(),
-        d if d < 0 => format!("{} % menos que Balanceado", -d),
-        d => format!("{d} % más que Balanceado"),
+        0 => tr("Igual que Balanceado").to_string(),
+        d if d < 0 => trf("{0} % menos que Balanceado", &[&-d]),
+        d => trf("{0} % más que Balanceado", &[&d]),
     }
 }
 
@@ -357,6 +513,7 @@ mod tests {
         let eco = base.with_preset(PerformancePreset::Eco);
         let mut view = Performance {
             draft: base.clone(),
+            volume: None,
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);

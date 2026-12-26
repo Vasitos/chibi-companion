@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
+use crate::i18n::{tr, trf, Language};
 use crate::sound::AlarmSoundPreset;
 use crate::theme::ThemeId;
 
@@ -129,14 +130,14 @@ impl ActionPace {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            ActionPace::VeryFast => "Muy rápido (~3 seg)",
-            ActionPace::Fast => "Rápido (~6 seg)",
-            ActionPace::Normal => "Normal (~10 seg)",
-            ActionPace::Slow => "Tranquilo (~30 seg)",
-            ActionPace::Every1Min => "Cada 1 minuto",
-            ActionPace::Every2Min => "Cada 2 minutos",
-            ActionPace::Every3Min => "Cada 3 minutos",
-            ActionPace::Every5Min => "Cada 5 minutos",
+            ActionPace::VeryFast => tr("Muy rápido (~3 seg)"),
+            ActionPace::Fast => tr("Rápido (~6 seg)"),
+            ActionPace::Normal => tr("Normal (~10 seg)"),
+            ActionPace::Slow => tr("Tranquilo (~30 seg)"),
+            ActionPace::Every1Min => tr("Cada 1 minuto"),
+            ActionPace::Every2Min => tr("Cada 2 minutos"),
+            ActionPace::Every3Min => tr("Cada 3 minutos"),
+            ActionPace::Every5Min => tr("Cada 5 minutos"),
         }
     }
 
@@ -182,6 +183,9 @@ pub struct Settings {
     pub auto_check_updates: bool,
     pub update_check_hours: u32,
     pub dismissed_update_version: String,
+    pub language: Language,
+    /// Version whose What's New the user has already seen.
+    pub last_seen_version: String,
 }
 
 impl Default for Settings {
@@ -212,6 +216,8 @@ impl Default for Settings {
             auto_check_updates: true,
             update_check_hours: 6,
             dismissed_update_version: String::new(),
+            language: Language::Auto,
+            last_seen_version: String::new(),
         }
     }
 }
@@ -273,9 +279,16 @@ impl Settings {
     pub fn adopt_studio_fields(&mut self, fresh: &Settings) {
         self.performance = fresh.performance.clone();
         self.theme = fresh.theme;
+        self.action_pace = fresh.action_pace;
+        self.alarm_sound = fresh.alarm_sound;
+        self.custom_alarm_path = fresh.custom_alarm_path.clone();
+        self.alarm_volume = fresh.alarm_volume;
+        self.chibi_link = fresh.chibi_link.clone();
         self.auto_check_updates = fresh.auto_check_updates;
         self.update_check_hours = fresh.update_check_hours;
         self.dismissed_update_version = fresh.dismissed_update_version.clone();
+        self.language = fresh.language;
+        self.last_seen_version = fresh.last_seen_version.clone();
     }
 
     /// `Err` when the file exists but cannot be read, so callers never replace
@@ -305,11 +318,11 @@ impl Settings {
 
     fn update_at(path: &Path, edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
         let mut settings =
-            Self::load_from(path).map_err(|e| format!("No se pudo leer settings.json: {e}"))?;
+            Self::load_from(path).map_err(|e| trf("No se pudo leer settings.json: {0}", &[&e]))?;
         edit(&mut settings);
         settings
             .save_to(path)
-            .map_err(|e| format!("No se pudo guardar settings.json: {e}"))?;
+            .map_err(|e| trf("No se pudo guardar settings.json: {0}", &[&e]))?;
         Ok(settings)
     }
 }
@@ -394,6 +407,13 @@ mod tests {
         assert_eq!(cfg.active_character, "rias");
         assert_eq!(cfg.performance, PerformanceConfig::default());
         assert!(cfg.auto_check_updates && cfg.update_check_hours == 6);
+        assert_eq!(cfg.language, Language::Auto);
+        assert!(cfg.last_seen_version.is_empty());
+        let saved = serde_json::to_string(&Settings {
+            language: Language::Ja,
+            ..cfg
+        });
+        assert!(saved.unwrap().contains(r#""language":"ja""#));
     }
 
     #[test]

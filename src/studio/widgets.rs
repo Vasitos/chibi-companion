@@ -104,6 +104,7 @@ pub enum Icon {
     Gallery,
     Editor,
     Creator,
+    Link,
     Performance,
 }
 
@@ -164,6 +165,11 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             painter.circle_stroke(c, 8.0, line);
             painter.line_segment([at(-4.0, 0.0), at(4.0, 0.0)], line);
             painter.line_segment([at(0.0, -4.0), at(0.0, 4.0)], line);
+        }
+        Icon::Link => {
+            painter.circle_stroke(at(-4.5, 3.5), 3.6, line);
+            painter.circle_stroke(at(4.5, -3.5), 3.6, line);
+            painter.line_segment([at(-1.7, 1.3), at(1.7, -1.3)], line);
         }
         Icon::Performance => {
             for (y, knob) in [(-5.5, 3.0), (0.0, -3.0), (5.5, 1.0)] {

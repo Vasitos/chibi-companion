@@ -45,6 +45,7 @@ let activity = 'gaming';
 const SCENES = {
   inicio: { pose: 'idle', gesture: 'wave', phrase: 'intro' },
   actividad: { pose: () => activity },
+  link: { pose: 'idle' },
   fisica: { pose: 'idle', gesture: 'wave', phrase: 'wave' },
   estudio: { pose: 'study' },
   rendimiento: { pose: 'sitting_idle', phrase: 'tea' },
@@ -80,6 +81,8 @@ function enter(next, first) {
     if (a.hasAttribute('aria-current')) a.setAttribute('aria-current', 'true');
   }
   $('#layer').classList.toggle('hero-bubble', next.id === 'inicio' && innerWidth > 820);
+  // En Chibi Link ya está dentro del escritorio de la demostración, junto a la de Lenis.
+  $('#layer').classList.toggle('is-away', next.id === 'link');
   chibi.releasePlacement();
   chibi.hush();
   chibi.setBase(typeof scene.pose === 'function' ? scene.pose() : scene.pose);
@@ -184,6 +187,7 @@ function updateLandNote(id) {
 async function setCharacter(id) {
   paintName(id);
   await chibi.setCharacter(id);
+  syncDesk();
   $('#dock img').src = sprite(id, 'idle');
   updateLandNote(id);
   renderStates();
@@ -272,6 +276,112 @@ $('#eq').append(...Array.from({ length: 22 }, (_, i) => {
   }, 130);
 }
 
+/* ================= Chibi Link ================= */
+
+const PEER = 'Lenis';
+const deskMe = new Chibi($('#desk-me'), { sideBubble: false });
+const deskPeer = new Chibi($('#desk-peer'), { sideBubble: false });
+let deskReady = false;
+/** Pone en el escritorio de la demo a tu personaje y, al lado, a uno distinto. */
+function syncDesk() {
+  if (!deskReady) return;
+  deskMe.setCharacter(chibi.id);
+  deskPeer.setCharacter(chibi.id === 'rias' ? 'drx-akali-elite' : 'rias');
+}
+{
+  const desk = $('#desk');
+  const input = $('#link-msg');
+  const buttons = $$('#link-acts button');
+  let act = 'gaming', online = true, onScreen = false, sample = 0, timer;
+
+  const paint = () => {
+    const s = t();
+    $('#link-pill').textContent = `${PEER} · ${s.linkActs[act]}`;
+    $('#link-status').textContent = online ? s.linkOnline(PEER) : s.linkSearching(PEER);
+    input.placeholder = s.linkSamples[sample];
+    desk.classList.toggle('is-offline', !online);
+  };
+  // Bytes al azar con la forma de un paquete real: al servidor no le llega nada legible.
+  const seal = () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(96));
+    $('#link-wire').textContent = `v1:${btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_')}`;
+  };
+  const show = () => {
+    deskMe.setHidden(!onScreen);
+    deskPeer.setHidden(!onScreen || !online);
+  };
+  const connect = () => {
+    if (online) return;
+    clearTimeout(timer);
+    online = true;
+    paint();
+    seal();
+    show();
+    deskPeer.gesture('wave', 2.6, null);
+    deskPeer.burst('spark', 5);
+    deskPeer.say(t().linkBack, 4.2);
+  };
+  const cut = () => {
+    if (!online) return;
+    online = false;
+    paint();
+    deskPeer.hush();
+    show();
+    timer = setTimeout(connect, 2600);
+  };
+
+  for (const b of buttons) {
+    b.addEventListener('click', () => {
+      connect();
+      act = b.dataset.peerAct;
+      press(buttons, b);
+      deskPeer.setBase(act);
+      deskPeer.say(t().linkActs[act], 4.2);
+      deskPeer.burst('spark', 4);
+      paint();
+      seal();
+    });
+  }
+  $('#link-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    connect();
+    const text = input.value.trim() || t().linkSamples[sample];
+    sample = (sample + 1) % t().linkSamples.length;
+    input.value = '';
+    deskPeer.gesture('wave', 2.8, null);
+    deskPeer.say(text, 8.5);
+    deskPeer.burst('heart', 6);
+    paint();
+    seal();
+  });
+  $('#link-cut').addEventListener('click', cut);
+  // Como en la app: un clic dice qué está haciendo y un doble clic abre la respuesta.
+  deskPeer.addEventListener('tap', (e) => {
+    e.preventDefault();
+    if (e.detail.double) return input.focus();
+    deskPeer.gesture('wave', 2.4, null);
+    deskPeer.say(`${PEER} · ${t().linkActs[act]}`, 4.5);
+    deskPeer.burst('heart', 4);
+  });
+
+  const place = () => {
+    for (const [c, at] of [[deskMe, 0.27], [deskPeer, 0.72]]) {
+      c.measure();
+      c.teleport(c.width * at, Math.min(c.width * 0.42, c.floor * 0.56, 250));
+    }
+  };
+  deskPeer.setBase(act);
+  show();
+  new ResizeObserver(place).observe(desk);
+  new IntersectionObserver(([e]) => {
+    onScreen = e.isIntersecting;
+    if (onScreen && !deskReady) { deskReady = true; syncDesk(); }
+    show();
+  }, { rootMargin: '300px' }).observe(desk);
+  onLangChange.push(() => { deskMe.setLang(lang); deskPeer.setLang(lang); paint(); });
+  seal();
+}
+
 /* ================= Física ================= */
 
 const done = (key) => $(`[data-try="${key}"]`).classList.add('is-done');
@@ -283,12 +393,15 @@ chibi.addEventListener('land', (e) => {
 });
 chibi.addEventListener('dance', () => done('dance'));
 chibi.addEventListener('pet', () => done('pet'));
+chibi.addEventListener('bounce', () => done('toss'));
 
 const DO = {
   click: () => { chibi.gesture('happy', 1.8); done('click'); },
   dance: () => chibi.dance(),
   pet: () => chibi.pet(),
   drop: () => chibi.dropFrom(300),
+  // Con impulso de sobra para llegar al borde más cercano.
+  toss: () => { const right = chibi.width - chibi.x; chibi.dropFrom(300, right < chibi.x ? right * 3 : chibi.x * -3); },
   'drop-akali': async () => {
     if (chibi.id !== 'drx-akali-elite') {
       $('input[value="drx-akali-elite"]').checked = true;
@@ -419,6 +532,67 @@ chibi.addEventListener('tap', (e) => {
   // El primer clic de un doble clic no debe arrancar el reloj.
   else clock.tap = setTimeout(toggleClock, 350);
 });
+
+/* ================= Sonidos y ritmo ================= */
+
+{
+  // Mismas notas que src/sound.rs: [inicio, duración, frecuencia, volumen]; `decay` 0 es un corte seco.
+  const SOUNDS = {
+    chime: { decay: 4.2, partials: [[1, 0.72], [2, 0.22], [3, 0.06]], notes: [[0, 0.55, 523.25, 0.55], [0.14, 0.55, 659.25, 0.55], [0.28, 0.75, 783.99, 0.6], [0.44, 0.9, 1046.5, 0.5]] },
+    crystal: { decay: 5.6, partials: [[1, 0.65], [2, 0.2], [4, 0.1]], notes: [[0, 0.45, 587.33, 0.45], [0.09, 0.45, 739.99, 0.45], [0.18, 0.5, 880, 0.5], [0.27, 0.55, 1174.66, 0.55], [0.38, 0.75, 1479.98, 0.45]] },
+    zen: { decay: 2.1, partials: [[1, 0.78], [2.756, 0.14], [0.5, 0.08]], notes: [[0, 1.55, 392, 0.65], [0.02, 1.4, 784, 0.22], [0.55, 1.15, 523.25, 0.4]] },
+    retro: { decay: 0, partials: [[1, 0.75], [3, 0.2], [5, 0.08]], notes: [[0, 0.11, 523.25, 0.36], [0.11, 0.11, 659.25, 0.36], [0.22, 0.11, 783.99, 0.36], [0.35, 0.38, 1046.5, 0.42]] },
+  };
+  const buttons = $$('#sounds button');
+  const volume = $('#volume');
+  let audio, out, sound = 'chime';
+  const play = () => {
+    audio ??= new AudioContext();
+    audio.resume();
+    out?.disconnect();
+    out = new GainNode(audio, { gain: volume.valueAsNumber / 100 });
+    out.connect(audio.destination);
+    const { decay, partials, notes } = SOUNDS[sound];
+    for (const [start, length, freq, level] of notes) {
+      const at = audio.currentTime + 0.02 + start;
+      for (const [ratio, amount] of partials) {
+        const env = new GainNode(audio, { gain: 0 });
+        env.gain.setValueAtTime(0, at);
+        env.gain.linearRampToValueAtTime(level * amount, at + 0.01);
+        if (decay) env.gain.setTargetAtTime(0, at + 0.01, 1 / decay);
+        else env.gain.setValueAtTime(level * amount, at + length - 0.025);
+        env.gain.linearRampToValueAtTime(0, at + length);
+        const osc = new OscillatorNode(audio, { frequency: freq * ratio });
+        osc.connect(env).connect(out);
+        osc.start(at);
+        osc.stop(at + length);
+      }
+    }
+  };
+  for (const b of buttons) b.addEventListener('click', () => { sound = b.dataset.sound; press(buttons, b); play(); });
+  volume.addEventListener('input', () => { $('#volume-out').textContent = volume.value; });
+  volume.addEventListener('change', play);
+
+  const PACE_SECS = [3, 6, 10, 30, 60, 120, 180, 300];
+  const pace = $('#pace');
+  let timer;
+  const paint = () => {
+    const name = t().paceNames[pace.value];
+    $('#pace-out').textContent = name;
+    pace.setAttribute('aria-valuetext', name);
+  };
+  const act = () => {
+    if (section?.id !== 'estudio' || document.hidden || clock.running) return;
+    chibi.gesture(['wave', 'wink', 'happy', 'snack', 'drinking'][Math.floor(Math.random() * 5)], 1.8, null);
+  };
+  pace.addEventListener('input', paint);
+  pace.addEventListener('change', () => {
+    clearInterval(timer);
+    timer = setInterval(act, PACE_SECS[pace.value] * 1000);
+    act();
+  });
+  onLangChange.push(paint);
+}
 
 /* ================= Paletas ================= */
 
@@ -821,7 +995,7 @@ setInterval(tellTime, 10000);
 function setLang(next, persist = true) {
   if (!LANGS.includes(next)) return;
   lang = next;
-  chibi.lang = next;
+  chibi.setLang(next);
   if (persist) store.set('chibi-lang', next);
   const s = t();
   document.documentElement.lang = next;

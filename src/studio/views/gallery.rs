@@ -7,15 +7,19 @@ use chibi_companion::character::{
     HighDropReaction, SpriteKey,
 };
 use chibi_companion::chibipack;
-use eframe::egui::{self, RichText, TextureHandle, Ui};
+use chibi_companion::i18n::{tr, trf};
+use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions, Ui};
+use image::{imageops::FilterType, DynamicImage, RgbaImage};
+use tiny_skia::Pixmap;
 
-use crate::studio::preview::pixmap_texture;
 use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, title};
 use crate::studio::{Cx, Purpose, Request};
 
 const CARD_WIDTH: f32 = 250.0;
 const THUMB: f32 = 150.0;
+/// Largest side of a thumbnail texture; the decoded sprites are up to 512.
+const THUMB_PX: u32 = 160;
 
 struct Card {
     entry: CharacterEntry,
@@ -48,19 +52,19 @@ impl Gallery {
             title(
                 ui,
                 &p,
-                "Galería",
-                "Elige quién te acompaña y comparte tus personajes",
+                tr("Galería"),
+                tr("Elige quién te acompaña y comparte tus personajes"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary(ui, &p, "Lanzar chibi").clicked() {
+                if primary(ui, &p, tr("Lanzar chibi")).clicked() {
                     cx.launch_companion();
                 }
                 if ui
-                    .add_enabled(!cx.is_busy(), egui::Button::new("Importar .chibipack"))
+                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Importar .chibipack")))
                     .clicked()
                 {
                     let dialog = rfd::AsyncFileDialog::new()
-                        .set_title("Importar personaje")
+                        .set_title(tr("Importar personaje"))
                         .add_filter("Chibi pack", &[chibipack::EXTENSION]);
                     cx.pick(Purpose::ImportPack, dialog.pick_file());
                 }
@@ -70,13 +74,13 @@ impl Gallery {
 
         if self.cards.is_empty() {
             card(&p).show(ui, |ui| {
-                ui.label("Todavía no hay personajes.");
+                ui.label(tr("Todavía no hay personajes."));
                 muted(
                     ui,
                     &p,
-                    "Importa un .chibipack o crea uno desde tus dibujos.",
+                    tr("Importa un .chibipack o crea uno desde tus dibujos."),
                 );
-                if primary(ui, &p, "Crear personaje").clicked() {
+                if primary(ui, &p, tr("Crear personaje")).clicked() {
                     cx.request = Some(Request::Create);
                 }
             });
@@ -138,41 +142,44 @@ impl Card {
             }
         });
         ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5)).truncate());
-        let author = format!("por {} · {} sprites", self.manifest.author, self.sprites);
+        let author = trf(
+            "por {0} · {1} sprites",
+            &[&self.manifest.author, &self.sprites],
+        );
         ui.add(
             egui::Label::new(RichText::new(author).small().color(color(p.text_muted))).truncate(),
         );
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             if active {
-                badge(ui, "Activo", success(&p));
+                badge(ui, tr("Activo"), success(&p));
             }
             if !self.manifest.animations.is_empty() {
-                badge(ui, "Animado", color(p.accent));
+                badge(ui, tr("Animado"), color(p.accent));
             }
             if self.manifest.supports_high_drop_reaction() {
-                badge(ui, "Caída alta", warning(&p));
+                badge(ui, tr("Caída alta"), warning(&p));
             }
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding.x = 10.0;
             if active {
-                if ui.button("Mostrar").clicked() {
+                if ui.button(tr("Mostrar")).clicked() {
                     cx.launch_companion();
                 }
             } else {
-                let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, "Activar"));
+                let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, tr("Activar")));
                 chosen |= button.inner.clicked();
             }
             if chosen {
                 cx.activate(&self.entry.id, &self.manifest.name);
             }
-            if ui.button("Editar").clicked() {
+            if ui.button(tr("Editar")).clicked() {
                 cx.request = Some(Request::Edit(self.entry.clone()));
             }
-            let export = ui.add_enabled(!cx.is_busy(), egui::Button::new("Exportar"));
+            let export = ui.add_enabled(!cx.is_busy(), egui::Button::new(tr("Exportar")));
             if export
-                .on_hover_text("Guardar como .chibipack para compartir")
+                .on_hover_text(tr("Guardar como .chibipack para compartir"))
                 .clicked()
             {
                 cx.export_dialog(&self.entry);
@@ -182,10 +189,18 @@ impl Card {
 }
 
 fn load_thumb(ctx: &egui::Context, entry: &CharacterEntry) -> Option<TextureHandle> {
-    let size = (THUMB * ctx.pixels_per_point()) as i32;
-    load_character(entry)?.with_sprite(SpriteKey::Idle, size, |pm| {
-        Some(pixmap_texture(ctx, &entry.id, pm))
-    })
+    let image = load_character(entry)?.with_sprite(SpriteKey::Idle, THUMB as i32, thumbnail)?;
+    Some(ctx.load_texture(&entry.id, image, TextureOptions::LINEAR))
+}
+
+fn thumbnail(pm: &Pixmap) -> Option<ColorImage> {
+    let full = RgbaImage::from_raw(pm.width(), pm.height(), pm.data().to_vec())?;
+    let mut small = DynamicImage::from(full);
+    if pm.width().max(pm.height()) > THUMB_PX {
+        small = small.resize(THUMB_PX, THUMB_PX, FilterType::Triangle);
+    }
+    let size = [small.width() as usize, small.height() as usize];
+    Some(ColorImage::from_rgba_premultiplied(size, small.as_bytes()))
 }
 
 fn count_sprites(dir: &Path) -> usize {
@@ -198,4 +213,17 @@ fn count_sprites(dir: &Path) -> usize {
             ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("webp")
         })
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_are_small_and_keep_their_proportions() {
+        let of = |w, h| thumbnail(&Pixmap::new(w, h).unwrap()).unwrap().size;
+        assert_eq!(of(512, 512), [160, 160]);
+        assert_eq!(of(256, 512), [80, 160]);
+        assert_eq!(of(100, 90), [100, 90]);
+    }
 }

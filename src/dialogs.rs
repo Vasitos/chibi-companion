@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
+use crate::i18n::{tr, trf};
 use crate::theme::ThemePalette;
 
 const ID_OK: usize = 1;
@@ -94,12 +95,12 @@ pub fn prompt_pomodoro_times(
     let (s1, s2) = run_themed_form_dialog(
         owner,
         palette,
-        "Personalizar Pomodoro",
-        Some("Define tus minutos de enfoque y descanso. Se guardan automáticamente."),
-        "Minutos de enfoque (1–180):",
+        tr("Personalizar Pomodoro"),
+        Some(tr("Define tus minutos de enfoque y descanso. Se guardan automáticamente.")),
+        tr("Minutos de enfoque (1–180):"),
         &current_focus_min.to_string(),
-        Some(("Minutos de descanso (1–60):", &current_break_min.to_string())),
-        "Iniciar Pomodoro",
+        Some((tr("Minutos de descanso (1–60):"), &current_break_min.to_string())),
+        tr("Iniciar Pomodoro"),
         None,
     )?;
     let focus = s1.trim().parse::<u32>().ok()?.clamp(1, 180);
@@ -115,12 +116,12 @@ pub fn prompt_countdown_seconds(
     let (s1, _) = run_themed_form_dialog(
         owner,
         palette,
-        "Temporizador personalizado",
-        Some("Escribe los minutos (ej. 15) o el formato MM:SS (ej. 02:30)."),
-        "Duración del temporizador:",
+        tr("Temporizador personalizado"),
+        Some(tr("Escribe los minutos (ej. 15) o el formato MM:SS (ej. 02:30).")),
+        tr("Duración del temporizador:"),
         &current_mins.to_string(),
         None,
-        "Iniciar",
+        tr("Iniciar"),
         None,
     )?;
     parse_duration_seconds(&s1)
@@ -131,20 +132,20 @@ pub fn prompt_google_calendar_wizard(
     palette: ThemePalette,
     current: &str,
 ) -> Option<String> {
-    let guide = "1. Pulsa «Abrir Google Calendar» para ir directo a tus ajustes.\n\
+    let guide = tr("1. Pulsa «Abrir Google Calendar» para ir directo a tus ajustes.\n\
                  2. En el panel izquierdo elige tu calendario y baja a «Integrar el calendario».\n\
-                 3. Copia «Dirección secreta en formato iCal» y pégala abajo (solo lectura):";
+                 3. Copia «Dirección secreta en formato iCal» y pégala abajo (solo lectura):");
     let (s1, _) = run_themed_form_dialog(
         owner,
         palette,
-        "Vincular Google Calendar",
+        tr("Vincular Google Calendar"),
         Some(guide),
-        "Enlace iCal de Google Calendar (https://...basic.ics):",
+        tr("Enlace iCal de Google Calendar (https://...basic.ics):"),
         current,
         None,
-        "Vincular",
+        tr("Vincular"),
         Some((
-            "Abrir Google Calendar",
+            tr("Abrir Google Calendar"),
             "https://calendar.google.com/calendar/u/0/r/settings",
         )),
     )?;
@@ -161,20 +162,20 @@ pub fn prompt_other_calendar_wizard(
     palette: ThemePalette,
     current: &str,
 ) -> Option<String> {
-    let guide = "Compatible con Outlook, Apple iCloud, Nextcloud, Proton, Canvas o Moodle.\n\
+    let guide = tr("Compatible con Outlook, Apple iCloud, Nextcloud, Proton, Canvas o Moodle.\n\
                  En Outlook: Configuración → Calendario → Calendarios compartidos → Publicar un calendario (ICS).\n\
-                 Acepta enlaces https:// y webcal:// (solo lectura, sin contraseñas):";
+                 Acepta enlaces https:// y webcal:// (solo lectura, sin contraseñas):");
     let (s1, _) = run_themed_form_dialog(
         owner,
         palette,
-        "Vincular Outlook / iCloud / otro (.ics)",
+        tr("Vincular Outlook / iCloud / otro (.ics)"),
         Some(guide),
-        "Enlace del calendario (https:// o webcal://):",
+        tr("Enlace del calendario (https:// o webcal://):"),
         current,
         None,
-        "Vincular",
+        tr("Vincular"),
         Some((
-            "Abrir Outlook",
+            tr("Abrir Outlook"),
             "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars",
         )),
     )?;
@@ -186,13 +187,18 @@ pub fn prompt_other_calendar_wizard(
     }
 }
 
+/// Null-separated pairs of name and pattern, ending in an empty one.
+fn file_filter(name: &str, pattern: &str) -> Vec<u16> {
+    format!("{name}\0{pattern}\0{}\0*.*\0\0", tr("Todos los archivos (*.*)"))
+        .encode_utf16()
+        .collect()
+}
+
 pub fn pick_local_ics_file(owner: HWND) -> Option<String> {
     unsafe {
         let mut file_buf = [0u16; 512];
-        let filter: Vec<u16> = "Archivos de calendario (*.ics)\0*.ics\0Todos los archivos (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let title = to_wide("Seleccionar archivo de calendario (.ics)");
+        let filter = file_filter(tr("Archivos de calendario (*.ics)"), "*.ics");
+        let title = to_wide(tr("Seleccionar archivo de calendario (.ics)"));
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: owner,
@@ -217,11 +223,8 @@ pub fn pick_local_ics_file(owner: HWND) -> Option<String> {
 pub fn pick_custom_sound_file(owner: HWND) -> Option<String> {
     unsafe {
         let mut file_buf = [0u16; 512];
-        let filter: Vec<u16> =
-            "Archivos de audio (*.wav;*.mp3;*.wma)\0*.wav;*.mp3;*.wma\0Todos los archivos (*.*)\0*.*\0\0"
-                .encode_utf16()
-                .collect();
-        let title = to_wide("Seleccionar sonido personalizado para alarmas");
+        let filter = file_filter(tr("Archivos de audio (*.wav;*.mp3;*.wma)"), "*.wav;*.mp3;*.wma");
+        let title = to_wide(tr("Seleccionar sonido personalizado para alarmas"));
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: owner,
@@ -247,12 +250,12 @@ pub fn prompt_important_date(owner: HWND, palette: ThemePalette) -> Option<(Stri
     let (date, title) = run_themed_form_dialog(
         owner,
         palette,
-        "Agregar fecha importante",
-        Some("Usa AAAA-MM-DD para una fecha específica o MM-DD para recordatorios anuales (cumpleaños/aniversarios)."),
-        "Fecha (AAAA-MM-DD o MM-DD):",
+        tr("Agregar fecha importante"),
+        Some(tr("Usa AAAA-MM-DD para una fecha específica o MM-DD para recordatorios anuales (cumpleaños/aniversarios).")),
+        tr("Fecha (AAAA-MM-DD o MM-DD):"),
         "12-25",
-        Some(("Título del recordatorio:", "")),
-        "Guardar fecha",
+        Some((tr("Título del recordatorio:"), "")),
+        tr("Guardar fecha"),
         None,
     )?;
     let d = date.trim().to_string();
@@ -270,16 +273,16 @@ pub fn prompt_chibi_link_setup(
     current_nick: &str,
     default_code: &str,
 ) -> Option<(String, String)> {
-    let guide = "Comparte este código secreto con tu amigo (Ctrl+C en el campo de abajo) para ver qué está haciendo su chibi y enviarse mensajes privados.";
+    let guide = tr("Comparte este código secreto con tu amigo (Ctrl+C en el campo de abajo) para ver qué está haciendo su chibi y enviarse mensajes privados.");
     let (nick, code) = run_themed_form_dialog(
         owner,
         palette,
-        "Conectar con otro PC — Chibi Link",
+        tr("Conectar con otro PC — Chibi Link"),
         Some(guide),
-        "Tu apodo visible:",
+        tr("Tu apodo visible:"),
         current_nick,
-        Some(("Código secreto compartido:", default_code)),
-        "Conectar",
+        Some((tr("Código secreto compartido:"), default_code)),
+        tr("Conectar"),
         None,
     )?;
     let n = nick.trim().to_string();
@@ -303,16 +306,16 @@ pub fn prompt_chibi_message(
     palette: ThemePalette,
     peer_label: &str,
 ) -> Option<String> {
-    let guide = format!("El mensaje aparecerá en la burbuja del chibi de {peer_label} (máximo 160 caracteres).");
+    let guide = trf("El mensaje aparecerá en la burbuja del chibi de {0} (máximo 160 caracteres).", &[&peer_label]);
     let (msg, _) = run_themed_form_dialog(
         owner,
         palette,
-        "Enviar mensaje al otro chibi",
+        tr("Enviar mensaje al otro chibi"),
         Some(&guide),
-        "Tu mensaje:",
+        tr("Tu mensaje:"),
         "",
         None,
-        "Enviar",
+        tr("Enviar"),
         None,
     )?;
     let clean = msg.trim().to_string();
@@ -380,10 +383,11 @@ pub fn show_themed_info_dialog(owner: HWND, palette: ThemePalette, title: &str, 
         }
 
         let btn_y = body_h + 28;
+        let ok_w = to_wide(tr("Entendido"));
         if let Ok(btn_ok) = CreateWindowExW(
             Default::default(),
             w!("BUTTON"),
-            w!("Entendido"),
+            PCWSTR(ok_w.as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
             width - 144,
             btn_y,
@@ -631,10 +635,11 @@ fn run_themed_form_dialog(
         .ok()?;
         apply_font(btn_ok, font_bold);
 
+        let cancel_w = to_wide(tr("Cancelar"));
         let btn_cancel = CreateWindowExW(
             Default::default(),
             w!("BUTTON"),
-            w!("Cancelar"),
+            PCWSTR(cancel_w.as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
             width - 122,
             btn_y,

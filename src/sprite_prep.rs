@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 
+use crate::i18n::trf;
+
 pub fn prepare_folder(input_dir: &Path, output_dir: &Path) -> Result<usize, String> {
     fs::create_dir_all(output_dir).map_err(|e| format!("Failed to create output dir: {e}"))?;
 
@@ -44,7 +46,7 @@ pub fn prepare_folder(input_dir: &Path, output_dir: &Path) -> Result<usize, Stri
 /// only the framing is normalized, and images already at 512x512 are kept as they are.
 pub fn prepare_image(path: &Path, stem: &str, clean_white: bool) -> Result<RgbaImage, String> {
     let img = image::open(path)
-        .map_err(|e| format!("Failed to decode {}: {e}", path.display()))?
+        .map_err(|e| trf("No se pudo leer la imagen {0}: {1}", &[&path.display(), &e]))?
         .to_rgba8();
     if !clean_white && img.dimensions() == (512, 512) {
         return Ok(img);

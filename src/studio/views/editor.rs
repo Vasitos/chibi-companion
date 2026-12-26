@@ -7,6 +7,7 @@ use chibi_companion::character::{
     CharacterEntry, CharacterManifest, CharacterPhrases, SpriteAnimationSpec, SpriteKey,
 };
 use chibi_companion::config::write_atomic;
+use chibi_companion::i18n::{tr, trf};
 use chibi_companion::sprite_prep;
 use chibi_companion::theme::ThemePalette;
 use eframe::egui::{self, Slider, Ui};
@@ -73,13 +74,13 @@ impl Default for Editor {
 fn read_manifest(dir: &Path, id: &str) -> Result<CharacterManifest, String> {
     match fs::read_to_string(dir.join("character.toml")) {
         Ok(text) => {
-            toml::from_str(&text).map_err(|e| format!("character.toml tiene un error: {e}"))
+            toml::from_str(&text).map_err(|e| trf("character.toml tiene un error: {0}", &[&e]))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CharacterManifest {
             name: id.to_string(),
             ..Default::default()
         }),
-        Err(e) => Err(format!("No se pudo leer character.toml: {e}")),
+        Err(e) => Err(trf("No se pudo leer character.toml: {0}", &[&e])),
     }
 }
 
@@ -89,10 +90,10 @@ pub fn write_manifest(dir: &Path, manifest: &CharacterManifest) -> Result<(), St
     // Saving drops hand-written comments, so the first original is kept.
     let backup = dir.join("character.toml.bak");
     if path.is_file() && !backup.exists() {
-        fs::copy(&path, &backup).map_err(|e| format!("No se pudo crear la copia: {e}"))?;
+        fs::copy(&path, &backup).map_err(|e| trf("No se pudo crear la copia: {0}", &[&e]))?;
     }
     write_atomic(&path, text.as_bytes())
-        .map_err(|e| format!("No se pudo guardar character.toml: {e}"))
+        .map_err(|e| trf("No se pudo guardar character.toml: {0}", &[&e]))
 }
 
 impl Editor {
@@ -102,9 +103,9 @@ impl Editor {
                 return Ok(());
             }
             if doc.manifest != doc.saved {
-                return Err(format!(
-                    "«{}» tiene cambios sin guardar. Guárdalos o descártalos primero.",
-                    doc.saved.name
+                return Err(trf(
+                    "«{0}» tiene cambios sin guardar. Guárdalos o descártalos primero.",
+                    &[&doc.saved.name],
                 ));
             }
         }
@@ -149,7 +150,7 @@ impl Editor {
         let Some(doc) = &self.doc else { return };
         let (dir, id) = (doc.entry.dir.clone(), doc.entry.id.clone());
         let clean = self.clean_white;
-        cx.background("Procesando imagen…", move || {
+        cx.background(tr("Procesando imagen…"), move || {
             let result = store_sprite(&dir, pose, as_frame, &source, clean);
             Event::SpriteSaved {
                 id,
@@ -163,11 +164,16 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         let Some(doc) = &mut self.doc else {
-            title(ui, &p, "Editor", "Ajusta textos, poses y animaciones");
+            title(
+                ui,
+                &p,
+                tr("Editor"),
+                tr("Ajusta textos, poses y animaciones"),
+            );
             ui.add_space(10.0);
             card(&p).show(ui, |ui| {
-                ui.label("Elige un personaje de la galería para editarlo.");
-                if primary(ui, &p, "Ir a la galería").clicked() {
+                ui.label(tr("Elige un personaje de la galería para editarlo."));
+                if primary(ui, &p, tr("Ir a la galería")).clicked() {
                     cx.request = Some(Request::Gallery);
                 }
             });
@@ -178,29 +184,29 @@ impl Editor {
         let mut discard = false;
         ui.horizontal(|ui| {
             let state = if dirty {
-                "Cambios sin guardar"
+                tr("Cambios sin guardar")
             } else {
-                "Todo guardado"
+                tr("Todo guardado")
             };
             title(ui, &p, &doc.saved.name, state);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(dirty, |ui| {
-                    if primary(ui, &p, "Guardar cambios").clicked() {
+                    if primary(ui, &p, tr("Guardar cambios")).clicked() {
                         save(doc, cx);
                     }
                 });
                 // Exports what is on disk, so pending edits must be saved first.
                 let export = ui.add_enabled(
                     !dirty && !cx.is_busy(),
-                    egui::Button::new("Exportar .chibipack"),
+                    egui::Button::new(tr("Exportar .chibipack")),
                 );
                 if export
-                    .on_disabled_hover_text("Guarda los cambios antes de exportar")
+                    .on_disabled_hover_text(tr("Guarda los cambios antes de exportar"))
                     .clicked()
                 {
                     cx.export_dialog(&doc.entry);
                 }
-                discard = dirty && ui.button("Descartar").clicked();
+                discard = dirty && ui.button(tr("Descartar")).clicked();
             });
         });
         if discard {
@@ -223,9 +229,9 @@ impl Editor {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         for (tab, name) in [
-                            (Tab::Details, "Datos"),
-                            (Tab::Phrases, "Frases"),
-                            (Tab::Poses, "Poses y animación"),
+                            (Tab::Details, tr("Datos")),
+                            (Tab::Phrases, tr("Frases")),
+                            (Tab::Poses, tr("Poses y animación")),
                         ] {
                             if chip(ui, &p, name, self.tab == tab, false).clicked() {
                                 self.tab = tab;
@@ -252,10 +258,10 @@ impl Editor {
     fn details(&mut self, ui: &mut Ui, p: &ThemePalette) {
         let Some(doc) = &mut self.doc else { return };
         let m = &mut doc.manifest;
-        text_field(ui, p, "Nombre", &mut m.name);
-        text_field(ui, p, "Autor", &mut m.author);
-        text_field(ui, p, "Versión", &mut m.version);
-        labeled(ui, p, "Descripción", |ui| {
+        text_field(ui, p, tr("Nombre"), &mut m.name);
+        text_field(ui, p, tr("Autor"), &mut m.author);
+        text_field(ui, p, tr("Versión"), &mut m.version);
+        labeled(ui, p, tr("Descripción"), |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut m.description)
                     .margin(egui::Margin::symmetric(10, 7))
@@ -263,23 +269,28 @@ impl Editor {
                     .desired_width(f32::INFINITY),
             );
         });
-        labeled(ui, p, "Tamaño inicial", |ui| {
+        labeled(ui, p, tr("Tamaño inicial"), |ui| {
             let slider = Slider::new(&mut m.default_size, 120..=400);
             ui.add(slider.clamping(egui::SliderClamping::Edits).suffix(" px"));
         });
-        labeled(ui, p, "Altura mínima para reaccionar a una caída", |ui| {
-            let slider = Slider::new(&mut m.high_drop_threshold_px, 60.0..=600.0);
-            ui.add(
-                slider
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(10.0)
-                    .suffix(" px"),
-            );
-        });
+        labeled(
+            ui,
+            p,
+            tr("Altura mínima para reaccionar a una caída"),
+            |ui| {
+                let slider = Slider::new(&mut m.high_drop_threshold_px, 60.0..=600.0);
+                ui.add(
+                    slider
+                        .clamping(egui::SliderClamping::Edits)
+                        .step_by(10.0)
+                        .suffix(" px"),
+                );
+            },
+        );
         muted(
             ui,
             p,
-            "La reacción se activa al añadir frases de «Caída alta» o una animación para esa pose.",
+            tr("La reacción se activa al añadir frases de «Caída alta» o una animación para esa pose."),
         );
     }
 
@@ -288,7 +299,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             for (i, (name, lines)) in PHRASES.iter().enumerate() {
                 let filled = !lines(&mut doc.manifest.phrases).is_empty();
-                if chip(ui, p, name, self.phrases == i, filled).clicked() {
+                if chip(ui, p, tr(name), self.phrases == i, filled).clicked() {
                     self.phrases = i;
                 }
             }
@@ -306,7 +317,7 @@ impl Editor {
                     .margin(egui::Margin::symmetric(10, 7))
                     .desired_width(width);
                 ui.add(field);
-                if ui.button("Quitar").clicked() {
+                if ui.button(tr("Quitar")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -315,9 +326,13 @@ impl Editor {
             lines.remove(i);
         }
         if lines.is_empty() {
-            muted(ui, p, "Sin frases: el chibi no dirá nada en este momento.");
+            muted(
+                ui,
+                p,
+                tr("Sin frases: el chibi no dirá nada en este momento."),
+            );
         }
-        if ui.button("Añadir frase").clicked() {
+        if ui.button(tr("Añadir frase")).clicked() {
             lines.push(String::new());
         }
     }
@@ -337,18 +352,21 @@ impl Editor {
         muted(
             ui,
             &p,
-            "• tiene imagen propia; el resto usa una pose parecida.",
+            tr("• tiene imagen propia; el resto usa una pose parecida."),
         );
         ui.separator();
 
         let pose = self.preview.pose;
         let stem = pose_stem(pose);
         section(ui, pose_label(pose));
-        ui.checkbox(&mut self.clean_white, "Quitar el fondo blanco de la imagen");
+        ui.checkbox(
+            &mut self.clean_white,
+            tr("Quitar el fondo blanco de la imagen"),
+        );
         let action = if self.preview.has_own_sprite(pose) {
-            "Reemplazar imagen"
+            tr("Reemplazar imagen")
         } else {
-            "Subir imagen"
+            tr("Subir imagen")
         };
         let idle = !cx.is_busy();
         if ui.add_enabled(idle, egui::Button::new(action)).clicked() {
@@ -360,7 +378,7 @@ impl Editor {
         let before = doc.manifest.animations.clone();
         let mut animated = doc.manifest.animations.contains_key(stem);
         if ui
-            .checkbox(&mut animated, "Animación de varios cuadros")
+            .checkbox(&mut animated, tr("Animación de varios cuadros"))
             .changed()
         {
             if animated {
@@ -374,12 +392,12 @@ impl Editor {
             }
         }
         if let Some(animation) = doc.manifest.animations.get_mut(stem) {
-            labeled(ui, &p, "Velocidad", |ui| {
+            labeled(ui, &p, tr("Velocidad"), |ui| {
                 ui.add(Slider::new(&mut animation.fps, 0.5..=30.0).suffix(" FPS"));
             });
             frame_list(ui, &p, &mut animation.frames);
             if ui
-                .add_enabled(idle, egui::Button::new("Añadir cuadro"))
+                .add_enabled(idle, egui::Button::new(tr("Añadir cuadro")))
                 .clicked()
             {
                 let purpose = Purpose::EditorSprite { pose, frame: true };
@@ -401,23 +419,26 @@ fn frame_list(ui: &mut Ui, p: &ThemePalette, frames: &mut Vec<String>) {
             muted(ui, p, format!("{}.", i + 1));
             ui.label(frame.strip_prefix("sprites/").unwrap_or(frame));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Quitar").clicked() {
+                if ui.button(tr("Quitar")).clicked() {
                     remove = Some(i);
                 }
                 if ui
-                    .add_enabled(i < last, egui::Button::new("Bajar"))
+                    .add_enabled(i < last, egui::Button::new(tr("Bajar")))
                     .clicked()
                 {
                     swap = Some((i, i + 1));
                 }
-                if ui.add_enabled(i > 0, egui::Button::new("Subir")).clicked() {
+                if ui
+                    .add_enabled(i > 0, egui::Button::new(tr("Subir")))
+                    .clicked()
+                {
                     swap = Some((i, i - 1));
                 }
             });
         });
     }
     if frames.is_empty() {
-        muted(ui, p, "Añade al menos dos cuadros para que se mueva.");
+        muted(ui, p, tr("Añade al menos dos cuadros para que se mueva."));
     }
     if let Some((a, b)) = swap {
         frames.swap(a, b);
@@ -439,14 +460,14 @@ fn animation_entry(manifest: &mut CharacterManifest, pose: SpriteKey) -> &mut Sp
 
 fn save(doc: &mut Document, cx: &mut Cx) {
     if doc.manifest.name.trim().is_empty() {
-        cx.error("El personaje necesita un nombre");
+        cx.error(tr("El personaje necesita un nombre"));
         return;
     }
     match write_manifest(&doc.entry.dir, &doc.manifest) {
         Ok(()) => {
             doc.saved = doc.manifest.clone();
             cx.gallery_dirty = true;
-            cx.toast("Cambios guardados");
+            cx.toast(tr("Cambios guardados"));
         }
         Err(e) => cx.error(e),
     }
@@ -463,7 +484,7 @@ fn store_sprite(
     let stem = pose_stem(pose);
     let image = sprite_prep::prepare_image(source, stem, clean)?;
     let sprites = dir.join("sprites");
-    let fail = |e: &dyn std::fmt::Display| format!("No se pudo guardar el sprite: {e}");
+    let fail = |e: &dyn std::fmt::Display| trf("No se pudo guardar el sprite: {0}", &[&e]);
     fs::create_dir_all(&sprites).map_err(|e| fail(&e))?;
 
     let name = if as_frame {

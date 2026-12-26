@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::config::Settings;
+use crate::i18n::{tr, trf};
 
 /// Runs only the desktop pet.
 pub const COMPANION_FLAG: &str = "--companion";
@@ -56,20 +57,26 @@ pub fn ensure_companion() -> Result<bool, String> {
 /// Shows `character`, closing any other companion first.
 pub fn replace_companion(character: &str) -> Result<(), String> {
     let _guard = LAUNCHING.lock();
-    let dir = runtime_dir();
-    let is_empty = || running_companions(&dir).is_empty();
-    for force in [false, true] {
-        for pid in running_companions(&dir) {
-            stop_process(pid, force);
-        }
-        if wait_until(Duration::from_secs(2), is_empty) {
-            break;
-        }
-    }
-    if !is_empty() {
-        return Err("No se pudo cerrar el chibi que ya estaba en pantalla".into());
-    }
+    stop_all(&runtime_dir(), stop_process)?;
     launch(&[COMPANION_FLAG, "--character", character])
+}
+
+/// Closes every companion; they are forced to end if they do not react in time.
+pub fn stop_companions() -> Result<(), String> {
+    let _guard = LAUNCHING.lock();
+    stop_all(&runtime_dir(), stop_process)
+}
+
+fn stop_all(dir: &Path, stop: impl Fn(u32, bool)) -> Result<(), String> {
+    for force in [false, true] {
+        for pid in running_companions(dir) {
+            stop(pid, force);
+        }
+        if wait_until(Duration::from_secs(2), || running_companions(dir).is_empty()) {
+            return Ok(());
+        }
+    }
+    Err(tr("No se pudo cerrar el chibi que ya estaba en pantalla").into())
 }
 
 fn launch(args: &[&str]) -> Result<(), String> {
@@ -77,7 +84,7 @@ fn launch(args: &[&str]) -> Result<(), String> {
     if wait_until(Duration::from_secs(8), is_companion_running) {
         Ok(())
     } else {
-        Err("El chibi no llegó a iniciarse".into())
+        Err(tr("El chibi no llegó a iniciarse").into())
     }
 }
 
@@ -222,7 +229,14 @@ pub fn spawn_self(args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(installed_path(&exe));
     cmd.args(args);
-    spawn_reaped(cmd).map_err(|e| format!("No se pudo abrir Chibi Companion: {e}"))
+    // Set here and not in `spawn_reaped`, whose callers choose their own flags.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+        cmd.creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0);
+    }
+    spawn_reaped(cmd).map_err(|e| trf("No se pudo abrir Chibi Companion: {0}", &[&e]))
 }
 
 /// After an update, Linux reports a program that is still running as `X.old` or
@@ -257,6 +271,22 @@ mod tests {
         ] {
             assert_eq!(installed_path(Path::new(exe)), Path::new("/a/Chibi"));
         }
+    }
+
+    #[test]
+    fn stop_all_closes_every_companion_and_forces_the_stubborn_ones() {
+        let dir = std::env::temp_dir().join(format!("chibi_stop_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let polite = Mutex::new(mark_running(&dir, 51));
+        let stubborn = Mutex::new(mark_running(&dir, 52));
+        let stopped = stop_all(&dir, |pid, force| match (pid, force) {
+            (51, false) => drop(polite.lock().unwrap().take()),
+            (52, true) => drop(stubborn.lock().unwrap().take()),
+            _ => {}
+        });
+        assert_eq!(stopped, Ok(()));
+        assert!(running_companions(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

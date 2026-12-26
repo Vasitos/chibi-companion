@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use chibi_companion::character::{
     CharacterEntry, CharacterManifest, CharacterPhrases, SpriteAnimationSpec, SpriteKey,
 };
+use chibi_companion::i18n::{tr, trf};
 use chibi_companion::{chibipack, sprite_prep};
 use eframe::egui::{self, Ui};
 
@@ -40,9 +41,9 @@ impl PersonalityPreset {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Cheerful => "Alegre",
-            Self::Tsundere => "Tsundere",
-            Self::Chill => "Relajada",
+            Self::Cheerful => tr("Alegre"),
+            Self::Tsundere => tr("Tsundere"),
+            Self::Chill => tr("Relajada"),
         }
     }
 
@@ -51,30 +52,31 @@ impl PersonalityPreset {
             Self::Cheerful => CharacterPhrases::default(),
             Self::Tsundere => CharacterPhrases {
                 intro: vec![
-                    "No te acostumbres, solo pasé a vigilar que trabajes.".into(),
-                    "Hmph... ya llegué. A lo tuyo.".into(),
+                    tr("No te acostumbres, solo pasé a vigilar que trabajes.").into(),
+                    tr("Hmph... ya llegué. A lo tuyo.").into(),
                 ],
                 outro: vec![
-                    "Me voy. Más te vale descansar.".into(),
-                    "Hmph... nos vemos luego.".into(),
+                    tr("Me voy. Más te vale descansar.").into(),
+                    tr("Hmph... nos vemos luego.").into(),
                 ],
-                happy: vec!["Nada mal... te doy crédito esta vez.".into()],
-                pet: vec!["¡Tsk! Quita esa mano... bueno, solo un segundo.".into()],
-                drag: vec!["¡Suéltame! ¡No me levantes así!".into()],
-                hard_land: vec![
-                    "¡Tsk! Aterrizaje limpio... pero no vuelvas a soltarme tan alto.".into(),
-                ],
+                happy: vec![tr("Nada mal... te doy crédito esta vez.").into()],
+                pet: vec![tr("¡Tsk! Quita esa mano... bueno, solo un segundo.").into()],
+                drag: vec![tr("¡Suéltame! ¡No me levantes así!").into()],
+                hard_land: vec![tr(
+                    "¡Tsk! Aterrizaje limpio... pero no vuelvas a soltarme tan alto.",
+                )
+                .into()],
                 ..CharacterPhrases::default()
             },
             Self::Chill => CharacterPhrases {
                 intro: vec![
-                    "Hola~ sin prisas, hoy vamos paso a paso.".into(),
-                    "Lista para acompañarte en calma.".into(),
+                    tr("Hola~ sin prisas, hoy vamos paso a paso.").into(),
+                    tr("Lista para acompañarte en calma.").into(),
                 ],
-                outro: vec!["Descansa bien, nos vemos pronto~".into()],
-                happy: vec!["Qué buen ritmo llevas~".into()],
-                pet: vec!["Mmm... qué relajante~".into()],
-                drag: vec!["Oye, despacio que me mareo~".into()],
+                outro: vec![tr("Descansa bien, nos vemos pronto~").into()],
+                happy: vec![tr("Qué buen ritmo llevas~").into()],
+                pet: vec![tr("Mmm... qué relajante~").into()],
+                drag: vec![tr("Oye, despacio que me mareo~").into()],
                 ..CharacterPhrases::default()
             },
         }
@@ -149,7 +151,16 @@ fn slug(name: &str) -> String {
         }
     }
     out.truncate(48);
-    out.trim_end_matches('-').to_string()
+    let id = out.trim_end_matches('-');
+    if id.is_empty() && name.chars().any(char::is_alphabetic) {
+        // A name in Japanese has no letters an id may use.
+        let hash = name
+            .trim()
+            .chars()
+            .fold(0u32, |h, c| h.wrapping_mul(31) ^ c as u32);
+        return format!("chibi-{hash:08x}");
+    }
+    id.to_string()
 }
 
 /// Splits `dance_2` into its pose and frame number; plain poses have no number.
@@ -174,7 +185,7 @@ fn is_supported_image(path: &Path) -> bool {
 fn scan_folder(dir: &Path) -> Result<(BTreeMap<String, PathBuf>, usize), String> {
     let mut found = BTreeMap::new();
     let mut unknown = 0;
-    let entries = fs::read_dir(dir).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
+    let entries = fs::read_dir(dir).map_err(|e| trf("No se pudo leer la carpeta: {0}", &[&e]))?;
     for entry in entries.flatten() {
         let path = entry.path();
         if !is_supported_image(&path) {
@@ -226,11 +237,11 @@ fn prepare(draft: &Path, images: &BTreeMap<String, PathBuf>, clean: bool) -> Res
     let _ = fs::remove_dir_all(draft);
     let sprites = draft.join("sprites");
     fs::create_dir_all(&sprites)
-        .map_err(|e| format!("No se puede escribir en {}: {e}", draft.display()))?;
+        .map_err(|e| trf("No se puede escribir en {0}: {1}", &[&draft.display(), &e]))?;
     for (stem, source) in images {
         sprite_prep::prepare_image(source, stem, clean)?
             .save(sprites.join(format!("{stem}.png")))
-            .map_err(|e| format!("No se pudo guardar {stem}.png: {e}"))?;
+            .map_err(|e| trf("No se pudo guardar {0}.png: {1}", &[&stem, &e]))?;
     }
     Ok(())
 }
@@ -240,11 +251,11 @@ fn install(root: &Path, id: &str, manifest: &CharacterManifest) -> Result<Charac
     chibipack::validate_id(id)?;
     let dir = root.join(id);
     if dir.exists() {
-        return Err(format!("Ya existe un personaje con el id «{id}»"));
+        return Err(trf("Ya existe un personaje con el id «{0}»", &[&id]));
     }
     let draft = root.join(DRAFT_DIR);
     write_manifest(&draft, manifest)?;
-    fs::rename(&draft, &dir).map_err(|e| format!("No se pudo crear el personaje: {e}"))?;
+    fs::rename(&draft, &dir).map_err(|e| trf("No se pudo crear el personaje: {0}", &[&e]))?;
     Ok(CharacterEntry {
         id: id.to_string(),
         name: manifest.name.clone(),
@@ -260,7 +271,7 @@ impl Creator {
         };
         CharacterManifest {
             name: or(&self.name, &self.id),
-            author: or(&self.author, "Anónimo"),
+            author: or(&self.author, tr("Anónimo")),
             description: self.description.trim().to_string(),
             animations: animations(self.images.keys()),
             phrases: self.personality.phrases(),
@@ -270,13 +281,13 @@ impl Creator {
 
     pub fn folder_picked(&mut self, cx: &mut Cx, dir: &Path) {
         match scan_folder(dir) {
-            Ok((found, _)) if found.is_empty() => {
-                cx.error("Ninguna imagen tiene nombre de pose (idle.png, wave.png, dance_1.png…)")
-            }
+            Ok((found, _)) if found.is_empty() => cx.error(tr(
+                "Ninguna imagen tiene nombre de pose (idle.png, wave.png, dance_1.png…)",
+            )),
             Ok((found, unknown)) => {
-                let mut text = format!("{} imágenes añadidas", found.len());
+                let mut text = trf("{0} imágenes añadidas", &[&found.len()]);
                 if unknown > 0 {
-                    text.push_str(&format!(", {unknown} ignoradas por su nombre"));
+                    text.push_str(&trf(", {0} ignoradas por su nombre", &[&unknown]));
                 }
                 cx.toast(text);
                 self.images.extend(found);
@@ -350,7 +361,7 @@ impl Creator {
         }
         if added > 0 {
             self.prepared = false;
-            cx.toast(format!("{added} dibujo(s) añadidos"));
+            cx.toast(trf("{0} dibujo(s) añadidos", &[&added]));
         }
     }
 
@@ -359,8 +370,8 @@ impl Creator {
         title(
             ui,
             &p,
-            "Crear personaje",
-            "Asistente guiado en 3 pasos — sin código ni terminal",
+            tr("Crear personaje"),
+            tr("Asistente guiado en 3 pasos — sin código ni terminal"),
         );
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
@@ -392,13 +403,13 @@ impl Creator {
         let p = cx.palette();
         let identity_ok = !self.name.trim().is_empty() && chibipack::validate_id(&self.id).is_ok();
         let steps = [
-            (WizardStep::Identity, "1. Identidad", identity_ok),
+            (WizardStep::Identity, tr("1. Identidad"), identity_ok),
             (
                 WizardStep::Drawings,
-                "2. Dibujos y fondo",
+                tr("2. Dibujos y fondo"),
                 self.images.contains_key("idle"),
             ),
-            (WizardStep::Preview, "3. Vista previa", self.prepared),
+            (WizardStep::Preview, tr("3. Vista previa"), self.prepared),
         ];
         ui.horizontal_wrapped(|ui| {
             for (step, label, done) in steps {
@@ -438,22 +449,27 @@ impl Creator {
     fn step_identity(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "Paso 1 · Dale identidad a tu chibi");
+        section(ui, tr("Paso 1 · Dale identidad a tu chibi"));
         muted(
             ui,
             &p,
-            "Ponle un nombre y elige su estilo de frases. Podrás personalizar cada frase luego en el Editor.",
+            tr("Ponle un nombre y elige su estilo de frases. Podrás personalizar cada frase luego en el Editor."),
         );
         ui.add_space(6.0);
-        text_field(ui, &p, "Nombre del personaje", &mut self.name);
+        text_field(ui, &p, tr("Nombre del personaje"), &mut self.name);
         if !self.id_edited {
             self.id = slug(&self.name);
         }
-        text_field(ui, &p, "Autor (opcional)", &mut self.author);
-        text_field(ui, &p, "Descripción corta (opcional)", &mut self.description);
+        text_field(ui, &p, tr("Autor (opcional)"), &mut self.author);
+        text_field(
+            ui,
+            &p,
+            tr("Descripción corta (opcional)"),
+            &mut self.description,
+        );
 
         ui.add_space(6.0);
-        ui.label("Personalidad inicial");
+        ui.label(tr("Personalidad inicial"));
         ui.horizontal_wrapped(|ui| {
             for preset in PersonalityPreset::ALL {
                 ui.selectable_value(&mut self.personality, preset, preset.label());
@@ -461,23 +477,23 @@ impl Creator {
         });
 
         ui.add_space(4.0);
-        egui::CollapsingHeader::new("Opciones avanzadas")
+        egui::CollapsingHeader::new(tr("Opciones avanzadas"))
             .default_open(false)
             .show(ui, |ui| {
                 let before = self.id.clone();
-                text_field(ui, &p, "Id de carpeta", &mut self.id);
+                text_field(ui, &p, tr("Id de carpeta"), &mut self.id);
                 self.id_edited |= self.id != before;
             });
 
         ui.add_space(10.0);
         let err = if self.name.trim().is_empty() {
-            Some("Escribe un nombre para continuar.".to_string())
+            Some(tr("Escribe un nombre para continuar.").to_string())
         } else {
             chibipack::validate_id(&self.id).err()
         };
         ui.horizontal(|ui| {
             ui.add_enabled_ui(err.is_none(), |ui| {
-                if primary(ui, &p, "Siguiente: Añadir dibujos →").clicked() {
+                if primary(ui, &p, tr("Siguiente: Añadir dibujos →")).clicked() {
                     self.step = WizardStep::Drawings;
                 }
             });
@@ -490,17 +506,17 @@ impl Creator {
     fn step_drawings(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "Paso 2 · Añade tus dibujos y limpia el fondo");
+        section(ui, tr("Paso 2 · Añade tus dibujos y limpia el fondo"));
         muted(
             ui,
             &p,
-            "Arrastra imágenes aquí (PNG, JPG o WebP), elige una carpeta completa o asigna poses una por una. Solo «Reposo (idle)» es obligatoria.",
+            tr("Arrastra imágenes aquí (PNG, JPG o WebP), elige una carpeta completa o asigna poses una por una. Solo «Reposo (idle)» es obligatoria."),
         );
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, &p, "Importar carpeta completa").clicked() {
-                let dialog = rfd::AsyncFileDialog::new().set_title("Carpeta con dibujos");
+            if primary(ui, &p, tr("Importar carpeta completa")).clicked() {
+                let dialog = rfd::AsyncFileDialog::new().set_title(tr("Carpeta con dibujos"));
                 cx.pick(Purpose::CreatorFolder, dialog.pick_folder());
             }
             ui.add_space(8.0);
@@ -511,13 +527,13 @@ impl Creator {
                         ui.selectable_value(&mut self.pose, key, pose_label(key));
                     }
                 });
-            if ui.button("Elegir imagen").clicked() {
+            if ui.button(tr("Elegir imagen")).clicked() {
                 cx.pick(Purpose::CreatorPose(self.pose), image_dialog().pick_file());
             }
         });
 
         ui.add_space(8.0);
-        ui.label("Poses recomendadas");
+        ui.label(tr("Poses recomendadas"));
         egui::Grid::new("recommended_poses")
             .num_columns(3)
             .spacing([14.0, 6.0])
@@ -527,13 +543,17 @@ impl Creator {
                     let present = self.images.contains_key(stem);
                     ui.label(pose_label(key));
                     if present {
-                        badge(ui, "Lista", success(&p));
+                        badge(ui, tr("Lista"), success(&p));
                     } else if key == SpriteKey::Idle {
-                        badge(ui, "Obligatoria", warning(&p));
+                        badge(ui, tr("Obligatoria"), warning(&p));
                     } else {
-                        muted(ui, &p, "Opcional");
+                        muted(ui, &p, tr("Opcional"));
                     }
-                    let btn_label = if present { "Cambiar" } else { "Elegir imagen" };
+                    let btn_label = if present {
+                        tr("Cambiar")
+                    } else {
+                        tr("Elegir imagen")
+                    };
                     if ui.small_button(btn_label).clicked() {
                         cx.pick(Purpose::CreatorPose(key), image_dialog().pick_file());
                     }
@@ -543,7 +563,7 @@ impl Creator {
 
         if !self.images.is_empty() {
             ui.add_space(8.0);
-            ui.label(format!("Imágenes cargadas ({})", self.images.len()));
+            ui.label(trf("Imágenes cargadas ({0})", &[&self.images.len()]));
             let mut remove = None;
             egui::Grid::new("drawings")
                 .num_columns(3)
@@ -553,7 +573,7 @@ impl Creator {
                         ui.label(stem);
                         let file = path.file_name().unwrap_or_default().to_string_lossy();
                         muted(ui, &p, file);
-                        if ui.small_button("Quitar").clicked() {
+                        if ui.small_button(tr("Quitar")).clicked() {
                             remove = Some(stem.clone());
                         }
                         ui.end_row();
@@ -569,7 +589,7 @@ impl Creator {
         if ui
             .checkbox(
                 &mut self.clean_white,
-                "Quitar fondos blancos automáticamente y centrar a 512×512",
+                tr("Quitar fondos blancos automáticamente y centrar a 512×512"),
             )
             .changed()
         {
@@ -579,14 +599,14 @@ impl Creator {
         ui.add_space(8.0);
         let has_idle = self.images.contains_key("idle");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("← Anterior").clicked() {
+            if ui.button(tr("← Anterior")).clicked() {
                 self.step = WizardStep::Identity;
             }
             ui.add_enabled_ui(has_idle, |ui| {
                 let label = if self.prepared {
-                    "Ver vista previa →"
+                    tr("Ver vista previa →")
                 } else {
-                    "Limpiar y ver vista previa →"
+                    tr("Limpiar y ver vista previa →")
                 };
                 if primary(ui, &p, label).clicked() {
                     if self.prepared {
@@ -594,14 +614,14 @@ impl Creator {
                     } else {
                         let draft = cx.characters_dir.join(DRAFT_DIR);
                         let (images, clean) = (self.images.clone(), self.clean_white);
-                        cx.background("Limpiando fondo y preparando sprites…", move || {
+                        cx.background(tr("Limpiando fondo y preparando sprites…"), move || {
                             Event::DraftReady(prepare(&draft, &images, clean))
                         });
                     }
                 }
             });
             if !has_idle {
-                muted(ui, &p, "Añade al menos la pose «Reposo (idle)».");
+                muted(ui, &p, tr("Añade al menos la pose «Reposo (idle)»."));
             }
         });
     }
@@ -609,27 +629,27 @@ impl Creator {
     fn step_preview(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "Paso 3 · Vista previa y activar");
+        section(ui, tr("Paso 3 · Vista previa y activar"));
         muted(
             ui,
             &p,
-            "Así se verá tu personaje ya recortado y centrado. Si todo se ve bien, créalo y aparecerá en tu escritorio.",
+            tr("Así se verá tu personaje ya recortado y centrado. Si todo se ve bien, créalo y aparecerá en tu escritorio."),
         );
         ui.add_space(6.0);
         self.preview.ui(ui, &p, cx.settings.performance.active_fps);
 
         ui.add_space(8.0);
         let problem = if self.name.trim().is_empty() {
-            Some("Escribe un nombre para el personaje.".to_string())
+            Some(tr("Escribe un nombre para el personaje.").to_string())
         } else {
             chibipack::validate_id(&self.id).err()
         };
         ui.horizontal_wrapped(|ui| {
-            if ui.button("← Volver a dibujos").clicked() {
+            if ui.button(tr("← Volver a dibujos")).clicked() {
                 self.step = WizardStep::Drawings;
             }
             ui.add_enabled_ui(problem.is_none(), |ui| {
-                if primary(ui, &p, "Crear y activar en mi escritorio").clicked() {
+                if primary(ui, &p, tr("Crear y activar en mi escritorio")).clicked() {
                     match install(&cx.characters_dir, &self.id, &self.manifest()) {
                         Ok(entry) => {
                             cx.gallery_dirty = true;
@@ -650,20 +670,23 @@ impl Creator {
         let p = cx.palette();
         card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            badge(ui, "¡Creado y activo!", success(&p));
+            badge(ui, tr("¡Creado y activo!"), success(&p));
             ui.label(
-                egui::RichText::new(format!("{} ya está en tu escritorio y galería", entry.name))
-                    .size(18.0)
-                    .color(color(p.text)),
+                egui::RichText::new(trf(
+                    "{0} ya está en tu escritorio y galería",
+                    &[&entry.name],
+                ))
+                .size(18.0)
+                .color(color(p.text)),
             );
             ui.horizontal_wrapped(|ui| {
-                if primary(ui, &p, "Compartir como .chibipack").clicked() && !cx.is_busy() {
+                if primary(ui, &p, tr("Compartir como .chibipack")).clicked() && !cx.is_busy() {
                     cx.export_dialog(entry);
                 }
-                if ui.button("Editar frases y animaciones").clicked() {
+                if ui.button(tr("Editar frases y animaciones")).clicked() {
                     cx.request = Some(Request::Edit(entry.clone()));
                 }
-                if ui.button("Crear otro").clicked() {
+                if ui.button(tr("Crear otro")).clicked() {
                     *self = Self::default();
                 }
             });
@@ -680,7 +703,8 @@ mod tests {
     fn slugs_are_valid_ids() {
         assert_eq!(slug("Mi Chibi Ñandú!"), "mi-chibi-nandu");
         assert_eq!(slug("  --  "), "");
-        for name in ["DRX Akali (Elite)", "ñ", &"largo ".repeat(40)] {
+        assert_ne!(slug("初音ミク"), slug("さくら"));
+        for name in ["DRX Akali (Elite)", "ñ", "さくら", &"largo ".repeat(40)] {
             assert!(chibipack::validate_id(&slug(name)).is_ok(), "{name}");
         }
     }

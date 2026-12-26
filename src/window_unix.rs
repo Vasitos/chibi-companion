@@ -19,18 +19,18 @@
 //!   - `H`: Return to home corner
 //!   - `Q` / `Esc`: Graceful exit with goodbye wave
 
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
+use crate::i18n::{tr, trf};
 use crate::platform::{create_unix_backend, UnixDisplayBackend};
 
 use crate::calendar::{CalendarConfig, CalendarMonitor};
@@ -72,18 +72,35 @@ fn build_menu_snapshot<'a>(
     }
 }
 
+fn monitor_work_area(mon: &MonitorHandle) -> WorkArea {
+    let pos = mon.position();
+    let size = mon.size();
+    // Reserve a small bottom inset for dock / taskbar
+    let bottom_inset = 44i32;
+    WorkArea {
+        left: pos.x,
+        top: pos.y,
+        right: pos.x + size.width as i32,
+        bottom: (pos.y + size.height as i32 - bottom_inset).max(pos.y + 200),
+    }
+}
+
 struct UnixApp {
     window: Option<Rc<Window>>,
     backend: Option<UnixDisplayBackend>,
 
     peer_window: Option<Rc<Window>>,
-    _peer_context: Option<Context<Rc<Window>>>,
-    peer_surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    peer_backend: Option<UnixDisplayBackend>,
     peer_character: Option<LoadedCharacter>,
     peer_loaded_char_id: String,
     peer_model: PeerChibiModel,
     peer_renderer: Renderer,
     peer_last_outer_pos: (i32, i32),
+    peer_cursor_local: (f32, f32),
+    /// Where inside the window the left button went down; `None` while it is up.
+    peer_press_local: Option<(f32, f32)>,
+    /// When the window manager took over the drag; `None` if we move the window.
+    peer_wm_drag_since: Option<Instant>,
 
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -159,13 +176,15 @@ impl UnixApp {
             window: None,
             backend: None,
             peer_window: None,
-            _peer_context: None,
-            peer_surface: None,
+            peer_backend: None,
             peer_character: None,
             peer_loaded_char_id: String::new(),
             peer_model,
             peer_renderer,
             peer_last_outer_pos: (0, 0),
+            peer_cursor_local: (0.0, 0.0),
+            peer_press_local: None,
+            peer_wm_drag_since: None,
             available_characters,
             character,
             model,
@@ -189,26 +208,121 @@ impl UnixApp {
     }
 
     fn current_work_area(&self) -> WorkArea {
-        if let Some(win) = &self.window {
-            if let Some(mon) = win.current_monitor().or_else(|| win.primary_monitor()) {
-                let pos = mon.position();
-                let size = mon.size();
-                // Reserve a small bottom inset for dock / taskbar
-                let bottom_inset = 44i32;
-                return WorkArea {
-                    left: pos.x,
-                    top: pos.y,
-                    right: pos.x + size.width as i32,
-                    bottom: (pos.y + size.height as i32 - bottom_inset).max(pos.y + 200),
-                };
+        self.window
+            .as_ref()
+            .and_then(|win| win.current_monitor().or_else(|| win.primary_monitor()))
+            .map(|mon| monitor_work_area(&mon))
+            .unwrap_or(WorkArea {
+                left: 0,
+                top: 0,
+                right: 1280,
+                bottom: 720,
+            })
+    }
+
+    /// The friend's chibi can be on another monitor than ours.
+    fn peer_work_area(&self) -> WorkArea {
+        self.peer_window
+            .as_ref()
+            .and_then(|win| win.current_monitor())
+            .map(|mon| monitor_work_area(&mon))
+            .unwrap_or_else(|| self.current_work_area())
+    }
+
+    fn on_peer_window_event(&mut self, event: WindowEvent) {
+        // Window managers swallow the button release that ends a drag of theirs, so the
+        // next pointer event ends it. The delay skips events queued before they took over.
+        const WM_TAKEOVER: Duration = Duration::from_millis(150);
+        let wm_drag_over = self
+            .peer_wm_drag_since
+            .is_some_and(|since| since.elapsed() > WM_TAKEOVER);
+        match event {
+            WindowEvent::RedrawRequested => self.present_peer_frame(),
+            WindowEvent::Moved(pos) => {
+                self.peer_last_outer_pos = (pos.x, pos.y);
+                // While falling these are late echoes of our own moves.
+                if self.peer_model.dragging {
+                    self.peer_model.pos_x = pos.x as f32;
+                    self.peer_model.pos_y = pos.y as f32;
+                }
+            }
+            WindowEvent::CursorEntered { .. } if wm_drag_over => self.end_peer_drag(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.peer_cursor_local = (position.x as f32, position.y as f32);
+                if wm_drag_over {
+                    self.end_peer_drag();
+                } else {
+                    self.drag_peer();
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => self.peer_press_local = Some(self.peer_cursor_local),
+                ElementState::Released if self.peer_model.dragging => self.end_peer_drag(),
+                ElementState::Released => {
+                    if self.peer_press_local.take().is_some() {
+                        self.peer_model.on_click();
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn drag_peer(&mut self) {
+        let Some(press) = self.peer_press_local else {
+            return;
+        };
+        let dx = self.peer_cursor_local.0 - press.0;
+        let dy = self.peer_cursor_local.1 - press.1;
+        let (Some(win), Some(backend)) = (&self.peer_window, self.peer_backend.as_mut()) else {
+            return;
+        };
+        let direct_drag = backend.overlay.supports_direct_drag();
+        if !self.peer_model.dragging {
+            if dx.abs() + dy.abs() <= 4.0 {
+                return;
+            }
+            self.peer_model.on_drag_start();
+            if !direct_drag {
+                self.peer_wm_drag_since = Some(Instant::now());
+                let _ = win.drag_window();
             }
         }
-        WorkArea {
-            left: 0,
-            top: 0,
-            right: 1280,
-            bottom: 720,
+        if direct_drag {
+            self.peer_model.pos_x += dx;
+            self.peer_model.pos_y += dy;
+            let target = (
+                self.peer_model.pos_x.round() as i32,
+                self.peer_model.pos_y.round() as i32,
+            );
+            if target != self.peer_last_outer_pos {
+                backend.overlay.set_position(target.0, target.1);
+                self.peer_last_outer_pos = target;
+            }
         }
+    }
+
+    fn end_peer_drag(&mut self) {
+        self.peer_press_local = None;
+        if self.peer_wm_drag_since.take().is_some() {
+            // The `Moved` events of the drag can still be waiting in the queue.
+            if let Some(Ok(pos)) = self.peer_window.as_ref().map(|w| w.outer_position()) {
+                self.peer_last_outer_pos = (pos.x, pos.y);
+                self.peer_model.pos_x = pos.x as f32;
+                self.peer_model.pos_y = pos.y as f32;
+            }
+        }
+        let area = self.peer_work_area();
+        self.peer_model
+            .on_drag_release(area, self.model.settings.gravity);
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_millis(self.peer_model.frame_interval_ms(&self.model) as u64)
     }
 
     fn execute_menu_action(&mut self, action: MenuAction) {
@@ -233,7 +347,7 @@ impl UnixApp {
                 let dir = resolve_characters_dir();
                 self.available_characters = discover_characters(&dir);
                 self.model.show_important_bubble(
-                    &format!("{} personajes cargados", self.available_characters.len()),
+                    &trf("{0} personajes cargados", &[&self.available_characters.len()]),
                     2.4,
                     ParticleKind::Sparkle,
                 );
@@ -251,7 +365,7 @@ impl UnixApp {
                 self.model.settings.theme = theme;
                 self.model.settings.save();
                 self.model.show_important_bubble(
-                    &format!("Tema: {}", theme.display_name()),
+                    &trf("Tema: {0}", &[&theme.display_name()]),
                     2.4,
                     ParticleKind::Sparkle,
                 );
@@ -274,9 +388,9 @@ impl UnixApp {
                 self.model.settings.gravity = !self.model.settings.gravity;
                 self.model.settings.save();
                 let msg = if self.model.settings.gravity {
-                    "Gravedad activada"
+                    tr("Gravedad activada")
                 } else {
-                    "Gravedad desactivada"
+                    tr("Gravedad desactivada")
                 };
                 self.model.say_custom(msg, 2.0);
             }
@@ -284,9 +398,9 @@ impl UnixApp {
                 let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
                 if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
                     let msg = if next {
-                        "Inicio automatico activado"
+                        tr("¡Inicio automático activado!")
                     } else {
-                        "Inicio automatico desactivado"
+                        tr("Inicio automático desactivado")
                     };
                     self.model.say_custom(msg, 2.5);
                 }
@@ -307,7 +421,9 @@ impl UnixApp {
             self.activity.stop();
             self.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
         }
-        self.model.settings.adopt_studio_fields(&fresh);
+        if self.model.adopt_studio_settings(&fresh) {
+            self.link.reconfigure(self.model.settings.chibi_link.clone());
+        }
         self.updates.set_config((&fresh).into());
         if fresh.active_character != self.character.id {
             self.available_characters = discover_characters(&resolve_characters_dir());
@@ -374,33 +490,24 @@ impl UnixApp {
         let h = self.peer_model.window_height().max(1) as u32;
         self.peer_renderer.resize(w, h);
 
-        if let Some(win) = &self.peer_window {
-            let target_pos = (
-                self.peer_model.pos_x.round() as i32,
-                self.peer_model.pos_y.round() as i32,
-            );
-            if !self.peer_model.dragging && target_pos != self.peer_last_outer_pos {
-                win.set_outer_position(PhysicalPosition::new(target_pos.0, target_pos.1));
-                self.peer_last_outer_pos = target_pos;
-            }
+        let Some(backend) = self.peer_backend.as_mut() else {
+            return;
+        };
+        let target_pos = (
+            self.peer_model.pos_x.round() as i32,
+            self.peer_model.pos_y.round() as i32,
+        );
+        if !self.peer_model.dragging && target_pos != self.peer_last_outer_pos {
+            backend.overlay.set_position(target_pos.0, target_pos.1);
+            self.peer_last_outer_pos = target_pos;
         }
 
-        if let Some(surface) = self.peer_surface.as_mut() {
-            if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
-                let _ = surface.resize(nw, nh);
-                if let Ok(mut buffer) = surface.buffer_mut() {
-                    let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
-                    let pal = self.model.settings.theme.palette();
-                    self.peer_renderer.render_peer_to_argb_u32(
-                        &self.peer_model,
-                        char_ref,
-                        pal,
-                        &mut buffer,
-                    );
-                    let _ = buffer.present();
-                }
-            }
-        }
+        let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
+        let pal = self.model.settings.theme.palette();
+        let (model, renderer) = (&self.peer_model, &mut self.peer_renderer);
+        backend.presenter.present(w, h, &mut |buf| {
+            renderer.render_peer_to_argb_u32(model, char_ref, pal, buf)
+        });
     }
 
     fn ensure_peer_window(&mut self, event_loop: &ActiveEventLoop) {
@@ -420,17 +527,18 @@ impl UnixApp {
         }
         if let Ok(win) = event_loop.create_window(attrs) {
             let rc = Rc::new(win);
-            let ctx = Context::new(rc.clone()).ok();
-            let surf = ctx.as_ref().and_then(|c| Surface::new(c, rc.clone()).ok());
+            let mut backend = create_unix_backend(rc.clone());
+            backend
+                .overlay
+                .configure_overlay(self.model.settings.always_on_top);
             let init_pos = (
                 self.peer_model.pos_x.round() as i32,
                 self.peer_model.pos_y.round() as i32,
             );
-            rc.set_outer_position(PhysicalPosition::new(init_pos.0, init_pos.1));
+            backend.overlay.set_position(init_pos.0, init_pos.1);
             self.peer_last_outer_pos = init_pos;
             self.peer_window = Some(rc);
-            self._peer_context = ctx;
-            self.peer_surface = surf;
+            self.peer_backend = Some(backend);
         }
     }
 
@@ -520,25 +628,7 @@ impl ApplicationHandler for UnixApp {
             .map(|w| w.id() == window_id)
             .unwrap_or(false);
         if is_peer_win {
-            match event {
-                WindowEvent::RedrawRequested => self.present_peer_frame(),
-                WindowEvent::Moved(pos) => {
-                    self.peer_last_outer_pos = (pos.x, pos.y);
-                    self.peer_model.pos_x = pos.x as f32;
-                    self.peer_model.pos_y = pos.y as f32;
-                }
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    self.peer_model.on_click();
-                    if let Some(w) = &self.peer_window {
-                        let _ = w.drag_window();
-                    }
-                }
-                _ => {}
-            }
+            self.on_peer_window_event(event);
             return;
         }
 
@@ -759,7 +849,7 @@ impl ApplicationHandler for UnixApp {
                             self.model.settings.theme = next;
                             self.model.settings.save();
                             self.model.show_important_bubble(
-                                &format!("Tema: {}", next.display_name()),
+                                &trf("Tema: {0}", &[&next.display_name()]),
                                 2.4,
                                 ParticleKind::Sparkle,
                             );
@@ -786,7 +876,7 @@ impl ApplicationHandler for UnixApp {
                                 SoundEvent::TimerDone,
                             );
                             self.model.show_important_bubble(
-                                &format!("Alarma: {}", next.display_name()),
+                                &trf("Alarma: {0}", &[&next.display_name()]),
                                 2.6,
                                 ParticleKind::Sparkle,
                             );
@@ -821,18 +911,15 @@ impl ApplicationHandler for UnixApp {
                                         .trim()
                                         .is_empty()
                                     {
-                                        format!(
-                                            "Buscando a {}...",
-                                            self.model.settings.chibi_link.last_peer_name.trim()
-                                        )
+                                        trf("Buscando a {0}...", &[&self.model.settings.chibi_link.last_peer_name.trim()])
                                     } else {
-                                        "¡Chibi Link reconectando!".to_string()
+                                        tr("¡Chibi Link reconectando!").to_string()
                                     };
                                     self.model
                                         .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
                                 } else {
                                     self.model
-                                        .say_custom("Online pausado (conexión guardada)", 2.5);
+                                        .say_custom(tr("Online pausado (conexión guardada)"), 2.5);
                                 }
                             }
                         }
@@ -854,9 +941,9 @@ impl ApplicationHandler for UnixApp {
                             let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
                             if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
                                 let msg = if next {
-                                    "¡Inicio automático activado!"
+                                    tr("¡Inicio automático activado!")
                                 } else {
-                                    "Inicio automático desactivado"
+                                    tr("Inicio automático desactivado")
                                 };
                                 self.model.say_custom(msg, 2.5);
                             }
@@ -882,8 +969,7 @@ impl ApplicationHandler for UnixApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let frame_interval =
-            Duration::from_millis(self.model.recommended_frame_interval_ms() as u64);
+        let frame_interval = self.frame_interval();
         let elapsed = now.saturating_duration_since(self.last_tick);
         if elapsed >= frame_interval {
             let dt = elapsed.as_secs_f32();
@@ -975,14 +1061,17 @@ impl ApplicationHandler for UnixApp {
                         .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)
                         .and_then(load_character);
                 }
-                self.peer_model.tick(dt);
+                let peer_area = self.peer_work_area();
+                self.peer_model
+                    .tick(dt, peer_area, self.model.settings.gravity);
                 if let Some(pw) = &self.peer_window {
                     pw.request_redraw();
                 }
             } else if self.peer_window.is_some() {
-                self.peer_surface = None;
-                self._peer_context = None;
+                self.peer_backend = None;
                 self.peer_window = None;
+                self.peer_press_local = None;
+                self.peer_wm_drag_since = None;
             }
 
             if self.model.timer_just_finished {
@@ -1008,8 +1097,7 @@ impl ApplicationHandler for UnixApp {
                     win.request_redraw();
                 }
             }
-            let next_interval =
-                Duration::from_millis(self.model.recommended_frame_interval_ms() as u64);
+            let next_interval = self.frame_interval();
             event_loop.set_control_flow(ControlFlow::WaitUntil(now + next_interval));
         } else {
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + frame_interval));

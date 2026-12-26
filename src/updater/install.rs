@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::CURRENT_VERSION;
 use crate::http_client;
+use crate::i18n::{tr, trf};
 
 /// Passed to the new version so it waits for the old one to finish closing.
 pub const UPDATED_FLAG: &str = "--updated";
@@ -149,8 +150,8 @@ fn expected_hash<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
 fn verify(sums: &str, name: &str, actual: &str) -> Result<(), String> {
     match expected_hash(sums, name) {
         Some(expected) if expected.eq_ignore_ascii_case(actual) => Ok(()),
-        Some(_) => Err("La descarga está dañada (SHA-256 no coincide). No se cambió nada.".into()),
-        None => Err(format!("{SUMS_NAME} no incluye {name}. No se cambió nada.")),
+        Some(_) => Err(tr("La descarga está dañada (SHA-256 no coincide). No se cambió nada.").into()),
+        None => Err(trf("{0} no incluye {1}. No se cambió nada.", &[&SUMS_NAME, &name])),
     }
 }
 
@@ -162,7 +163,7 @@ fn download(
     progress: &dyn Fn(u8),
 ) -> Result<String, String> {
     if asset.size == 0 || asset.size > max {
-        return Err(format!("Tamaño inesperado de {}", asset.name));
+        return Err(trf("Tamaño inesperado de {0}", &[&asset.name]));
     }
     let agent = format!("ChibiCompanion/{CURRENT_VERSION}");
     let mut hash = Sha256::new();
@@ -175,7 +176,7 @@ fn download(
         &mut |chunk| {
             received += chunk.len() as u64;
             if received > asset.size {
-                return Err(format!("{} es más grande de lo anunciado", asset.name));
+                return Err(trf("{0} es más grande de lo anunciado", &[&asset.name]));
             }
             hash.update(chunk);
             let percent = (received * 100 / asset.size) as u8;
@@ -184,11 +185,11 @@ fn download(
                 progress(percent);
             }
             out.write_all(chunk)
-                .map_err(|e| format!("No se pudo guardar la descarga: {e}"))
+                .map_err(|e| trf("No se pudo guardar la descarga: {0}", &[&e]))
         },
     )?;
     if received != asset.size {
-        return Err("La descarga se interrumpió. Inténtalo de nuevo.".to_string());
+        return Err(tr("La descarga se interrumpió. Inténtalo de nuevo.").to_string());
     }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -210,7 +211,7 @@ impl Staging {
                     install_dir.display()
                 )
             }
-            _ => format!("No se pudo preparar la actualización: {e}"),
+            _ => trf("No se pudo preparar la actualización: {0}", &[&e]),
         })?;
         Ok(Self(dir))
     }
@@ -229,8 +230,8 @@ fn is_our_executable(file_name: &str) -> bool {
 
 /// Takes the program out of a verified download and leaves it at `new`.
 fn extract(archive: &Path, new: &Path) -> Result<(), String> {
-    let fail = |e: &dyn std::fmt::Display| format!("No se pudo abrir la actualización: {e}");
-    let missing = || fail(&"no contiene el programa");
+    let fail = |e: &dyn std::fmt::Display| trf("No se pudo abrir la actualización: {0}", &[&e]);
+    let missing = || fail(&tr("no contiene el programa"));
     if archive.extension().is_some_and(|e| e == "exe") {
         return fs::rename(archive, new).map_err(|e| fail(&e));
     }
@@ -258,7 +259,7 @@ fn extract(archive: &Path, new: &Path) -> Result<(), String> {
         .status()
         .map_err(|e| fail(&e))?;
     if !status.success() {
-        return Err(fail(&"tar terminó con error"));
+        return Err(fail(&tr("tar terminó con error")));
     }
     // Portable archives hold a single `ChibiCompanion-<version>-…/` folder.
     for folder in fs::read_dir(&tree).map_err(|e| fail(&e))?.flatten() {
@@ -312,13 +313,13 @@ fn swap(new: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 fn install(package: &Package, running: &Path, report: &dyn Fn(InstallState)) -> Result<(), String> {
-    let install_dir = running.parent().ok_or("Ruta de instalación no válida")?;
+    let install_dir = running.parent().ok_or(tr("Ruta de instalación no válida"))?;
     let staging = Staging::create(install_dir)?;
 
     report(InstallState::Downloading(0));
     let mut sums = Vec::new();
     download(&package.sums, MAX_SUMS_BYTES, &mut sums, &|_| {})?;
-    let sums = String::from_utf8(sums).map_err(|_| format!("{SUMS_NAME} no es válido"))?;
+    let sums = String::from_utf8(sums).map_err(|_| trf("{0} no es válido", &[&SUMS_NAME]))?;
     let extension = package.archive.name.rsplit('.').next().unwrap_or("");
     let archive = staging.0.join("update").with_extension(extension);
     let mut file = File::create(&archive).map_err(|e| e.to_string())?;
@@ -338,10 +339,10 @@ fn apply(archive: &Path, staging: &Path, running: &Path) -> Result<(), String> {
     let new = staging.join("new");
     extract(archive, &new)?;
     if !includes_studio(&new).map_err(|e| e.to_string())? {
-        return Err("Esta versión no incluye Chibi Studio. No se cambió nada.".to_string());
+        return Err(tr("Esta versión no incluye Chibi Studio. No se cambió nada.").to_string());
     }
     swap(&new, running).map_err(|e| {
-        format!("No se pudo reemplazar el programa: {e}. Se conservó la versión anterior.")
+        trf("No se pudo reemplazar el programa: {0}. Se conservó la versión anterior.", &[&e])
     })
 }
 
@@ -382,7 +383,7 @@ impl SelfUpdater {
             on_change();
         };
         let Some(exe) = self.exe.clone() else {
-            report(InstallState::Error("Ruta de instalación no válida".into()));
+            report(InstallState::Error(tr("Ruta de instalación no válida").into()));
             return;
         };
         report(InstallState::Downloading(0));
@@ -399,12 +400,12 @@ impl SelfUpdater {
         let started = self
             .exe
             .as_ref()
-            .ok_or("Ruta de instalación no válida".to_string())
+            .ok_or(tr("Ruta de instalación no válida").to_string())
             .and_then(|exe| {
                 Command::new(exe)
                     .arg(UPDATED_FLAG)
                     .spawn()
-                    .map_err(|e| format!("Actualizado, pero no se pudo reiniciar: {e}"))
+                    .map_err(|e| trf("Actualizado, pero no se pudo reiniciar: {0}", &[&e]))
             });
         if let (Err(e), Ok(mut state)) = (&started, self.state.lock()) {
             *state = InstallState::Error(e.clone());

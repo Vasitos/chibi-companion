@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use chibi_companion::{
-    calendar, character, chibi_link, config, music, peer_chibi, process, renderer, sound,
+    calendar, character, chibi_link, config, i18n, music, peer_chibi, process, renderer, sound,
     sprite_prep, state, theme, updater,
 };
 #[cfg(target_os = "windows")]
@@ -90,6 +90,7 @@ fn main() {
         }
     }
 
+    i18n::set_language(config::Settings::load().language);
     updater::install::clean_old_version();
     startup::upgrade_autostart("ChibiCompanion");
 

@@ -1,0 +1,33 @@
+# Multilingual "What's New" notes embedded into Chibi Companion.
+# Agents & contributors: update `es`, `en`, and `ja` whenever shipping a `feat:` or user-visible `fix:`.
+# Keep 3-6 concise, user-friendly bullet points per language (no internal git hashes or jargon).
+
+[es]
+title = "Novedades en esta versión"
+highlights = [
+  "Chibi Link en Chibi Studio: vincula tu chibi con un amigo en tiempo real (E2EE), muestra su personaje, su actividad en vivo y su nombre.",
+  "Gravedad real para el chibi de tu amigo: ahora cae suavemente hasta la barra de tareas y rebota al soltarlo.",
+  "Sonidos de alarma (presets + audio propio + volumen) y ritmo de acciones (3 s a 5 min) configurables desde Chibi Studio.",
+  "Multilenguaje en la app (Español, English y 日本語) con detección automática del idioma del sistema.",
+  "Menos consumo en Windows (~200 MB → ~20 MB en segundo plano): al cerrar Chibi Studio se libera la memoria OpenGL manteniendo tu chibi y la bandeja activos.",
+]
+
+[en]
+title = "What's New in this release"
+highlights = [
+  "Chibi Link in Chibi Studio: pair with a friend in real time (E2EE) and see their chibi, live activity, and name pill on your desktop.",
+  "Real gravity for your friend's chibi: smoothly falls to the taskbar and bounces on landing.",
+  "Alarm sounds (built-in presets, custom audio, volume) and Action Pace (3 s to 5 min) right inside Chibi Studio.",
+  "Multi-language app support (Español, English, and 日本語) with automatic OS language detection.",
+  "Lower RAM on Windows (~200 MB → ~20 MB idle): closing Chibi Studio frees OpenGL memory while keeping your chibi and system tray running.",
+]
+
+[ja]
+title = "このバージョンの新機能"
+highlights = [
+  "Chibi Studio に Chibi Link を追加：友だちとリアルタイム（E2EE）で連携し、相手のちびキャラ・行動・名前をデスクトップに表示できます。",
+  "友だちのちびキャラにも重力を追加：離すとタスクバーまで自然に落下して着地します。",
+  "アラーム音（プリセット・カスタム音声・音量）と行動ペース（3秒〜5分）を Chibi Studio から設定可能に。",
+  "アプリ本体の多言語対応（日本語・English・Español）：OS言語を自動検出し、設定からいつでも切替可能。",
+  "Windows のメモリ消費を大幅削減（約200 MB → 待機時約20 MB）：Studioを閉じるとOpenGLメモリを解放し、ちびキャラとトレイだけ軽快に動作します。",
+]

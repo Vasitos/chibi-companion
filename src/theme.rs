@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeId {
@@ -28,12 +30,12 @@ impl ThemeId {
     #[allow(dead_code)]
     pub fn display_name(self) -> &'static str {
         match self {
-            ThemeId::Dark => "Oscuro (Midnight)",
-            ThemeId::Light => "Claro (Porcelana)",
-            ThemeId::Sakura => "Sakura (Rosa pastel)",
-            ThemeId::Lavender => "Lavanda (Cyber Violet)",
-            ThemeId::Matcha => "Menta (Matcha)",
-            ThemeId::Ocean => "Océano (Azul profundo)",
+            ThemeId::Dark => tr("Oscuro (Midnight)"),
+            ThemeId::Light => tr("Claro (Porcelana)"),
+            ThemeId::Sakura => tr("Sakura (Rosa pastel)"),
+            ThemeId::Lavender => tr("Lavanda (Cyber Violet)"),
+            ThemeId::Matcha => tr("Menta (Matcha)"),
+            ThemeId::Ocean => tr("Océano (Azul profundo)"),
         }
     }
 
