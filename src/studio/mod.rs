@@ -43,7 +43,7 @@ const QUIT_MESSAGE: &[u8] = b"quit";
 /// Results of background work, tray clicks and file dialogs.
 pub enum Event {
     Show,
-    Quit,
+    Quit(TcpStream),
     /// Repaint only; the state is read from the update monitor and installer.
     UpdateStatus,
     Picked(Purpose, Option<PathBuf>),
@@ -312,7 +312,14 @@ pub fn pose_label(key: SpriteKey) -> &'static str {
     }
 }
 
+enum Leave {
+    Minimize,
+    Close,
+    Quit(TcpStream),
+}
+
 struct StudioApp {
+    pending: Option<Leave>,
     cx: Cx,
     events: Receiver<Event>,
     view: View,
@@ -353,8 +360,8 @@ impl StudioApp {
             let remote = remote.clone();
             std::thread::spawn(move || {
                 for connection in listener.incoming().flatten() {
-                    if asks_to_quit(connection) {
-                        remote.send(Event::Quit);
+                    if asks_to_quit(&connection) {
+                        remote.send(Event::Quit(connection));
                     } else {
                         remote.show();
                     }
@@ -420,6 +427,7 @@ impl StudioApp {
             },
             events,
             view,
+            pending: None,
             about_open: false,
             was_minimized: false,
             gallery: Default::default(),
@@ -447,7 +455,7 @@ impl StudioApp {
 
     fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
         let cx = &mut self.cx;
-        if !matches!(event, Event::Show | Event::Quit | Event::UpdateStatus) {
+        if !matches!(event, Event::Show | Event::Quit(_) | Event::UpdateStatus) {
             cx.busy = None;
         }
         match event {
@@ -459,11 +467,7 @@ impl StudioApp {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
-            Event::Quit => {
-                if self.force_quit || self.allow_close() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
+            Event::Quit(stream) => self.request_leave(ctx, Leave::Quit(stream)),
             Event::UpdateStatus | Event::Picked(_, None) => {}
             Event::Picked(purpose, Some(path)) => self.picked(purpose, path),
             Event::Imported(Ok(meta)) => {
@@ -518,45 +522,144 @@ impl StudioApp {
         }
     }
 
-    fn handle_close(&mut self, ctx: &egui::Context) {
-        let close = ctx.input(|i| i.viewport().close_requested());
-        if !close || self.force_quit {
-            return;
+    fn pending_changes(&self) -> Vec<View> {
+        let mut changes = Vec::new();
+        if self
+            .performance
+            .has_unsaved_changes(&self.cx.settings.performance)
+        {
+            changes.push(View::Performance);
         }
-        if !self.allow_close() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if self.link.config_changed(&self.cx.settings.chibi_link) {
+            changes.push(View::Link);
         }
+        if self.editor.has_unsaved_changes() {
+            changes.push(View::Editor);
+        }
+        changes
     }
 
-    fn allow_close(&mut self) -> bool {
-        let pending = self.cx.busy.filter(|label| *label != LAUNCHING);
-        if self.editor.has_unsaved_changes() {
-            self.view = View::Editor;
-            self.cx
-                .error(tr("Guarda o descarta los cambios antes de cerrar"));
-        } else if self.creator.has_unsaved_changes() {
+    fn request_leave(&mut self, ctx: &egui::Context, action: Leave) {
+        if self.force_quit {
+            return;
+        }
+        if self.pending.is_some() || !self.pending_changes().is_empty() {
+            self.pending.get_or_insert(action);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            return;
+        }
+        self.complete_leave(ctx, action);
+    }
+
+    fn complete_leave(&mut self, ctx: &egui::Context, action: Leave) {
+        if matches!(action, Leave::Minimize) {
+            if !self.release_on_minimize(ctx) {
+                self.was_minimized = true;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            return;
+        }
+        if self.creator.has_unsaved_changes() {
             self.view = View::Creator;
             self.cx
                 .error(tr("Guarda o descarta los cambios antes de cerrar"));
-        } else if let Some(label) = pending {
+        } else if let Some(label) = self.cx.busy.filter(|label| *label != LAUNCHING) {
             self.cx
                 .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
-        } else {
-            return !self.installer.is_working();
+        } else if !self.installer.is_working() {
+            if let Leave::Quit(mut stream) = action {
+                let _ = stream.write_all(b"ok");
+            }
+            self.force_quit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
         }
-        false
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    fn confirm_leave(&mut self, ctx: &egui::Context) {
+        let Some(action) = &self.pending else { return };
+        let changes = self.pending_changes();
+        let question = match action {
+            Leave::Minimize => tr("¿Quieres guardar los cambios antes de minimizar Studio?"),
+            Leave::Close => tr("¿Quieres guardar los cambios antes de cerrar Studio?"),
+            Leave::Quit(_) => tr("¿Quieres guardar los cambios antes de salir de la aplicación?"),
+        };
+        let p = self.cx.palette();
+        let mut cancel = false;
+        let modal = egui::Modal::new("confirm_leave".into())
+            .frame(widgets::card(&p).inner_margin(egui::Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading(tr("Cambios sin guardar"));
+                ui.add_space(8.0);
+                ui.label(question);
+                for view in &changes {
+                    let name = match view {
+                        View::Performance => tr("Rendimiento"),
+                        View::Link => "Chibi Link",
+                        View::Editor => tr("Editor"),
+                        _ => continue,
+                    };
+                    muted(ui, &p, format!("• {name}"));
+                }
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary(ui, &p, tr("Guardar cambios")).clicked() {
+                        Some(true)
+                    } else if ui.button(tr("Descartar")).clicked() {
+                        Some(false)
+                    } else {
+                        if ui.button(tr("Cancelar")).clicked() {
+                            cancel = true;
+                        }
+                        None
+                    }
+                })
+                .inner
+            });
+        if cancel || modal.should_close() {
+            self.pending = None;
+            return;
+        }
+        let Some(save) = modal.inner else { return };
+        let action = self.pending.take().unwrap();
+        for view in changes {
+            let cx = &mut self.cx;
+            let enabled = cx.settings.chibi_link.enabled;
+            if save {
+                let saved = match view {
+                    View::Performance => self.performance.save(cx),
+                    View::Link => self.link.save(cx, enabled),
+                    View::Editor => self.editor.save_changes(cx),
+                    _ => false,
+                };
+                if !saved {
+                    self.view = view;
+                    return;
+                }
+            } else {
+                match view {
+                    View::Performance => self.performance.discard(&cx.settings),
+                    View::Link => self.link.discard_config(&cx.settings.chibi_link),
+                    View::Editor => self.editor.discard_changes(),
+                    _ => {}
+                }
+            }
+        }
+        self.complete_leave(ctx, action);
     }
 
     fn release_on_minimize(&mut self, ctx: &egui::Context) -> bool {
-        if !self.cx.settings.release_studio_on_minimize
+        if self.force_quit
+            || !self.cx.settings.release_studio_on_minimize
             || !self.can_restart()
             || self.installer.is_working()
             || self.welcome_open
             || self.extensions.has_pending_work()
             || self.link.has_unsaved_changes(&self.cx.settings.chibi_link)
-            || self
-                .performance
-                .has_unsaved_changes(&self.cx.settings.performance)
             || !process::is_companion_running()
         {
             return false;
@@ -575,6 +678,7 @@ impl StudioApp {
         if write_atomic(&process::runtime_file(RESUME_FILE), &bytes).is_err() {
             return false;
         }
+        self.force_quit = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);
         true
     }
@@ -619,9 +723,8 @@ impl StudioApp {
                     }
                     if self.cx.settings.release_studio_on_minimize
                         && nav_item(ui, &p, Icon::Minimize, tr("Minimizar Studio"), false).clicked()
-                        && !self.release_on_minimize(ctx)
                     {
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        self.request_leave(ctx, Leave::Minimize);
                     }
                     if let Some(label) = self.cx.busy {
                         muted(ui, &p, tr(label));
@@ -789,12 +892,13 @@ impl StudioApp {
 
     fn can_restart(&self) -> bool {
         !self.cx.is_busy()
-            && !self.editor.has_unsaved_changes()
+            && self.pending.is_none()
+            && self.pending_changes().is_empty()
             && !self.creator.has_unsaved_changes()
     }
 
     /// Hands over to the freshly installed version once nothing would be lost.
-    fn finish_update(&mut self) {
+    fn finish_update(&mut self, ctx: &egui::Context) {
         if self.force_quit
             || self.installer.state() != InstallState::Restarting
             || !self.can_restart()
@@ -804,7 +908,7 @@ impl StudioApp {
         match self.installer.relaunch() {
             Ok(()) => {
                 self.force_quit = true;
-                self.cx.remote.send(Event::Quit);
+                ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             Err(e) => self.cx.error(e),
         }
@@ -977,21 +1081,33 @@ impl eframe::App for StudioApp {
             self.handle_event(ctx, event);
         }
         self.extensions.poll_bg(&mut self.cx);
-        self.finish_update();
-        self.handle_close(ctx);
+        self.finish_update(ctx);
+        if !self.force_quit && ctx.input(|i| i.viewport().close_requested()) {
+            self.request_leave(ctx, Leave::Close);
+            if !self.force_quit {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
 
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             self.reload_settings();
         }
         // Some window managers report the minimized state just after focus loss.
-        if self.was_focused && !focused && self.cx.settings.release_studio_on_minimize {
+        if self.was_focused
+            && !focused
+            && (self.cx.settings.release_studio_on_minimize || !self.pending_changes().is_empty())
+        {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
         self.was_focused = focused;
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        if minimized && !self.was_minimized && self.release_on_minimize(ctx) {
-            return;
+        if minimized && !self.was_minimized {
+            if self.pending.is_none() && self.pending_changes().is_empty() {
+                self.release_on_minimize(ctx);
+            } else {
+                self.request_leave(ctx, Leave::Minimize);
+            }
         }
         self.was_minimized = minimized;
         if std::mem::take(&mut self.cx.gallery_dirty) {
@@ -1036,6 +1152,7 @@ impl eframe::App for StudioApp {
         self.about(ctx);
         self.whats_new(ctx);
         self.welcome_modal(ctx);
+        self.confirm_leave(ctx);
         self.show_toasts(ctx);
         if !self.japanese_font_checked && theme_bridge::needs_japanese_font(ctx) {
             self.japanese_font_checked = true;
@@ -1089,27 +1206,39 @@ fn show_running_instance() -> Result<(), String> {
     Ok(())
 }
 
-/// Closes the Studio, if there is one, when the companion quits the whole app.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn quit_running_instance() {
+/// Wait off the UI thread. Dropping the socket cancels the whole-app quit.
+pub fn quit_running_instance(confirmed: impl FnOnce() + Send + 'static) {
     if matches!(process::claim_studio(), StudioInstance::First(_)) {
+        confirmed();
         return;
     }
     let port = std::fs::read_to_string(process::runtime_file(PORT_FILE))
         .ok()
         .and_then(|t| t.trim().parse::<u16>().ok());
     if let Some(port) = port {
-        let _ = send_quit(port);
+        std::thread::spawn(move || {
+            if let Ok(mut stream) = send_quit(port) {
+                if quit_confirmed(&mut stream) {
+                    confirmed();
+                }
+            }
+        });
     }
 }
 
-fn send_quit(port: u16) -> std::io::Result<()> {
-    let address = (std::net::Ipv4Addr::LOCALHOST, port).into();
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
-    stream.write_all(QUIT_MESSAGE)
+fn quit_confirmed(stream: &mut TcpStream) -> bool {
+    let mut reply = [0; 2];
+    stream.read_exact(&mut reply).is_ok() && &reply == b"ok"
 }
 
-fn asks_to_quit(stream: TcpStream) -> bool {
+fn send_quit(port: u16) -> std::io::Result<TcpStream> {
+    let address = (std::net::Ipv4Addr::LOCALHOST, port).into();
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+    stream.write_all(QUIT_MESSAGE)?;
+    Ok(stream)
+}
+
+fn asks_to_quit(stream: &TcpStream) -> bool {
     let mut message = Vec::new();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream
@@ -1255,9 +1384,25 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         send_quit(port).unwrap();
-        assert!(asks_to_quit(listener.accept().unwrap().0));
+        assert!(asks_to_quit(&listener.accept().unwrap().0));
         drop(TcpStream::connect(("127.0.0.1", port)).unwrap());
-        assert!(!asks_to_quit(listener.accept().unwrap().0));
+        assert!(!asks_to_quit(&listener.accept().unwrap().0));
+    }
+
+    #[test]
+    fn tray_quit_requires_explicit_confirmation() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for confirmed in [false, true] {
+            let mut client = send_quit(port).unwrap();
+            let mut studio = listener.accept().unwrap().0;
+            assert!(asks_to_quit(&studio));
+            if confirmed {
+                studio.write_all(b"ok").unwrap();
+            }
+            drop(studio);
+            assert_eq!(quit_confirmed(&mut client), confirmed);
+        }
     }
 
     #[test]

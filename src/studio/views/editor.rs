@@ -132,6 +132,20 @@ impl Editor {
         self.doc.as_ref().is_some_and(|d| d.manifest != d.saved)
     }
 
+    pub fn save_changes(&mut self, cx: &mut Cx) -> bool {
+        if let Some(doc) = &mut self.doc {
+            save(doc, cx);
+        }
+        !self.has_unsaved_changes()
+    }
+
+    pub fn discard_changes(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.manifest = doc.saved.clone();
+            self.reload_preview();
+        }
+    }
+
     fn reload_preview(&mut self) {
         if let Some(doc) = &self.doc {
             self.preview.load(&doc.entry, doc.manifest.clone());
@@ -218,8 +232,7 @@ impl Editor {
             });
         });
         if discard {
-            doc.manifest = doc.saved.clone();
-            self.reload_preview();
+            self.discard_changes();
         }
         ui.add_space(10.0);
 

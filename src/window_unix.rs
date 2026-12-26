@@ -758,7 +758,12 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
             TrayCommand::Quit => {
-                crate::studio::quit_running_instance();
+                let proxy = self.proxy.clone();
+                crate::studio::quit_running_instance(move || {
+                    let _ = proxy.send_event(TrayCommand::QuitConfirmed);
+                });
+            }
+            TrayCommand::QuitConfirmed => {
                 self.execute_menu_action(MenuAction::Quit);
             }
         }

@@ -77,6 +77,25 @@ impl Performance {
         self.draft != *saved || self.volume.is_some()
     }
 
+    pub fn save(&mut self, cx: &mut Cx) -> bool {
+        let saved = cx.update_settings(|s| {
+            s.performance = self.draft.clone();
+            if let Some(volume) = self.volume {
+                s.alarm_volume = volume;
+            }
+        });
+        if saved {
+            self.volume = None;
+            cx.toast(tr("Configuración guardada"));
+        }
+        saved
+    }
+
+    pub fn discard(&mut self, settings: &Settings) {
+        self.draft = settings.performance.clone();
+        self.volume = None;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.horizontal(|ui| {
@@ -93,14 +112,11 @@ impl Performance {
                 let dirty = self.draft != cx.settings.performance;
                 ui.add_enabled_ui(dirty, |ui| {
                     if primary(ui, &p, tr("Guardar configuración")).clicked() {
-                        let draft = self.draft.clone();
-                        if cx.update_settings(|s| s.performance = draft) {
-                            cx.toast(tr("Configuración guardada"));
-                        }
+                        self.save(cx);
                     }
                 });
                 if dirty && ui.button(tr("Descartar")).clicked() {
-                    self.draft = cx.settings.performance.clone();
+                    self.discard(&cx.settings);
                 }
             });
         });
@@ -126,7 +142,8 @@ impl Performance {
                     if ui.checkbox(&mut enabled, tr("Liberar memoria al minimizar")).changed() {
                         cx.update_settings(|s| s.release_studio_on_minimize = enabled);
                     }
-                    muted(ui, &p, tr("Al minimizar, Studio se cierra y libera su RAM. Tu chibi sigue activo. Vuelve a la misma sección desde la bandeja o el menú del chibi. Si hay cambios sin guardar o tareas pendientes, Studio permanece abierto."));
+                    muted(ui, &p, tr("Al minimizar, Studio se cierra y libera su RAM. Tu chibi sigue activo. Puedes volver a la misma sección desde la bandeja o el menú del chibi. Si hay cambios pendientes, Studio te preguntará si quieres guardarlos."));
+                    ui.label(tr("Con esta opción activa, volver a abrir Studio puede tardar un poco más de lo normal."));
                     muted(ui, &p, tr("Si tu escritorio no detecta la minimización, usa «Minimizar Studio» en el menú lateral."));
                 });
                 ui.add_space(8.0);
@@ -678,8 +695,10 @@ mod tests {
         assert!(!view.has_unsaved_changes(&settings.performance));
         view.draft.preset = PerformancePreset::Custom;
         assert!(view.has_unsaved_changes(&settings.performance));
+        view.discard(&settings);
+        assert!(!view.has_unsaved_changes(&settings.performance));
+        assert_eq!(view.draft, settings.performance);
     }
-
 
     #[test]
     fn usage_distinguishes_missing_samples_from_zero_cpu() {

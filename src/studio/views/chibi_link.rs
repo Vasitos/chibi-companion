@@ -49,7 +49,7 @@ impl ChibiLink {
                 tr("El chibi de tu amigo aparece en tu pantalla, y el tuyo en la suya"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dirty = !self.draft.same_connection(&cx.settings.chibi_link);
+                let dirty = self.config_changed(&cx.settings.chibi_link);
                 ui.add_enabled_ui(dirty, |ui| {
                     if primary(ui, &p, tr("Guardar cambios")).clicked() {
                         self.save(cx, cx.settings.chibi_link.enabled);
@@ -275,10 +275,21 @@ impl ChibiLink {
         }
     }
 
-    fn save(&mut self, cx: &mut Cx, enabled: bool) {
+    pub fn config_changed(&self, saved: &LinkConfig) -> bool {
+        !self.draft.same_connection(saved)
+    }
+
+    pub fn discard_config(&mut self, saved: &LinkConfig) {
+        self.draft = saved.clone();
+    }
+
+    pub fn save(&mut self, cx: &mut Cx, enabled: bool) -> bool {
         let new = match cleaned(&self.draft, enabled) {
             Ok(new) => new,
-            Err(e) => return cx.error(e),
+            Err(e) => {
+                cx.error(e);
+                return false;
+            }
         };
         if cx.update_settings(|s| apply(&mut s.chibi_link, new)) {
             self.draft = cx.settings.chibi_link.clone();
@@ -287,6 +298,9 @@ impl ChibiLink {
             } else {
                 tr("Cambios guardados")
             });
+            true
+        } else {
+            false
         }
     }
 }
@@ -336,11 +350,15 @@ mod tests {
         assert!(!view.has_unsaved_changes(&saved));
         view.chat_input.push('a');
         assert!(view.has_unsaved_changes(&saved));
+        assert!(!view.config_changed(&saved));
+        view.draft.nickname.push('x');
+        view.discard_config(&saved);
+        assert_eq!(view.chat_input, "a");
+        assert!(!view.config_changed(&saved));
         view.chat_input.clear();
         view.draft.nickname.push('x');
         assert!(view.has_unsaved_changes(&saved));
     }
-
 
     fn link(code: &str) -> LinkConfig {
         LinkConfig {

@@ -1907,8 +1907,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                 }
                 CMD_QUIT => rt.model.request_graceful_exit(&rt.character.manifest),
                 CMD_QUIT_ALL => {
-                    crate::studio::quit_running_instance();
-                    rt.model.request_graceful_exit(&rt.character.manifest);
+                    let hwnd = rt.hwnd.0 as isize;
+                    crate::studio::quit_running_instance(move || {
+                        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                        let _ = PostMessageW(HWND(hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    });
                 }
                 _ => {}
             }

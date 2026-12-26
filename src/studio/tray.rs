@@ -11,6 +11,7 @@ pub enum TrayCommand {
     LaunchChibi,
     SetPreset(PerformancePreset),
     Quit,
+    QuitConfirmed,
 }
 
 pub type OnCommand = Box<dyn Fn(TrayCommand) + Send + Sync>;
