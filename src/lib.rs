@@ -1,9 +1,13 @@
 pub mod calendar;
 pub mod character;
 pub mod chibi_link;
+pub mod chibipack;
 pub mod config;
 pub mod http_client;
 pub mod music;
+pub mod process;
 pub mod renderer;
+pub mod sprite_prep;
 pub mod state;
 pub mod theme;
+pub mod updater;

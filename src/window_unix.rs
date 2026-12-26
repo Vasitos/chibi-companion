@@ -37,13 +37,15 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::ChibiLinkClient;
-use crate::config::Settings;
+use crate::config::{Settings, SettingsWatcher};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
+use crate::process::{spawn_sibling, STUDIO};
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
+use crate::updater::UpdateMonitor;
 use crate::unix_menu::{MenuAction, MenuSnapshot, UnixContextMenu};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
@@ -78,6 +80,8 @@ struct UnixApp {
     dnd: DndController,
     calendar: CalendarMonitor,
     link: ChibiLinkClient,
+    settings_watcher: SettingsWatcher,
+    updates: UpdateMonitor,
 
     last_tick: Instant,
     last_frame_blank: bool,
@@ -116,7 +120,7 @@ impl UnixApp {
         let h = model.window_height().max(1) as u32;
         let renderer = Renderer::new(w, h);
         let activity = WindowsActivityDetector::start(
-            Duration::from_millis(1200),
+            model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
         );
         let dnd = DndController::new();
@@ -126,6 +130,7 @@ impl UnixApp {
             enabled: model.settings.calendar_enabled,
         });
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
+        let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
         eprintln!(
             "Chibi Companion iniciado: {} ({} personajes disponibles). Controles: clic derecho = menu completo | clic central o N = siguiente personaje | Q/Esc = salir",
@@ -144,6 +149,8 @@ impl UnixApp {
             dnd,
             calendar,
             link,
+            settings_watcher: SettingsWatcher::default(),
+            updates,
             last_tick: Instant::now(),
             last_frame_blank: false,
             menu: UnixContextMenu::new(),
@@ -259,8 +266,27 @@ impl UnixApp {
                     self.model.say_custom(msg, 2.5);
                 }
             }
+            MenuAction::OpenStudio => {
+                if let Err(msg) = spawn_sibling(STUDIO) {
+                    self.model.say_custom(&msg, 4.0);
+                }
+            }
             MenuAction::GoHome => self.model.place_in_home_corner(area),
             MenuAction::Quit => self.model.request_graceful_exit(&self.character.manifest),
+        }
+    }
+
+    fn apply_studio_changes(&mut self, fresh: Settings) {
+        let poll = fresh.performance.activity_poll();
+        if poll != self.model.settings.performance.activity_poll() {
+            self.activity.stop();
+            self.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
+        }
+        self.model.settings.adopt_studio_fields(&fresh);
+        self.updates.set_config((&fresh).into());
+        if fresh.active_character != self.character.id {
+            self.available_characters = discover_characters(&resolve_characters_dir());
+            self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
         }
     }
 
@@ -672,6 +698,10 @@ impl ApplicationHandler for UnixApp {
             let dt = elapsed.as_secs_f32();
             self.last_tick = now;
 
+            if let Some(fresh) = self.settings_watcher.poll() {
+                self.apply_studio_changes(fresh);
+            }
+
             let area = self.current_work_area();
             let act = self.activity.get_status();
             self.model
@@ -688,6 +718,8 @@ impl ApplicationHandler for UnixApp {
                     self.model
                         .show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
                     eprint!("\x07");
+                } else if let Some(update) = self.updates.take_announcement() {
+                    self.model.announce_update(&update.tag);
                 }
             }
 

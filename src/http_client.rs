@@ -11,7 +11,9 @@ mod imp {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts, WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPTION_DISABLE_FEATURE,
+        WINHTTP_QUERY_LOCATION,
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_QUERY_STATUS_CODE,
     };
@@ -65,7 +67,7 @@ mod imp {
         (200..300).contains(&status)
     }
 
-    pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
+    pub fn get_text(url: &str, user_agent: &str, accept: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
         let (host, port, path) = parse_https_parts(url)?;
         unsafe {
             let ua_w = to_wide(user_agent);
@@ -102,7 +104,8 @@ mod imp {
                 return None;
             }
 
-            if WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).is_err() {
+            let headers: Vec<u16> = format!("Accept: {accept}\r\n").encode_utf16().collect();
+            if WinHttpSendRequest(h_req.0, Some(&headers), None, 0, 0, 0).is_err() {
                 return None;
             }
             if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
@@ -132,6 +135,91 @@ mod imp {
                 out.extend_from_slice(&chunk[..read as usize]);
             }
             String::from_utf8(out).ok()
+        }
+    }
+
+    /// One request without following redirects: returns the `Location` of a redirect, or
+    /// `None` once the whole body went through `on_chunk`.
+    pub fn fetch(
+        url: &str,
+        user_agent: &str,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<Option<String>, String> {
+        let (host, port, path) = parse_https_parts(url).ok_or("Enlace no válido")?;
+        let fail = |e: windows::core::Error| format!("Error de red: {e}");
+        unsafe {
+            let ua_w = to_wide(user_agent);
+            let h_session = HInternet(WinHttpOpen(
+                PCWSTR(ua_w.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return Err(fail(windows::core::Error::from_win32()));
+            }
+            let _ = WinHttpSetTimeouts(h_session.0, 10_000, 10_000, 30_000, 30_000);
+            let host_w = to_wide(&host);
+            let h_conn = HInternet(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
+            if h_conn.0.is_null() {
+                return Err(fail(windows::core::Error::from_win32()));
+            }
+            let verb_w = to_wide("GET");
+            let path_w = to_wide(&path);
+            let h_req = HInternet(WinHttpOpenRequest(
+                h_conn.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            ));
+            if h_req.0.is_null() {
+                return Err(fail(windows::core::Error::from_win32()));
+            }
+            WinHttpSetOption(
+                Some(h_req.0 as *const c_void),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
+            )
+            .map_err(fail)?;
+            WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(fail)?;
+            WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(fail)?;
+
+            if !check_status_2xx(h_req.0) {
+                // Longer than any signed GitHub download link.
+                let mut location = vec![0u16; 8192];
+                let mut bytes = (location.len() * 2) as u32;
+                WinHttpQueryHeaders(
+                    h_req.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    Some(location.as_mut_ptr() as *mut c_void),
+                    &mut bytes,
+                    std::ptr::null_mut(),
+                )
+                .map_err(|_| "El servidor no pudo entregar la descarga".to_string())?;
+                location.truncate(bytes as usize / 2);
+                return Ok(Some(String::from_utf16_lossy(&location)));
+            }
+
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                let mut read: u32 = 0;
+                WinHttpReadData(
+                    h_req.0,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    chunk.len() as u32,
+                    &mut read,
+                )
+                .map_err(fail)?;
+                if read == 0 {
+                    return Ok(None);
+                }
+                on_chunk(&chunk[..read as usize])?;
+            }
         }
     }
 
@@ -297,20 +385,54 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
+    pub fn get_text(url: &str, user_agent: &str, accept: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
         let t = Duration::from_millis(timeout_ms.max(1000) as u64);
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(t)
             .timeout_read(t)
             .user_agent(user_agent)
             .build();
-        let resp = agent.get(url).call().ok()?;
+        let resp = agent.get(url).set("Accept", accept).call().ok()?;
         let mut buf = Vec::new();
         resp.into_reader()
             .take(max_bytes as u64)
             .read_to_end(&mut buf)
             .ok()?;
         String::from_utf8(buf).ok()
+    }
+
+    /// One request without following redirects: returns the `Location` of a redirect, or
+    /// `None` once the whole body went through `on_chunk`.
+    pub fn fetch(
+        url: &str,
+        user_agent: &str,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<Option<String>, String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .user_agent(user_agent)
+            .https_only(true)
+            .redirects(0)
+            .build();
+        let resp = agent.get(url).call().map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("El servidor respondió {code}"),
+            ureq::Error::Transport(t) => format!("Error de red: {}", t.kind()),
+        })?;
+        if resp.status() >= 300 {
+            let location = resp.header("Location").map(str::to_string);
+            return location.map(Some).ok_or("Redirección sin destino".to_string());
+        }
+        let mut reader = resp.into_reader();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return Ok(None),
+                Ok(n) => on_chunk(&chunk[..n])?,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("Error de red: {e}")),
+            }
+        }
     }
 
     pub fn post_text(url: &str, user_agent: &str, body: &str, timeout_ms: i32) -> bool {
@@ -364,7 +486,38 @@ mod imp {
 }
 
 pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
-    imp::get_text(url, user_agent, max_bytes, timeout_ms)
+    get_text_as(url, user_agent, "*/*", max_bytes, timeout_ms)
+}
+
+/// [`get_text`] asking the server for a specific media type.
+pub fn get_text_as(
+    url: &str,
+    user_agent: &str,
+    accept: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+) -> Option<String> {
+    imp::get_text(url, user_agent, accept, max_bytes, timeout_ms)
+}
+
+/// Streams a file through `on_chunk`, checking every redirect with `is_allowed`.
+pub fn download(
+    url: &str,
+    user_agent: &str,
+    is_allowed: impl Fn(&str) -> bool,
+    on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut url = url.to_string();
+    for _ in 0..6 {
+        if !is_allowed(&url) {
+            return Err("La descarga apunta a un servidor no permitido".to_string());
+        }
+        match imp::fetch(&url, user_agent, on_chunk)? {
+            Some(next) => url = next,
+            None => return Ok(()),
+        }
+    }
+    Err("Demasiadas redirecciones".to_string())
 }
 
 pub fn post_text(url: &str, user_agent: &str, body: &str, timeout_ms: i32) -> bool {

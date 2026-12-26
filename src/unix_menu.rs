@@ -44,6 +44,7 @@ pub enum MenuAction {
     SetSize(i32),
     ToggleGravity,
     ToggleAutostart,
+    OpenStudio,
     GoHome,
     Quit,
 }
@@ -195,6 +196,13 @@ impl UnixContextMenu {
                         submenu: false,
                         danger: false,
                         effect: ItemEffect::Action(MenuAction::ToggleAutostart),
+                    },
+                    MenuItem {
+                        label: "Abrir Chibi Studio".to_string(),
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::OpenStudio),
                     },
                     MenuItem {
                         label: "Volver a la esquina".to_string(),
@@ -396,6 +404,11 @@ impl UnixContextMenu {
         (x, y, w, h)
     }
 
+    /// Rows shrink on small companions so the last entries ("Salir") stay reachable.
+    fn row_height(menu_h: f32, item_count: usize) -> f32 {
+        ((menu_h - HEADER_HEIGHT - PAD_Y * 2.0) / item_count.max(1) as f32).min(ROW_HEIGHT)
+    }
+
     fn hit_test_row(&self, mx: f32, my: f32, item_count: usize) -> Option<usize> {
         let (x, y, w, h) = self.layout_rect(item_count);
         if mx < x || mx > x + w || my < y || my > y + h {
@@ -405,7 +418,7 @@ impl UnixContextMenu {
         if my < rows_top {
             return None;
         }
-        let idx = ((my - rows_top) / ROW_HEIGHT).floor() as isize;
+        let idx = ((my - rows_top) / Self::row_height(h, item_count)).floor() as isize;
         if idx >= 0 && (idx as usize) < item_count {
             Some(idx as usize)
         } else {
@@ -527,15 +540,13 @@ impl UnixContextMenu {
         }
 
         // Rows
+        let row_h = Self::row_height(h, items.len());
         let rows_top = y + HEADER_HEIGHT + PAD_Y;
         for (i, item) in items.iter().enumerate() {
-            let ry = rows_top + (i as f32) * ROW_HEIGHT;
-            if ry + ROW_HEIGHT > y + h - 2.0 {
-                break;
-            }
+            let ry = rows_top + (i as f32) * row_h;
             let is_hovered = self.hovered == Some(i);
             if is_hovered {
-                if let Some(hl) = rounded_rect(x + 5.0, ry + 1.0, w - 10.0, ROW_HEIGHT - 2.0, 7.0) {
+                if let Some(hl) = rounded_rect(x + 5.0, ry + 1.0, w - 10.0, row_h - 2.0, 7.0) {
                     let mut hp = Paint::default();
                     hp.anti_alias = true;
                     hp.set_color(Color::from_rgba8(
@@ -550,7 +561,7 @@ impl UnixContextMenu {
 
             // Active accent dot
             if item.active {
-                if let Some(dot_r) = Rect::from_xywh(x + 11.0, ry + ROW_HEIGHT * 0.5 - 3.0, 6.0, 6.0)
+                if let Some(dot_r) = Rect::from_xywh(x + 11.0, ry + row_h * 0.5 - 3.0, 6.0, 6.0)
                 {
                     if let Some(dot) = PathBuilder::from_oval(dot_r) {
                         let mut ap = Paint::default();
@@ -575,7 +586,7 @@ impl UnixContextMenu {
                     pal.text
                 };
                 let text_x = if item.active { x + 22.0 } else { x + PAD_X + 2.0 };
-                draw_text_simple(pixmap, font, &item.label, text_x, ry + 17.5, 12.0, text_rgb);
+                draw_text_simple(pixmap, font, &item.label, text_x, ry + row_h * 0.5 + 4.5, 12.0, text_rgb);
 
                 if item.submenu {
                     draw_text_simple(
@@ -583,7 +594,7 @@ impl UnixContextMenu {
                         font,
                         ">",
                         x + w - 18.0,
-                        ry + 17.5,
+                        ry + row_h * 0.5 + 4.5,
                         12.0,
                         pal.text_muted,
                     );
@@ -741,6 +752,31 @@ mod tests {
             Some(MenuAction::SelectCharacter("drx-akali-elite".to_string()))
         );
         assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn studio_and_quit_stay_reachable_on_the_smallest_companion() {
+        let chars = sample_chars();
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "rias",
+            active_character_name: "Rias",
+            active_theme: ThemeId::Dark,
+            study_mode: StudyTimerMode::Off,
+            study_running: false,
+            size_px: 120,
+            gravity: true,
+            autostart: false,
+        };
+        for (from_end, expected) in [(3, MenuAction::OpenStudio), (1, MenuAction::Quit)] {
+            let mut menu = UnixContextMenu::new();
+            menu.toggle(272.0, 248.0);
+            let count = menu.build_items(&snap).len();
+            let (x, y, _, h) = menu.layout_rect(count);
+            let row = UnixContextMenu::row_height(h, count);
+            let my = y + HEADER_HEIGHT + PAD_Y + row * ((count - from_end) as f32 + 0.5);
+            assert_eq!(menu.on_left_click(x + 40.0, my, &snap), Some(expected));
+        }
     }
 
     #[test]

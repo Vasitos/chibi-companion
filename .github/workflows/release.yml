@@ -157,7 +157,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           $exe = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.exe"
           Copy-Item "target/release/ChibiCompanion.exe" $exe
-          Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
+          Copy-Item "target/release/ChibiCompanion.exe", "target/release/ChibiStudio.exe" "$stage/"
           Copy-Item -Recurse "characters" "$stage/characters"
           Copy-Item "README.md", "LICENSE" "$stage/"
           $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
@@ -203,11 +203,13 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
           mkdir -p dist/bin
-          lipo -create \
-            target/aarch64-apple-darwin/release/ChibiCompanion \
-            target/x86_64-apple-darwin/release/ChibiCompanion \
-            -output dist/bin/ChibiCompanion
-          lipo -info dist/bin/ChibiCompanion
+          for bin in ChibiCompanion ChibiStudio; do
+            lipo -create \
+              "target/aarch64-apple-darwin/release/${bin}" \
+              "target/x86_64-apple-darwin/release/${bin}" \
+              -output "dist/bin/${bin}"
+            lipo -info "dist/bin/${bin}"
+          done
 
       - name: Package macOS .app bundle (.zip)
         env:
@@ -216,7 +218,7 @@ jobs:
         run: |
           APP_DIR="dist/ChibiCompanion.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-          install -m 755 dist/bin/ChibiCompanion "${APP_DIR}/Contents/MacOS/ChibiCompanion"
+          install -m 755 dist/bin/ChibiCompanion dist/bin/ChibiStudio "${APP_DIR}/Contents/MacOS/"
           cp -R characters "${APP_DIR}/Contents/Resources/characters"
           cp README.md LICENSE "${APP_DIR}/Contents/Resources/"
 
@@ -295,7 +297,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
@@ -311,6 +313,7 @@ jobs:
             "${DEB_ROOT}/usr/share/doc/chibi-companion"
 
           install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
+          install -m 755 target/release/ChibiStudio "${DEB_ROOT}/usr/bin/chibi-studio"
           cp -r characters "${DEB_ROOT}/usr/share/chibi-companion/characters"
           cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
 
@@ -324,14 +327,24 @@ jobs:
           Categories=Utility;Amusement;
           EOF
 
+          cat > "${DEB_ROOT}/usr/share/applications/chibi-studio.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Studio
+          Comment=Create, edit and share chibi characters
+          Exec=/usr/bin/chibi-studio
+          Terminal=false
+          Categories=Graphics;Utility;
+          EOF
+
           cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
           Package: chibi-companion
           Version: ${PKG_VERSION}
           Section: utils
           Priority: optional
           Architecture: amd64
-          Depends: libc6, libx11-6, libxext6, libxcb1, libwayland-client0, libxkbcommon0
-          Recommends: playerctl, xdotool
+          Depends: libc6, libx11-6, libxext6, libxcb1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libegl1, libgl1
+          Recommends: playerctl, xdotool, libnotify-bin
           Maintainer: Vasitos <https://github.com/Vasitos/chibi-companion>
           Description: Customizable native Rust desktop companion
            Native desktop companion with custom character packs, Pomodoro/timer HUD,
@@ -401,7 +414,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-fedora-x86_64"
@@ -412,7 +425,7 @@ jobs:
           mkdir -p "${RPM_TOP}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           SRC_DIR="${RPM_TOP}/SOURCES/stage"
           mkdir -p "${SRC_DIR}"
-          install -m 755 target/release/ChibiCompanion "${SRC_DIR}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${SRC_DIR}/"
           cp -r characters "${SRC_DIR}/characters"
           cp LICENSE "${SRC_DIR}/LICENSE"
 
@@ -426,6 +439,16 @@ jobs:
           Categories=Utility;Amusement;
           EOF
 
+          cat > "${SRC_DIR}/chibi-studio.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Studio
+          Comment=Create, edit and share chibi characters
+          Exec=/usr/bin/chibi-studio
+          Terminal=false
+          Categories=Graphics;Utility;
+          EOF
+
           cat > "${RPM_TOP}/SPECS/chibi-companion.spec" <<EOF
           %define debug_package %{nil}
           %global __strip /bin/true
@@ -437,7 +460,7 @@ jobs:
           License:        MIT
           URL:            https://github.com/${GITHUB_REPOSITORY}
           BuildArch:      x86_64
-          Requires:       libX11, libXext, libxcb, libwayland-client, libxkbcommon
+          Requires:       libX11, libXext, libxcb, libwayland-client, libxkbcommon, libxkbcommon-x11, libXcursor, libXi, libXrandr, libglvnd-egl, libglvnd-glx
 
           %description
           Customizable native Rust desktop companion with custom character packs,
@@ -445,15 +468,19 @@ jobs:
 
           %install
           install -Dm755 "${SRC_DIR}/ChibiCompanion" "%{buildroot}/usr/bin/chibi-companion"
+          install -Dm755 "${SRC_DIR}/ChibiStudio" "%{buildroot}/usr/bin/chibi-studio"
           install -dm755 "%{buildroot}/usr/share/chibi-companion/characters"
           cp -r "${SRC_DIR}/characters/." "%{buildroot}/usr/share/chibi-companion/characters/"
           install -Dm644 "${SRC_DIR}/chibi-companion.desktop" "%{buildroot}/usr/share/applications/chibi-companion.desktop"
+          install -Dm644 "${SRC_DIR}/chibi-studio.desktop" "%{buildroot}/usr/share/applications/chibi-studio.desktop"
           install -Dm644 "${SRC_DIR}/LICENSE" "%{buildroot}/usr/share/licenses/chibi-companion/LICENSE"
 
           %files
           /usr/bin/chibi-companion
+          /usr/bin/chibi-studio
           /usr/share/chibi-companion/characters
           /usr/share/applications/chibi-companion.desktop
+          /usr/share/applications/chibi-studio.desktop
           %license /usr/share/licenses/chibi-companion/LICENSE
           EOF
 
@@ -518,7 +545,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion "${STAGE}/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
@@ -529,7 +556,7 @@ jobs:
           ARCH_BUILD="/tmp/arch-pkg"
           rm -rf "${ARCH_BUILD}"
           mkdir -p "${ARCH_BUILD}/stage"
-          install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/ChibiCompanion"
+          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${ARCH_BUILD}/stage/"
           cp -r characters "${ARCH_BUILD}/stage/characters"
           cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
 
@@ -543,6 +570,16 @@ jobs:
           Categories=Utility;Amusement;
           EOF
 
+          cat > "${ARCH_BUILD}/stage/chibi-studio.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Chibi Studio
+          Comment=Create, edit and share chibi characters
+          Exec=/usr/bin/chibi-studio
+          Terminal=false
+          Categories=Graphics;Utility;
+          EOF
+
           cat > "${ARCH_BUILD}/PKGBUILD" <<EOF
           pkgname=chibi-companion
           pkgver=${ARCH_VERSION}
@@ -551,15 +588,17 @@ jobs:
           arch=('x86_64')
           url="https://github.com/${GITHUB_REPOSITORY}"
           license=('MIT')
-          depends=('libx11' 'libxext' 'libxcb' 'wayland' 'libxkbcommon')
+          depends=('libx11' 'libxext' 'libxcb' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libglvnd')
           optdepends=('playerctl: automatic music detection' 'xdotool: active window context detection')
           options=('!debug' '!strip')
 
           package() {
             install -Dm755 "${ARCH_BUILD}/stage/ChibiCompanion" "\${pkgdir}/usr/bin/chibi-companion"
+            install -Dm755 "${ARCH_BUILD}/stage/ChibiStudio" "\${pkgdir}/usr/bin/chibi-studio"
             install -dm755 "\${pkgdir}/usr/share/chibi-companion/characters"
             cp -r "${ARCH_BUILD}/stage/characters/." "\${pkgdir}/usr/share/chibi-companion/characters/"
             install -Dm644 "${ARCH_BUILD}/stage/chibi-companion.desktop" "\${pkgdir}/usr/share/applications/chibi-companion.desktop"
+            install -Dm644 "${ARCH_BUILD}/stage/chibi-studio.desktop" "\${pkgdir}/usr/share/applications/chibi-studio.desktop"
             install -Dm644 "${ARCH_BUILD}/stage/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
           }
           EOF

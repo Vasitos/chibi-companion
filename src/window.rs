@@ -41,7 +41,7 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::{generate_pairing_code, ChibiLinkClient};
-use crate::config::Settings;
+use crate::config::{Settings, SettingsWatcher};
 use crate::dialogs::{
     pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message, prompt_countdown_seconds,
     prompt_google_calendar_wizard, prompt_important_date, prompt_other_calendar_wizard,
@@ -49,10 +49,12 @@ use crate::dialogs::{
 };
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
+use crate::process::{spawn_sibling, STUDIO};
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
+use crate::updater::UpdateMonitor;
 use crate::themed_menu::{handle_draw_item, handle_measure_item, ThemedMenuBuilder};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
@@ -132,6 +134,7 @@ const CMD_OPEN_CHARS_DIR: u32 = 400;
 const CMD_RELOAD_CHARS: u32 = 401;
 const CMD_HOME: u32 = 402;
 const CMD_QUIT: u32 = 403;
+const CMD_OPEN_STUDIO: u32 = 404;
 
 const CMD_CHAR_BASE: u32 = 1000;
 
@@ -197,6 +200,8 @@ struct AppRuntime {
     renderer: Renderer,
     dib: DibBuffer,
     activity: WindowsActivityDetector,
+    settings_watcher: SettingsWatcher,
+    updates: UpdateMonitor,
     dnd: DndController,
     calendar: CalendarMonitor,
     link: ChibiLinkClient,
@@ -279,7 +284,7 @@ pub fn run_app() {
         let dib = DibBuffer::new(w, h);
         let renderer = Renderer::new(w as u32, h as u32);
         let activity = WindowsActivityDetector::start(
-            Duration::from_millis(1000),
+            model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
         );
         let dnd = DndController::new();
@@ -289,6 +294,7 @@ pub fn run_app() {
             enabled: model.settings.calendar_enabled,
         });
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
+        let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
         let runtime = AppRuntime {
             hwnd,
@@ -299,6 +305,8 @@ pub fn run_app() {
             renderer,
             dib,
             activity,
+            settings_watcher: SettingsWatcher::default(),
+            updates,
             dnd,
             calendar,
             link,
@@ -437,6 +445,10 @@ unsafe fn on_tick() {
             let dt = (now - rt.last_tick).as_secs_f32();
             rt.last_tick = now;
 
+            if let Some(fresh) = rt.settings_watcher.poll() {
+                apply_studio_changes(rt, fresh);
+            }
+
             let area = current_work_area(&rt.model);
             let act = rt.activity.get_status();
             rt.model.tick(dt, area, &act, &rt.character.manifest);
@@ -453,6 +465,8 @@ unsafe fn on_tick() {
                 if let Some(rem) = rt.calendar.pop_reminder() {
                     rt.model.show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
                     let _ = MessageBeep(MB_ICONASTERISK);
+                } else if let Some(update) = rt.updates.take_announcement() {
+                    rt.model.announce_update(&update.tag);
                 }
             }
 
@@ -487,6 +501,45 @@ unsafe fn on_tick() {
     });
     if let Some(hwnd) = should_destroy {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+unsafe fn switch_character(rt: &mut AppRuntime, entry: &CharacterEntry, area: WorkArea) {
+    let Some(loaded) = load_character(entry) else {
+        return;
+    };
+    rt.character = loaded;
+    rt.model.settings.active_character = rt.character.id.clone();
+    rt.model.settings.save();
+    if let Some(new_icon) = rt.character.create_tray_icon() {
+        if let Some(old) = rt.tray_icon.replace(new_icon) {
+            let _ = DestroyIcon(old);
+        }
+        add_or_update_tray_icon(rt.hwnd, new_icon, &rt.character.manifest.name, true);
+    }
+    rt.model
+        .trigger_gesture(CompanionState::Wave, true, area, &rt.character.manifest);
+}
+
+unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
+    let poll = fresh.performance.activity_poll();
+    if poll != rt.model.settings.performance.activity_poll() {
+        rt.activity.stop();
+        rt.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
+    }
+    rt.model.settings.adopt_studio_fields(&fresh);
+    rt.updates.set_config((&fresh).into());
+    if fresh.active_character != rt.character.id {
+        rt.available_characters = discover_characters(&rt.characters_dir);
+        let entry = rt
+            .available_characters
+            .iter()
+            .find(|c| c.id == fresh.active_character)
+            .cloned();
+        if let Some(entry) = entry {
+            let area = current_work_area(&rt.model);
+            switch_character(rt, &entry, area);
+        }
     }
 }
 
@@ -871,6 +924,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_submenu(menu, sizes, "Tamaño");
 
     mb.add_separator(menu);
+    mb.add_item(menu, CMD_OPEN_STUDIO, "Abrir Chibi Studio", false);
     mb.add_item(menu, CMD_HOME, "Volver a la esquina", false);
     mb.add_item(menu, CMD_QUIT, "Despedirse y cerrar", false);
 
@@ -1165,28 +1219,7 @@ unsafe fn handle_menu_command(cmd: u32) {
             if cmd >= CMD_CHAR_BASE {
                 let idx = (cmd - CMD_CHAR_BASE) as usize;
                 if let Some(entry) = rt.available_characters.get(idx).cloned() {
-                    if let Some(loaded) = load_character(&entry) {
-                        rt.character = loaded;
-                        rt.model.settings.active_character = rt.character.id.clone();
-                        rt.model.settings.save();
-                        if let Some(new_icon) = rt.character.create_tray_icon() {
-                            if let Some(old) = rt.tray_icon.replace(new_icon) {
-                                let _ = DestroyIcon(old);
-                            }
-                            add_or_update_tray_icon(
-                                rt.hwnd,
-                                new_icon,
-                                &rt.character.manifest.name,
-                                true,
-                            );
-                        }
-                        rt.model.trigger_gesture(
-                            CompanionState::Wave,
-                            true,
-                            area,
-                            &rt.character.manifest,
-                        );
-                    }
+                    switch_character(rt, &entry, area);
                 }
                 return;
             }
@@ -1473,6 +1506,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                         primary,
                         &rt.character.manifest,
                     );
+                }
+                CMD_OPEN_STUDIO => {
+                    if let Err(msg) = spawn_sibling(STUDIO) {
+                        rt.model.say_custom(&msg, 4.0);
+                    }
                 }
                 CMD_QUIT => rt.model.request_graceful_exit(&rt.character.manifest),
                 _ => {}

@@ -30,13 +30,7 @@ pub fn prepare_folder(input_dir: &Path, output_dir: &Path) -> Result<usize, Stri
             Some(s) => s.to_string(),
             None => continue,
         };
-        let img = image::open(&path)
-            .map_err(|e| format!("Failed to decode {}: {e}", path.display()))?
-            .to_rgba8();
-
-        let cut = remove_white_background(&img);
-        let target_h = if stem.contains("sleep") { 408 } else { 448 };
-        let norm = normalize_sprite(&cut, 512, target_h, 20);
+        let norm = prepare_image(&path, &stem, true)?;
         let out_file = output_dir.join(format!("{stem}.png"));
         norm.save(&out_file)
             .map_err(|e| format!("Failed to save {}: {e}", out_file.display()))?;
@@ -44,6 +38,24 @@ pub fn prepare_folder(input_dir: &Path, output_dir: &Path) -> Result<usize, Stri
     }
 
     Ok(count)
+}
+
+/// Turns one drawing into a 512x512 bottom-aligned sprite. With `clean_white` off,
+/// only the framing is normalized, and images already at 512x512 are kept as they are.
+pub fn prepare_image(path: &Path, stem: &str, clean_white: bool) -> Result<RgbaImage, String> {
+    let img = image::open(path)
+        .map_err(|e| format!("Failed to decode {}: {e}", path.display()))?
+        .to_rgba8();
+    if !clean_white && img.dimensions() == (512, 512) {
+        return Ok(img);
+    }
+    let cut = if clean_white {
+        remove_white_background(&img)
+    } else {
+        img
+    };
+    let target_h = if stem.contains("sleep") { 408 } else { 448 };
+    Ok(normalize_sprite(&cut, 512, target_h, 20))
 }
 
 pub fn remove_white_background(img: &RgbaImage) -> RgbaImage {

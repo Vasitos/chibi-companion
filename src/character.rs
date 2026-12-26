@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
+
+use crate::config::PerformanceConfig;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -54,44 +56,50 @@ pub enum SpriteKey {
 }
 
 impl SpriteKey {
+    /// Every pose with its file stem / `character.toml` key.
+    pub const ALL: &'static [(SpriteKey, &'static str)] = &[
+        (Self::Idle, "idle"),
+        (Self::Blink, "blink"),
+        (Self::SittingIdle, "sitting_idle"),
+        (Self::Wave, "wave"),
+        (Self::Walk, "walk"),
+        (Self::Run, "run"),
+        (Self::Happy, "happy"),
+        (Self::Jump, "jump"),
+        (Self::Wink, "wink"),
+        (Self::Shy, "shy"),
+        (Self::Pout, "pout"),
+        (Self::Angry, "angry"),
+        (Self::Surprised, "surprised"),
+        (Self::Cry, "cry"),
+        (Self::Sleep, "sleep"),
+        (Self::Relax, "relax"),
+        (Self::Drinking, "drinking"),
+        (Self::Snack, "snack"),
+        (Self::Drag, "drag"),
+        (Self::Fall, "fall"),
+        (Self::Climb, "climb"),
+        (Self::Music, "music"),
+        (Self::MusicHype, "music_hype"),
+        (Self::Popcorn, "popcorn"),
+        (Self::Study, "study"),
+        (Self::Curious, "curious"),
+        (Self::Peek, "peek"),
+        (Self::Gaming, "gaming"),
+        (Self::Dance, "dance"),
+        (Self::HardLand, "hard_land"),
+    ];
+
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "idle" => Some(Self::Idle),
-            "blink" => Some(Self::Blink),
-            "sitting_idle" => Some(Self::SittingIdle),
-            "wave" => Some(Self::Wave),
-            "walk" => Some(Self::Walk),
-            "run" => Some(Self::Run),
-            "happy" => Some(Self::Happy),
-            "jump" => Some(Self::Jump),
-            "wink" => Some(Self::Wink),
-            "shy" => Some(Self::Shy),
-            "pout" => Some(Self::Pout),
-            "angry" => Some(Self::Angry),
-            "surprised" => Some(Self::Surprised),
-            "cry" => Some(Self::Cry),
-            "sleep" => Some(Self::Sleep),
-            "relax" => Some(Self::Relax),
-            "drinking" => Some(Self::Drinking),
-            "snack" => Some(Self::Snack),
-            "drag" => Some(Self::Drag),
-            "fall" => Some(Self::Fall),
-            "climb" => Some(Self::Climb),
-            "music" => Some(Self::Music),
-            "music_hype" => Some(Self::MusicHype),
-            "popcorn" => Some(Self::Popcorn),
-            "study" => Some(Self::Study),
-            "curious" => Some(Self::Curious),
-            "peek" => Some(Self::Peek),
-            "gaming" => Some(Self::Gaming),
-            "dance" => Some(Self::Dance),
-            "hard_land" => Some(Self::HardLand),
-            _ => None,
-        }
+        let name = name.trim();
+        Self::ALL
+            .iter()
+            .find(|(_, stem)| stem.eq_ignore_ascii_case(name))
+            .map(|(key, _)| *key)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterSpritesConfig {
     pub idle: String,
@@ -124,6 +132,79 @@ pub struct CharacterSpritesConfig {
     pub gaming: String,
     pub dance: String,
     pub hard_land: String,
+}
+
+impl CharacterSpritesConfig {
+    /// Configured relative path for `key`.
+    pub fn path(&self, key: SpriteKey) -> &str {
+        match key {
+            SpriteKey::Idle => &self.idle,
+            SpriteKey::Blink => &self.blink,
+            SpriteKey::SittingIdle => &self.sitting_idle,
+            SpriteKey::Wave => &self.wave,
+            SpriteKey::Walk => &self.walk,
+            SpriteKey::Run => &self.run,
+            SpriteKey::Happy => &self.happy,
+            SpriteKey::Jump => &self.jump,
+            SpriteKey::Wink => &self.wink,
+            SpriteKey::Shy => &self.shy,
+            SpriteKey::Pout => &self.pout,
+            SpriteKey::Angry => &self.angry,
+            SpriteKey::Surprised => &self.surprised,
+            SpriteKey::Cry => &self.cry,
+            SpriteKey::Sleep => &self.sleep,
+            SpriteKey::Relax => &self.relax,
+            SpriteKey::Drinking => &self.drinking,
+            SpriteKey::Snack => &self.snack,
+            SpriteKey::Drag => &self.drag,
+            SpriteKey::Fall => &self.fall,
+            SpriteKey::Climb => &self.climb,
+            SpriteKey::Music => &self.music,
+            SpriteKey::MusicHype => &self.music_hype,
+            SpriteKey::Popcorn => &self.popcorn,
+            SpriteKey::Study => &self.study,
+            SpriteKey::Curious => &self.curious,
+            SpriteKey::Peek => &self.peek,
+            SpriteKey::Gaming => &self.gaming,
+            SpriteKey::Dance => &self.dance,
+            SpriteKey::HardLand => &self.hard_land,
+        }
+    }
+
+    pub fn path_mut(&mut self, key: SpriteKey) -> &mut String {
+        match key {
+            SpriteKey::Idle => &mut self.idle,
+            SpriteKey::Blink => &mut self.blink,
+            SpriteKey::SittingIdle => &mut self.sitting_idle,
+            SpriteKey::Wave => &mut self.wave,
+            SpriteKey::Walk => &mut self.walk,
+            SpriteKey::Run => &mut self.run,
+            SpriteKey::Happy => &mut self.happy,
+            SpriteKey::Jump => &mut self.jump,
+            SpriteKey::Wink => &mut self.wink,
+            SpriteKey::Shy => &mut self.shy,
+            SpriteKey::Pout => &mut self.pout,
+            SpriteKey::Angry => &mut self.angry,
+            SpriteKey::Surprised => &mut self.surprised,
+            SpriteKey::Cry => &mut self.cry,
+            SpriteKey::Sleep => &mut self.sleep,
+            SpriteKey::Relax => &mut self.relax,
+            SpriteKey::Drinking => &mut self.drinking,
+            SpriteKey::Snack => &mut self.snack,
+            SpriteKey::Drag => &mut self.drag,
+            SpriteKey::Fall => &mut self.fall,
+            SpriteKey::Climb => &mut self.climb,
+            SpriteKey::Music => &mut self.music,
+            SpriteKey::MusicHype => &mut self.music_hype,
+            SpriteKey::Popcorn => &mut self.popcorn,
+            SpriteKey::Study => &mut self.study,
+            SpriteKey::Curious => &mut self.curious,
+            SpriteKey::Peek => &mut self.peek,
+            SpriteKey::Gaming => &mut self.gaming,
+            SpriteKey::Dance => &mut self.dance,
+            SpriteKey::HardLand => &mut self.hard_land,
+        }
+    }
 }
 
 impl Default for CharacterSpritesConfig {
@@ -163,7 +244,7 @@ impl Default for CharacterSpritesConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterPhrases {
     pub intro: Vec<String>,
@@ -267,7 +348,7 @@ fn default_high_drop_threshold_px() -> f32 {
 }
 
 /// Optional multi-frame animation sequence declared in `character.toml` under `[animations]`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SpriteAnimationSpec {
     pub frames: Vec<String>,
     #[serde(default = "default_anim_fps")]
@@ -283,7 +364,7 @@ pub trait HighDropReaction {
     fn high_drop_phrases(&self) -> &[String];
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
     pub name: String,
@@ -337,8 +418,6 @@ pub struct CharacterEntry {
     pub dir: PathBuf,
 }
 
-const DEFAULT_LRU_CAPACITY: usize = 8;
-
 struct LoadedAnimation {
     frames: Vec<PathBuf>,
     fps: f32,
@@ -349,7 +428,22 @@ struct SpriteCache {
     tick: u64,
     idle: Pixmap,
     entries: HashMap<(SpriteKey, usize), (Pixmap, u64)>,
-    max_entries: usize,
+}
+
+impl SpriteCache {
+    /// Evicts least-recently-used sprites until at most `max` remain.
+    fn shrink_to(&mut self, max: usize) {
+        while self.entries.len() > max {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| *k);
+            if let Some(k) = victim {
+                self.entries.remove(&k);
+            }
+        }
+    }
 }
 
 pub struct LoadedCharacter {
@@ -399,6 +493,20 @@ impl LoadedCharacter {
         SpriteKey::Idle
     }
 
+    /// True when the pack ships its own image for `key` instead of a fallback.
+    pub fn has_sprite(&self, key: SpriteKey) -> bool {
+        self.sprite_paths.contains_key(&key)
+    }
+
+    /// Frame of `key`'s animation shown at `anim_time` (always 0 for single images).
+    pub fn frame_index(&self, key: SpriteKey, anim_time: f32) -> usize {
+        self.animations
+            .get(&key)
+            .filter(|a| !a.frames.is_empty())
+            .map(|a| (anim_time.max(0.0) * a.fps) as usize % a.frames.len())
+            .unwrap_or(0)
+    }
+
     pub fn with_sprite<R>(
         &self,
         key: SpriteKey,
@@ -418,8 +526,30 @@ impl LoadedCharacter {
         display_size: i32,
         f: impl FnOnce(&Pixmap) -> R,
     ) -> R {
-        let desired = Self::target_decode_px(display_size);
+        self.with_sprite_frame_configured(
+            key,
+            anim_time,
+            display_size,
+            &PerformanceConfig::default(),
+            f,
+        )
+    }
+
+    /// Same as [`Self::with_sprite_frame`], honouring the user's sprite resolution cap,
+    /// cache size and animation toggle (disabled animations stay on their first frame).
+    pub fn with_sprite_frame_configured<R>(
+        &self,
+        key: SpriteKey,
+        anim_time: f32,
+        display_size: i32,
+        perf: &PerformanceConfig,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
+        let desired = Self::target_decode_px(display_size).min(perf.sprite_px_cap());
+        let slots = perf.cache_slots();
+        let anim_time = if perf.animations_enabled { anim_time } else { 0.0 };
         let mut cache = self.cache.borrow_mut();
+        cache.shrink_to(slots);
 
         if cache.target_px != desired {
             cache.entries.clear();
@@ -433,7 +563,7 @@ impl LoadedCharacter {
 
         let (cache_key, path_opt) = if let Some(anim) = self.animations.get(&key) {
             if !anim.frames.is_empty() {
-                let idx = ((anim_time.max(0.0) * anim.fps).floor() as usize) % anim.frames.len();
+                let idx = self.frame_index(key, anim_time);
                 ((key, idx), Some(&anim.frames[idx]))
             } else {
                 let effective = self.resolve_key(key);
@@ -457,16 +587,7 @@ impl LoadedCharacter {
 
         if let Some(path) = path_opt {
             if let Some(pm) = decode_sprite_pixmap(path, desired) {
-                if cache.entries.len() >= cache.max_entries {
-                    if let Some(victim) = cache
-                        .entries
-                        .iter()
-                        .min_by_key(|(_, (_, last_used))| *last_used)
-                        .map(|(k, _)| *k)
-                    {
-                        cache.entries.remove(&victim);
-                    }
-                }
+                cache.shrink_to(slots - 1);
                 cache.entries.insert(cache_key, (pm, now));
                 if let Some((pm_ref, _)) = cache.entries.get(&cache_key) {
                     return f(pm_ref);
@@ -596,44 +717,18 @@ pub fn load_manifest(char_dir: &Path, fallback_id: &str) -> CharacterManifest {
 }
 
 pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
-    let manifest = load_manifest(&entry.dir, &entry.id);
-    let specs: &[(SpriteKey, &str, &str)] = &[
-        (SpriteKey::Idle, &manifest.sprites.idle, "idle"),
-        (SpriteKey::Blink, &manifest.sprites.blink, "blink"),
-        (SpriteKey::SittingIdle, &manifest.sprites.sitting_idle, "sitting_idle"),
-        (SpriteKey::Wave, &manifest.sprites.wave, "wave"),
-        (SpriteKey::Walk, &manifest.sprites.walk, "walk"),
-        (SpriteKey::Run, &manifest.sprites.run, "run"),
-        (SpriteKey::Happy, &manifest.sprites.happy, "happy"),
-        (SpriteKey::Jump, &manifest.sprites.jump, "jump"),
-        (SpriteKey::Wink, &manifest.sprites.wink, "wink"),
-        (SpriteKey::Shy, &manifest.sprites.shy, "shy"),
-        (SpriteKey::Pout, &manifest.sprites.pout, "pout"),
-        (SpriteKey::Angry, &manifest.sprites.angry, "angry"),
-        (SpriteKey::Surprised, &manifest.sprites.surprised, "surprised"),
-        (SpriteKey::Cry, &manifest.sprites.cry, "cry"),
-        (SpriteKey::Sleep, &manifest.sprites.sleep, "sleep"),
-        (SpriteKey::Relax, &manifest.sprites.relax, "relax"),
-        (SpriteKey::Drinking, &manifest.sprites.drinking, "drinking"),
-        (SpriteKey::Snack, &manifest.sprites.snack, "snack"),
-        (SpriteKey::Drag, &manifest.sprites.drag, "drag"),
-        (SpriteKey::Fall, &manifest.sprites.fall, "fall"),
-        (SpriteKey::Climb, &manifest.sprites.climb, "climb"),
-        (SpriteKey::Music, &manifest.sprites.music, "music"),
-        (SpriteKey::MusicHype, &manifest.sprites.music_hype, "music_hype"),
-        (SpriteKey::Popcorn, &manifest.sprites.popcorn, "popcorn"),
-        (SpriteKey::Study, &manifest.sprites.study, "study"),
-        (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
-        (SpriteKey::Peek, &manifest.sprites.peek, "peek"),
-        (SpriteKey::Gaming, &manifest.sprites.gaming, "gaming"),
-        (SpriteKey::Dance, &manifest.sprites.dance, "dance"),
-        (SpriteKey::HardLand, &manifest.sprites.hard_land, "hard_land"),
-    ];
+    load_character_with(entry, load_manifest(&entry.dir, &entry.id))
+}
 
+/// Loads a pack using `manifest` instead of the one on disk (live editor previews).
+pub fn load_character_with(
+    entry: &CharacterEntry,
+    manifest: CharacterManifest,
+) -> Option<LoadedCharacter> {
     let mut sprite_paths = HashMap::new();
-    for (key, rel_path, stem) in specs {
-        if let Some(full) = find_sprite_file(&entry.dir, rel_path, stem) {
-            sprite_paths.insert(*key, full);
+    for &(key, stem) in SpriteKey::ALL {
+        if let Some(full) = find_sprite_file(&entry.dir, manifest.sprites.path(key), stem) {
+            sprite_paths.insert(key, full);
         }
     }
 
@@ -685,7 +780,6 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
             tick: 0,
             idle: idle_pm,
             entries: HashMap::new(),
-            max_entries: DEFAULT_LRU_CAPACITY,
         }),
         #[cfg(target_os = "windows")]
         tray_rgba_64,
@@ -724,14 +818,14 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
             tick: 0,
             idle: pm,
             entries: HashMap::new(),
-            max_entries: DEFAULT_LRU_CAPACITY,
         }),
         #[cfg(target_os = "windows")]
         tray_rgba_64: None,
     }
 }
 
-fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option<PathBuf> {
+/// Resolves the image for a pose: configured path first, then the standard names.
+pub fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Option<PathBuf> {
     let direct = char_dir.join(configured_rel);
     if direct.is_file() {
         return Some(direct);
@@ -771,8 +865,8 @@ fn dyn_image_to_pixmap(dyn_img: image::DynamicImage, target_px: u32) -> Option<P
     rgba_to_pixmap(&rgba)
 }
 
-#[cfg(target_os = "windows")]
-fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
+/// Square 64x64 head crop used for tray and window icons.
+pub fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     let crop_x = (w as f32 * 0.13) as u32;
     let crop_y = (h as f32 * 0.05) as u32;
@@ -1061,6 +1155,50 @@ intro = ["Hello!"]
         assert_eq!(frame0.len(), 64);
         assert_eq!(frame1.len(), 64);
         assert!(ch.cached_sprite_count() <= 9);
+    }
+
+    #[test]
+    fn eco_preset_clamps_decode_size_cache_and_animation() {
+        use crate::config::PerformancePreset;
+        let eco = PerformanceConfig::default().with_preset(PerformancePreset::Eco);
+        let entry = CharacterEntry {
+            id: "drx-akali-elite".to_string(),
+            name: "DRX Akali (Elite)".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite"),
+        };
+        let ch = load_character(&entry).expect("pack should load");
+        let poses = &SpriteKey::ALL[1..12];
+
+        for &(key, _) in poses {
+            ch.with_sprite(key, 360, |pm| assert_eq!(pm.width(), 512));
+        }
+        assert_eq!(ch.cached_sprite_count(), 9);
+
+        for &(key, _) in poses {
+            ch.with_sprite_frame_configured(key, 0.0, 360, &eco, |pm| {
+                assert!(pm.width() <= 256 && pm.height() <= 256);
+            });
+            assert!(ch.cached_sprite_count() <= 1 + 4);
+        }
+
+        let frame = |t: f32, perf: &PerformanceConfig| {
+            ch.with_sprite_frame_configured(SpriteKey::Dance, t, 195, perf, |pm| pm.data().to_vec())
+        };
+        let step = 1.01 / ch.manifest.animations["dance"].fps;
+        assert_eq!(frame(0.0, &eco), frame(step, &eco));
+        let full = PerformanceConfig::default();
+        assert_ne!(frame(0.0, &full), frame(step, &full));
+    }
+
+    #[test]
+    fn every_pose_name_round_trips() {
+        for &(key, stem) in SpriteKey::ALL {
+            assert_eq!(SpriteKey::from_name(stem), Some(key));
+            assert_eq!(
+                CharacterSpritesConfig::default().path(key),
+                format!("sprites/{stem}.png")
+            );
+        }
     }
 
     #[test]

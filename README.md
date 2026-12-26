@@ -31,6 +31,32 @@ Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin re
 
 ---
 
+## Chibi Studio
+
+`ChibiStudio` es la app de escritorio para gestionar tus personajes. Ábrela con su ejecutable o desde el menú clic derecho del chibi (**Abrir Chibi Studio**).
+
+- **Galería**: activa, edita, importa y exporta personajes. Los cambios llegan en unos segundos al chibi en ejecución.
+- **Editor**: vista previa animada, datos, frases, imágenes por pose y animaciones de varios cuadros (`[animations]`).
+- **Creador**: convierte una carpeta de dibujos (`idle.png`, `wave.png`, `dance_1.png`…) en un personaje, con limpieza opcional de fondos blancos.
+- **Rendimiento y apariencia**: modo oscuro/claro, las 6 paletas y los límites de consumo.
+- **Bandeja del sistema**: al cerrar la ventana, Studio sigue en la bandeja sin consumir CPU. Usa **Salir completamente** para cerrarlo. Si el escritorio no tiene bandeja, cerrar la ventana termina la app; en Wayland sin XWayland, la ventana se minimiza.
+
+### Compartir personajes (`.chibipack`)
+Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml` y `sprites/` (máximo 64 archivos y 32 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
+
+### Perfiles de rendimiento
+
+| Perfil | FPS activo / reposo / siesta | Sprites | Caché | Partículas y animaciones | Actividad |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **Eco** | 30 / 12 / 8 | 256 px | 4 | No | 3 s |
+| **Balanceado** *(por defecto)* | 60 / 20 / 15 | 512 px | 8 | Sí | 1,2 s |
+| **Fluido** | 60 / 30 / 15 | 512 px | 12 | Sí | 0,8 s |
+
+### Actualizaciones
+La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza los ejecutables y reinicia Studio, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
+
+---
+
 ## Optimización de recursos (benchmarks reales `--release`)
 
 Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `fontdue` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
@@ -93,7 +119,7 @@ Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasi
 Requiere [Rust](https://rustup.rs/) (en Linux también `pkg-config`, X11/XCB, Wayland y `libxkbcommon`):
 
 ```bash
-cargo build --release
+cargo build --release --bins   # ChibiCompanion y ChibiStudio
 ```
 
 ### Releases automáticos con Rollback (GitHub Actions)
@@ -146,6 +172,11 @@ chibi-companion/
 │   ├── main.rs                        # Punto de entrada + comandos CLI (--prepare-sprites, --test-music)
 │   ├── calendar.rs                    # Monitor universal .ics (Google/Outlook/iCloud) + fechas locales
 │   ├── character.rs                   # Packs dinámicos, caché LRU lazy, escalado adaptativo e ícono de bandeja
+│   ├── bin/chibi_studio.rs            # Punto de entrada de Chibi Studio
+│   ├── studio/                        # Interfaz de Chibi Studio (egui): vistas, tema y bandeja
+│   ├── chibipack.rs                   # Formato .chibipack: exportación e importación validada
+│   ├── process.rs                     # Detección y lanzamiento entre ambos ejecutables
+│   ├── updater.rs, updater/           # Aviso de versiones nuevas y actualización verificada
 │   ├── chibi_link.rs                  # Conexión entre PCs E2EE (ChaCha20-Poly1305) + mensajes
 │   ├── config.rs                      # Preferencias persistentes multiplataforma (settings.json)
 │   ├── dialogs.rs                     # Diálogos nativos Win32 (Pomodoro, Calendario, Chibi Link)

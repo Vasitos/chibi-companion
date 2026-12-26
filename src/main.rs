@@ -1,12 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use chibi_companion::{
-    calendar, character, chibi_link, config, music, renderer, state, theme,
+    calendar, character, chibi_link, config, music, process, renderer, sprite_prep, state, theme, updater,
 };
 #[cfg(target_os = "windows")]
 mod dialogs;
 mod dnd;
-mod sprite_prep;
 mod startup;
 #[cfg(target_os = "windows")]
 mod themed_menu;
@@ -89,5 +88,8 @@ fn main() {
         }
     }
 
+    // Held until exit so Chibi Studio can tell that the companion is running.
+    updater::install::clean_old_version();
+    let _presence = process::mark_companion_running();
     window::run_app();
 }

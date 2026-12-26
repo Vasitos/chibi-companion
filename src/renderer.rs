@@ -103,7 +103,8 @@ impl Renderer {
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        character.with_sprite_frame(key, model.anim_time, model.settings.size, |src| {
+        let perf = &model.settings.performance;
+        character.with_sprite_frame_configured(key, model.anim_time, model.settings.size, perf, |src| {
             let scale_src_x = sprite_size / src.width() as f32;
             let scale_src_y = sprite_size / src.height() as f32;
 

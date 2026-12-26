@@ -1,10 +1,104 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
 use crate::theme::ThemeId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformancePreset {
+    Eco,
+    #[default]
+    Balanced,
+    Smooth,
+    Custom,
+}
+
+/// User-tunable resource limits. Out-of-range values from a hand-edited
+/// `settings.json` are clamped by the accessors below.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerformanceConfig {
+    pub preset: PerformancePreset,
+    pub active_fps: u32,
+    pub idle_fps: u32,
+    pub sleep_fps: u32,
+    pub max_sprite_px: u32,
+    pub sprite_cache_slots: usize,
+    pub particles_enabled: bool,
+    pub animations_enabled: bool,
+    pub activity_poll_ms: u64,
+}
+
+impl Default for PerformanceConfig {
+    fn default() -> Self {
+        Self {
+            preset: PerformancePreset::Balanced,
+            active_fps: 60,
+            idle_fps: 20,
+            sleep_fps: 15,
+            max_sprite_px: 512,
+            sprite_cache_slots: 8,
+            particles_enabled: true,
+            animations_enabled: true,
+            activity_poll_ms: 1200,
+        }
+    }
+}
+
+impl PerformanceConfig {
+    /// Applies `preset`; `Custom` keeps the current values as its starting point.
+    pub fn with_preset(&self, preset: PerformancePreset) -> Self {
+        match preset {
+            PerformancePreset::Balanced => Self::default(),
+            PerformancePreset::Eco => Self {
+                preset,
+                active_fps: 30,
+                idle_fps: 12,
+                sleep_fps: 8,
+                max_sprite_px: 256,
+                sprite_cache_slots: 4,
+                particles_enabled: false,
+                animations_enabled: false,
+                activity_poll_ms: 3000,
+            },
+            PerformancePreset::Smooth => Self {
+                preset,
+                active_fps: 60,
+                idle_fps: 30,
+                sleep_fps: 15,
+                max_sprite_px: 512,
+                sprite_cache_slots: 12,
+                particles_enabled: true,
+                animations_enabled: true,
+                activity_poll_ms: 800,
+            },
+            PerformancePreset::Custom => Self {
+                preset,
+                ..self.clone()
+            },
+        }
+    }
+
+    pub fn frame_ms(fps: u32) -> u32 {
+        1000 / fps.clamp(1, 240)
+    }
+
+    pub fn cache_slots(&self) -> usize {
+        self.sprite_cache_slots.clamp(1, 32)
+    }
+
+    pub fn sprite_px_cap(&self) -> u32 {
+        self.max_sprite_px.clamp(128, 512)
+    }
+
+    pub fn activity_poll(&self) -> Duration {
+        Duration::from_millis(self.activity_poll_ms.clamp(250, 60_000))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +120,10 @@ pub struct Settings {
     pub calendar_ics_urls: Vec<String>,
     pub calendar_custom_dates: Vec<CustomImportantDate>,
     pub chibi_link: LinkConfig,
+    pub performance: PerformanceConfig,
+    pub auto_check_updates: bool,
+    pub update_check_hours: u32,
+    pub dismissed_update_version: String,
 }
 
 impl Default for Settings {
@@ -48,6 +146,10 @@ impl Default for Settings {
             calendar_ics_urls: Vec::new(),
             calendar_custom_dates: Vec::new(),
             chibi_link: LinkConfig::default(),
+            performance: PerformanceConfig::default(),
+            auto_check_updates: true,
+            update_check_hours: 6,
+            dismissed_update_version: String::new(),
         }
     }
 }
@@ -101,19 +203,194 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let path = Self::settings_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<Settings>(&text) {
-                return cfg;
-            }
+        Self::load_from(&Self::settings_path()).unwrap_or_default()
+    }
+
+    /// Copies every field Chibi Studio owns, except the active character, which the
+    /// companion has to load first.
+    pub fn adopt_studio_fields(&mut self, fresh: &Settings) {
+        self.performance = fresh.performance.clone();
+        self.theme = fresh.theme;
+        self.auto_check_updates = fresh.auto_check_updates;
+        self.update_check_hours = fresh.update_check_hours;
+        self.dismissed_update_version = fresh.dismissed_update_version.clone();
+    }
+
+    /// `Err` when the file exists but cannot be read, so callers never replace
+    /// a user's settings with defaults by accident.
+    fn load_from(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.to_string()),
         }
-        Self::default()
     }
 
     pub fn save(&self) {
-        let path = Self::settings_path();
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, text);
+        let _ = self.save_to(&Self::settings_path());
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        write_atomic(path, text.as_bytes())
+    }
+
+    /// Re-reads `settings.json`, applies `edit` and saves it, so the Studio and the
+    /// companion can both change settings without undoing each other's fields.
+    pub fn update(edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+        Self::update_at(&Self::settings_path(), edit)
+    }
+
+    fn update_at(path: &Path, edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+        let mut settings =
+            Self::load_from(path).map_err(|e| format!("No se pudo leer settings.json: {e}"))?;
+        edit(&mut settings);
+        settings
+            .save_to(path)
+            .map_err(|e| format!("No se pudo guardar settings.json: {e}"))?;
+        Ok(settings)
+    }
+}
+
+/// Writes through a temporary file so readers never see a half-written document.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    // Resolve symlinks first: renaming would otherwise replace the link itself.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tmp = target.clone().into_os_string();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes)
+        .and_then(|_| fs::rename(&tmp, &target))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })
+}
+
+/// Lets a running companion notice changes made by Chibi Studio.
+/// shortcut: polls the file time every 2 s, so a companion menu change made within
+/// that window can overwrite a Studio change; use IPC if that ever matters.
+pub struct SettingsWatcher {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    next_check: Instant,
+}
+
+impl Default for SettingsWatcher {
+    fn default() -> Self {
+        Self::new(Settings::settings_path())
+    }
+}
+
+impl SettingsWatcher {
+    const INTERVAL: Duration = Duration::from_secs(2);
+
+    fn new(path: PathBuf) -> Self {
+        Self {
+            modified: file_time(&path),
+            path,
+            next_check: Instant::now() + Self::INTERVAL,
         }
+    }
+
+    /// Returns the new settings when the file changed since the last call.
+    pub fn poll(&mut self) -> Option<Settings> {
+        let now = Instant::now();
+        if now < self.next_check {
+            return None;
+        }
+        self.next_check = now + Self::INTERVAL;
+        self.check()
+    }
+
+    fn check(&mut self) -> Option<Settings> {
+        let modified = file_time(&self.path);
+        if modified.is_none() || modified == self.modified {
+            return None;
+        }
+        self.modified = modified;
+        Settings::load_from(&self.path).ok()
+    }
+}
+
+fn file_time(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeId;
+
+    fn temp_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("chibi_cfg_{}_{name}.json", std::process::id()))
+    }
+
+    #[test]
+    fn old_settings_without_performance_still_load() {
+        let cfg: Settings =
+            serde_json::from_str(r#"{"active_character":"rias","size":240}"#).unwrap();
+        assert_eq!(cfg.active_character, "rias");
+        assert_eq!(cfg.performance, PerformanceConfig::default());
+        assert!(cfg.auto_check_updates && cfg.update_check_hours == 6);
+    }
+
+    #[test]
+    fn presets_match_the_spec_and_custom_keeps_values() {
+        let eco = PerformanceConfig::default().with_preset(PerformancePreset::Eco);
+        assert_eq!((eco.active_fps, eco.idle_fps, eco.sleep_fps), (30, 12, 8));
+        assert!(!eco.particles_enabled && !eco.animations_enabled);
+        let custom = eco.with_preset(PerformancePreset::Custom);
+        assert_eq!(custom.preset, PerformancePreset::Custom);
+        assert_eq!(custom.active_fps, 30);
+        assert_eq!(
+            custom.with_preset(PerformancePreset::Balanced),
+            PerformanceConfig::default()
+        );
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        let cfg = PerformanceConfig {
+            max_sprite_px: 0,
+            sprite_cache_slots: 0,
+            activity_poll_ms: 0,
+            ..Default::default()
+        };
+        assert_eq!(PerformanceConfig::frame_ms(0), 1000);
+        assert_eq!(cfg.cache_slots(), 1);
+        assert_eq!(cfg.sprite_px_cap(), 128);
+        assert_eq!(cfg.activity_poll(), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn update_keeps_other_fields_and_refuses_broken_files() {
+        let path = temp_file("update");
+        fs::write(&path, r#"{"size":240}"#).unwrap();
+        let s = Settings::update_at(&path, |s| s.theme = ThemeId::Ocean).unwrap();
+        assert_eq!((s.size, s.theme), (240, ThemeId::Ocean));
+
+        fs::write(&path, "{broken").unwrap();
+        assert!(Settings::update_at(&path, |s| s.size = 1).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn watcher_reports_a_change_once() {
+        let path = temp_file("watch");
+        fs::write(&path, "{}").unwrap();
+        let mut w = SettingsWatcher::new(path.clone());
+        assert!(w.check().is_none());
+        fs::write(&path, r#"{"size":240}"#).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(w.check().map(|s| s.size), Some(240));
+        assert!(w.check().is_none());
+        let _ = fs::remove_file(&path);
     }
 }

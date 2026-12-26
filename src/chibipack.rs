@@ -1,0 +1,503 @@
+//! `.chibipack`: a single-file ZIP holding `pack_meta.json`, `character.toml` and
+//! `sprites/*.png|webp`. Packs come from strangers, so every import is validated
+//! completely in memory before anything touches the disk.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::character::CharacterManifest;
+use crate::config::write_atomic;
+
+pub const EXTENSION: &str = "chibipack";
+const FORMAT_VERSION: u32 = 1;
+const MAX_ENTRIES: usize = 64;
+const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_PX: u32 = 4096;
+const META: &str = "pack_meta.json";
+const MANIFEST: &str = "character.toml";
+const IDLE: &str = "sprites/idle.png";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackMeta {
+    pub format_version: u32,
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub sprite_count: usize,
+    pub sha256: String,
+}
+
+/// Archive path -> contents, sorted so the digest does not depend on ZIP order.
+type PackFiles = BTreeMap<String, Vec<u8>>;
+
+/// Writes the pack in `char_dir` to `out_path`. Images outside `sprites/` and other
+/// file types are left out.
+pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, String> {
+    let id = char_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let mut files = PackFiles::new();
+    let toml = fs::read(char_dir.join(MANIFEST))
+        .map_err(|e| format!("No se pudo leer character.toml: {e}"))?;
+    files.insert(MANIFEST.to_string(), toml);
+
+    let dir = fs::read_dir(char_dir.join("sprites"))
+        .map_err(|e| format!("No se pudo leer la carpeta sprites/: {e}"))?;
+    for entry in dir {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = format!("sprites/{}", entry.file_name().to_string_lossy());
+        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if is_file && is_image_name(&name) {
+            let bytes = fs::read(entry.path()).map_err(|e| format!("{name}: {e}"))?;
+            files.insert(name, bytes);
+        }
+    }
+
+    let manifest = validate_files(&files)?;
+    let meta = PackMeta {
+        format_version: FORMAT_VERSION,
+        id: id.to_string(),
+        name: manifest.name,
+        author: manifest.author,
+        version: manifest.version,
+        sprite_count: files.len() - 1,
+        sha256: digest(&files),
+    };
+    validate_id(&meta.id)?;
+    write_atomic(out_path, &build_zip(&meta, &files)?)
+        .map_err(|e| format!("No se pudo guardar el .chibipack: {e}"))?;
+    Ok(meta)
+}
+
+/// Installs a pack under `characters_dir`. An existing character is never replaced:
+/// the new one gets a numbered id, returned in [`PackMeta::id`].
+pub fn import_chibipack(pack_path: &Path, characters_dir: &Path) -> Result<PackMeta, String> {
+    let (mut meta, files) = read_pack(pack_path)?;
+
+    let staging = characters_dir.join(format!(".import-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    let installed = write_files(&staging, &files).and_then(|_| {
+        let base = meta.id.clone();
+        let mut n = 2;
+        while characters_dir.join(&meta.id).exists() {
+            meta.id = format!("{base}-{n}");
+            n += 1;
+        }
+        fs::rename(&staging, characters_dir.join(&meta.id))
+    });
+    if let Err(e) = installed {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "No se pudo instalar en {}: {e}",
+            characters_dir.display()
+        ));
+    }
+    Ok(meta)
+}
+
+/// Ids become folder names, so only portable characters are allowed.
+pub fn validate_id(id: &str) -> Result<(), String> {
+    let ok = id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "ID no válido «{id}»: usa letras, números, guiones (máx. 64)"
+        ))
+    }
+}
+
+fn write_files(root: &Path, files: &PackFiles) -> std::io::Result<()> {
+    fs::create_dir_all(root.join("sprites"))?;
+    for (name, bytes) in files {
+        fs::write(root.join(name), bytes)?;
+    }
+    Ok(())
+}
+
+fn build_zip(meta: &PackMeta, files: &PackFiles) -> Result<Vec<u8>, String> {
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut add = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        zip.start_file(name, options).map_err(|e| e.to_string())?;
+        zip.write_all(bytes).map_err(|e| e.to_string())
+    };
+    add(
+        META,
+        &serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?,
+    )?;
+    for (name, bytes) in files {
+        add(name, bytes)?;
+    }
+    zip.finish()
+        .map(Cursor::into_inner)
+        .map_err(|e| e.to_string())
+}
+
+fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
+    let file = fs::File::open(pack_path).map_err(|e| format!("No se pudo abrir: {e}"))?;
+    let mut zip = ZipArchive::new(file).map_err(|e| format!("No es un .chibipack válido: {e}"))?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(format!("Demasiados archivos (máximo {MAX_ENTRIES})"));
+    }
+
+    let mut meta: Option<PackMeta> = None;
+    let mut files = PackFiles::new();
+    let mut budget = MAX_TOTAL_BYTES;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().to_string();
+        if entry.is_symlink() {
+            return Err(format!("Enlace simbólico no permitido: {name}"));
+        }
+        if entry.is_dir() && name == "sprites/" {
+            continue;
+        }
+        if name != META && name != MANIFEST && !is_image_name(&name) {
+            return Err(format!("Archivo no permitido en el pack: {name}"));
+        }
+        // Count real bytes: the size declared in the ZIP header cannot be trusted.
+        let mut bytes = Vec::new();
+        entry
+            .take(budget + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        budget = budget
+            .checked_sub(bytes.len() as u64)
+            .ok_or("El pack supera 32 MiB descomprimido")?;
+        if name == META {
+            let parsed =
+                serde_json::from_slice(&bytes).map_err(|e| format!("pack_meta.json: {e}"))?;
+            meta = Some(parsed);
+        } else {
+            files.insert(name, bytes);
+        }
+    }
+
+    let meta = meta.ok_or("Falta pack_meta.json")?;
+    if meta.format_version != FORMAT_VERSION {
+        return Err(format!(
+            "Versión de formato {} no compatible",
+            meta.format_version
+        ));
+    }
+    validate_id(&meta.id)?;
+    if !meta.sha256.eq_ignore_ascii_case(&digest(&files)) {
+        return Err("El pack está dañado: la firma SHA-256 no coincide".to_string());
+    }
+    validate_files(&files)?;
+    if meta.sprite_count != files.len() - 1 {
+        return Err("El número de sprites no coincide con pack_meta.json".to_string());
+    }
+    Ok((meta, files))
+}
+
+/// Rules shared by export and import, so every exported pack can be imported back.
+fn validate_files(files: &PackFiles) -> Result<CharacterManifest, String> {
+    // +1 accounts for pack_meta.json.
+    if files.len() + 1 > MAX_ENTRIES {
+        return Err(format!("Demasiados archivos (máximo {MAX_ENTRIES})"));
+    }
+    // Leaves room for pack_meta.json inside the total limit.
+    let total: u64 = files.values().map(|b| b.len() as u64).sum();
+    if total + 64 * 1024 > MAX_TOTAL_BYTES {
+        return Err("El pack supera 32 MiB descomprimido".to_string());
+    }
+    if !files.contains_key(IDLE) {
+        return Err("Falta el sprite obligatorio sprites/idle.png".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (name, bytes) in files.iter().filter(|(n, _)| n.as_str() != MANIFEST) {
+        // Windows and macOS would silently merge names that differ only in case.
+        if !seen.insert(name.to_lowercase()) {
+            return Err(format!("Nombre de sprite repetido: {name}"));
+        }
+        let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?
+            .into_dimensions()
+            .map_err(|e| format!("Imagen no válida {name}: {e}"))?;
+        if w > MAX_IMAGE_PX || h > MAX_IMAGE_PX {
+            return Err(format!("Imagen demasiado grande: {name} ({w}×{h})"));
+        }
+    }
+
+    let toml = files.get(MANIFEST).ok_or("Falta character.toml")?;
+    let toml = std::str::from_utf8(toml).map_err(|e| format!("character.toml: {e}"))?;
+    let manifest: CharacterManifest =
+        toml::from_str(toml).map_err(|e| format!("character.toml no válido: {e}"))?;
+    let sprites = crate::character::SpriteKey::ALL
+        .iter()
+        .map(|(key, _)| manifest.sprites.path(*key));
+    let frames = manifest
+        .animations
+        .values()
+        .flat_map(|a| a.frames.iter().map(String::as_str));
+    if let Some(bad) = sprites.chain(frames).find(|p| !is_inside_pack(p)) {
+        return Err(format!("Ruta no permitida en character.toml: {bad}"));
+    }
+    Ok(manifest)
+}
+
+/// Rejects paths that would make the loader read outside the character folder,
+/// including Windows drive and network (`\\server`) forms on every OS.
+fn is_inside_pack(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains(['\\', ':', '\0'])
+        && !path.split('/').any(|part| part == "..")
+}
+
+/// `sprites/<name>.png|webp`, with no nesting and only portable characters.
+fn is_image_name(name: &str) -> bool {
+    let Some(file) = name.strip_prefix("sprites/") else {
+        return false;
+    };
+    let lower = file.to_ascii_lowercase();
+    !file.starts_with('.')
+        && (lower.ends_with(".png") || lower.ends_with(".webp"))
+        && file
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')'))
+}
+
+fn digest(files: &PackFiles) -> String {
+    let mut hash = Sha256::new();
+    for (name, bytes) in files {
+        // Lengths keep "ab"+"c" and "a"+"bc" from hashing the same.
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("chibipack_{}_{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("characters")).unwrap();
+            Self(dir)
+        }
+        fn characters(&self) -> PathBuf {
+            self.0.join("characters")
+        }
+        fn pack(&self) -> PathBuf {
+            self.0.join("test.chibipack")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(w, h, image::Rgba([9, 9, 9, 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    fn valid_files() -> PackFiles {
+        PackFiles::from([
+            (MANIFEST.to_string(), b"name = \"Demo\"".to_vec()),
+            (IDLE.to_string(), png(8, 8)),
+        ])
+    }
+
+    /// Signs `files` correctly, so only the rule under test can reject the pack.
+    fn write_pack(dir: &TempDir, files: &PackFiles) {
+        let meta = PackMeta {
+            format_version: 1,
+            id: "demo".into(),
+            name: "Demo".into(),
+            author: String::new(),
+            version: "1".into(),
+            sprite_count: files.len().saturating_sub(1),
+            sha256: digest(files),
+        };
+        fs::write(dir.pack(), build_zip(&meta, files).unwrap()).unwrap();
+    }
+
+    fn import_error(dir: &TempDir) -> String {
+        let err = import_chibipack(&dir.pack(), &dir.characters()).unwrap_err();
+        let leftovers = fs::read_dir(dir.characters()).unwrap().count();
+        assert_eq!(leftovers, 0, "a rejected pack must not leave files behind");
+        err
+    }
+
+    #[test]
+    fn akali_pack_round_trips() {
+        let dir = TempDir::new("akali");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
+        let exported = export_chibipack(&src, &dir.pack()).unwrap();
+        assert_eq!(exported.id, "drx-akali-elite");
+        assert_eq!(exported.sprite_count, 26);
+
+        let imported = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        assert_eq!(imported, exported);
+        let out = dir.characters().join("drx-akali-elite");
+        for file in [MANIFEST, IDLE, "sprites/dance_2.png"] {
+            assert_eq!(
+                fs::read(src.join(file)).unwrap(),
+                fs::read(out.join(file)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn every_bundled_character_can_be_shared() {
+        let dir = TempDir::new("bundled");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters");
+        for entry in crate::character::discover_characters(&root) {
+            export_chibipack(&entry.dir, &dir.pack())
+                .unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+        }
+    }
+
+    #[test]
+    fn importing_twice_keeps_the_existing_character() {
+        let dir = TempDir::new("twice");
+        write_pack(&dir, &valid_files());
+        let first = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        fs::write(dir.characters().join("demo/character.toml"), "name='mine'").unwrap();
+        let second = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        assert_eq!((first.id.as_str(), second.id.as_str()), ("demo", "demo-2"));
+        assert_eq!(
+            fs::read_to_string(dir.characters().join("demo/character.toml")).unwrap(),
+            "name='mine'"
+        );
+    }
+
+    #[test]
+    fn rejects_zip_slip_and_unexpected_paths() {
+        for (i, bad) in [
+            "../evil.png",
+            "sprites/../../evil.png",
+            "/etc/evil.png",
+            "C:\\evil.png",
+            "sprites\\..\\evil.png",
+            "sprites/sub/evil.png",
+            "sprites/run.sh",
+            "evil.exe",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let dir = TempDir::new(&format!("slip{i}"));
+            let mut files = valid_files();
+            files.insert(bad.to_string(), png(8, 8));
+            write_pack(&dir, &files);
+            assert!(import_error(&dir).contains("no permitido"), "{bad}");
+            assert!(!dir.0.join("evil.png").exists());
+        }
+    }
+
+    #[test]
+    fn rejects_symlinks() {
+        let dir = TempDir::new("symlink");
+        let mut zip = ZipWriter::new(fs::File::create(dir.pack()).unwrap());
+        zip.add_symlink(
+            "sprites/idle.png",
+            "/etc/passwd",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert!(import_error(&dir).contains("simbólico"));
+    }
+
+    #[test]
+    fn rejects_corrupted_contents() {
+        let dir = TempDir::new("sha");
+        let files = valid_files();
+        let mut meta = PackMeta {
+            format_version: 1,
+            id: "demo".into(),
+            name: "Demo".into(),
+            author: String::new(),
+            version: "1".into(),
+            sprite_count: 1,
+            sha256: digest(&files),
+        };
+        let mut tampered = files.clone();
+        tampered.insert(IDLE.to_string(), png(9, 9));
+        fs::write(dir.pack(), build_zip(&meta, &tampered).unwrap()).unwrap();
+        assert!(import_error(&dir).contains("SHA-256"));
+
+        meta.sha256 = String::new();
+        fs::write(dir.pack(), build_zip(&meta, &files).unwrap()).unwrap();
+        assert!(import_error(&dir).contains("SHA-256"));
+    }
+
+    #[test]
+    fn rejects_missing_idle_bad_toml_and_escaping_manifest_paths() {
+        let dir = TempDir::new("content");
+        let mut files = valid_files();
+        files.remove(IDLE);
+        write_pack(&dir, &files);
+        assert!(import_error(&dir).contains("idle.png"));
+
+        for toml in [
+            "name = ",
+            "[sprites]\nwave = \"../../secret.png\"",
+            "[sprites]\nwave = \"\\\\\\\\server\\\\share.png\"",
+            "[animations.dance]\nframes = [\"/etc/x.png\"]",
+        ] {
+            let mut files = valid_files();
+            files.insert(MANIFEST.to_string(), toml.as_bytes().to_vec());
+            write_pack(&dir, &files);
+            assert!(import_error(&dir).contains("character.toml"), "{toml}");
+        }
+    }
+
+    #[test]
+    fn rejects_too_many_entries_and_zip_bombs() {
+        let dir = TempDir::new("limits");
+        let mut files = valid_files();
+        for i in 0..64 {
+            files.insert(format!("sprites/p{i}.png"), png(8, 8));
+        }
+        write_pack(&dir, &files);
+        assert!(import_error(&dir).contains("Demasiados"));
+
+        let mut files = valid_files();
+        files.insert("sprites/bomb.png".into(), vec![0; 33 * 1024 * 1024]);
+        write_pack(&dir, &files);
+        assert!(fs::metadata(dir.pack()).unwrap().len() < 1024 * 1024);
+        assert!(import_error(&dir).contains("32 MiB"));
+    }
+
+    #[test]
+    fn rejects_unsafe_ids() {
+        for id in ["", "..", "_template", "a/b", "a b", ".hidden", "ñ"] {
+            assert!(validate_id(id).is_err(), "{id:?}");
+        }
+        assert!(validate_id("drx-akali_2").is_ok());
+    }
+}

@@ -6,7 +6,8 @@ use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
 use crate::character::{CharacterManifest, HighDropReaction, SpriteKey};
-use crate::config::Settings;
+use crate::config::{PerformanceConfig, Settings};
+use crate::updater::{choose_announcer, Announcer};
 use crate::music::{ActivityKind, ActivityStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,7 +304,8 @@ impl CompanionModel {
         self.visual_opacity <= 0.002 && self.state != CompanionState::IntroWave
     }
 
-    /// Adaptive frame interval in milliseconds:
+    /// Adaptive frame interval in milliseconds, taken from `settings.performance`
+    /// (values below are the `Balanced` preset):
     /// - `250` ms (4 Hz) when visually hidden
     /// - `66` ms (~15 FPS) during calm `Sleep` (ignoring gentle ambient tilt and `Zzz` particles)
     /// - `50` ms (~20 FPS) during calm resting/activity states (`Idle`, `SittingIdle`, `Relax`,
@@ -316,6 +318,9 @@ impl CompanionModel {
             return 250;
         }
 
+        let perf = &self.settings.performance;
+        let active = PerformanceConfig::frame_ms(perf.active_fps);
+
         let stopwatch_running =
             self.study_mode == StudyTimerMode::Stopwatch && self.study_running;
         let bubble_fading = self.bubble_timer > 0.0 && self.bubble_timer < 0.5;
@@ -324,7 +329,7 @@ impl CompanionModel {
             || self.slide_offset_y.abs() > 0.2;
 
         if has_transient_motion || stopwatch_running || bubble_fading {
-            return 16;
+            return active;
         }
 
         match self.state {
@@ -332,9 +337,9 @@ impl CompanionModel {
                 let has_non_zzz_particles =
                     self.particles.iter().any(|p| p.kind != ParticleKind::Zzz);
                 if has_non_zzz_particles {
-                    16
+                    active
                 } else {
-                    66
+                    PerformanceConfig::frame_ms(perf.sleep_fps)
                 }
             }
             CompanionState::Idle
@@ -346,9 +351,9 @@ impl CompanionModel {
             | CompanionState::Peeking
             | CompanionState::Studying => {
                 if !self.particles.is_empty() {
-                    16
+                    active
                 } else {
-                    50
+                    PerformanceConfig::frame_ms(perf.idle_fps)
                 }
             }
             CompanionState::Music
@@ -369,7 +374,7 @@ impl CompanionModel {
             | CompanionState::Dance
             | CompanionState::Drag
             | CompanionState::Fall
-            | CompanionState::HardLand => 16,
+            | CompanionState::HardLand => active,
         }
     }
 
@@ -405,6 +410,14 @@ impl CompanionModel {
         self.bubble_timer = duration;
         self.trigger_squash(0.90, 1.12);
         self.spawn_burst(burst, 5);
+    }
+
+    /// The character announces a new release, unless the user chose to ignore it.
+    pub fn announce_update(&mut self, tag: &str) {
+        if choose_announcer(tag, &self.settings.dismissed_update_version, true) == Announcer::Chibi {
+            let text = format!("¡Nueva versión {tag} disponible!");
+            self.show_important_bubble(&text, 8.0, ParticleKind::Sparkle);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1717,6 +1730,9 @@ impl CompanionModel {
     }
 
     pub fn spawn_burst(&mut self, kind: ParticleKind, count: usize) {
+        if !self.settings.performance.particles_enabled {
+            return;
+        }
         let mut rng = rand::thread_rng();
         let cx = self.window_width() as f32 * 0.5;
         let top_y = self.pad_top as f32 + self.settings.size as f32 * 0.22;
@@ -2016,6 +2032,57 @@ mod tests {
             model.tick(0.016, area, &idle_act, &manifest);
         }
         assert_eq!(model.recommended_frame_interval_ms(), 16);
+    }
+
+    #[test]
+    fn chibi_announces_updates_unless_dismissed() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let settings = Settings {
+            dismissed_update_version: "v4.0.0".to_string(),
+            ..Settings::default()
+        };
+        let mut model = CompanionModel::new(settings, area, &CharacterManifest::default());
+        model.bubble_text.clear();
+        model.announce_update("v4.0.0");
+        assert!(model.bubble_text.is_empty());
+        model.announce_update("v4.1.0");
+        assert_eq!(model.bubble_text, "¡Nueva versión v4.1.0 disponible!");
+    }
+
+    #[test]
+    fn eco_preset_disables_particles_and_caps_frame_rate() {
+        use crate::config::PerformancePreset;
+        let manifest = CharacterManifest::default();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut settings = Settings::default();
+        settings.performance = settings.performance.with_preset(PerformancePreset::Eco);
+        let mut model = CompanionModel::new(settings, area, &manifest);
+        assert_eq!(model.recommended_frame_interval_ms(), 1000 / 30);
+        model.spawn_burst(ParticleKind::Heart, 8);
+        assert!(model.particles.is_empty());
+
+        for (state, fps) in [(CompanionState::Idle, 12), (CompanionState::Sleep, 8)] {
+            model.enter_state(state, 999.0, area);
+            for _ in 0..40 {
+                model.tick(0.05, area, &ActivityStatus::default(), &manifest);
+            }
+            assert_eq!(model.state, state);
+            assert_eq!(model.recommended_frame_interval_ms(), 1000 / fps);
+        }
+
+        model.settings.performance.particles_enabled = true;
+        model.spawn_burst(ParticleKind::Heart, 8);
+        assert_eq!(model.particles.len(), 8);
     }
 
     #[test]
