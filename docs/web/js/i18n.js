@@ -369,7 +369,7 @@ export const STRINGS = {
     archDetails: {
       catalog: { title: '1. Vasitos/chibi-extensions (Catálogo independiente)', body: 'Personajes (.chibipack), temas (.chibitheme), sonidos (.chibisound) y plugins (.chibiext) viven en un repositorio propio. Cada push publica el catálogo SHA-256 en ~15 segundos sin recompilar la app en Rust.' },
       manifest: { title: '2. Manifest & Contribution Points (extension.toml)', body: 'Cada plugin declara su identidad, versión mínima, comandos y reglas en TOML puro sin ejecutar código nativo. Fácil de auditar y 100 % multiplataforma.' },
-      events: { title: '3. Activation Events (Carga perezosa)', body: 'Los plugins permanecen inactivos (0 CPU) hasta que ocurre un evento real: on_activity:gaming, on_activity:studying, on_pomodoro_finish, on_interval:<min> o un comando manual.' },
+      events: { title: '3. Activation Events (Carga perezosa)', body: 'Los plugins permanecen inactivos (0 CPU) hasta que ocurre un evento real: on_activity:gaming, on_activity:studying, on_pomodoro_finish, on_interval:<min>, on_time:<HH:MM-HH:MM>, on_date:<MM-DD>, on_birthday o un comando manual.' },
       sandbox: { title: '4. Capability Sandbox (PluginHost)', body: 'Cada acción emitida (Say, SetPose, SpawnParticles, PlaySound, SpawnToy) se valida contra capabilities = [...]. Si el plugin intenta algo que no declaró, el Host la descarta en silencio.' },
       engine: { title: '5. Companion Engine (Núcleo aislado)', body: 'CompanionModel y tiny-skia solo reciben acciones aprobadas. Un plugin mal configurado nunca puede bloquear la interfaz, tocar archivos del usuario ni tumbar la chibi.' },
     },
@@ -694,7 +694,7 @@ export const STRINGS = {
     archDetails: {
       catalog: { title: '1. Vasitos/chibi-extensions (Decoupled Catalog)', body: 'Characters (.chibipack), themes (.chibitheme), sound packs (.chibisound) and plugins (.chibiext) live in a dedicated repo. Each push publishes the SHA-256 catalog in ~15 seconds without rebuilding the Rust app.' },
       manifest: { title: '2. Manifest & Contribution Points (extension.toml)', body: 'Every plugin declares its metadata, min_app_version, commands, and rules in plain TOML with zero arbitrary native code — easy to audit and 100% cross-platform.' },
-      events: { title: '3. Activation Events (Lazy Activation)', body: 'Plugins stay completely dormant (0 CPU) until a matching event occurs: on_activity:gaming, on_activity:studying, on_pomodoro_finish, on_interval:<mins>, or a user command.' },
+      events: { title: '3. Activation Events (Lazy Activation)', body: 'Plugins stay completely dormant (0 CPU) until a matching event occurs: on_activity:gaming, on_activity:studying, on_pomodoro_finish, on_interval:<mins>, on_time:<HH:MM-HH:MM>, on_date:<MM-DD>, on_birthday, or a user command.' },
       sandbox: { title: '4. Capability Sandbox (PluginHost)', body: 'Every emitted action (Say, SetPose, SpawnParticles, PlaySound, SpawnToy) is checked against capabilities = [...]. Undeclared actions are dropped before reaching the companion.' },
       engine: { title: '5. Companion Engine (Isolated Core)', body: 'CompanionModel and tiny-skia only execute approved actions. A misconfigured plugin can never freeze the UI, touch user files, or crash your chibi.' },
     },
@@ -1110,7 +1110,7 @@ export const STRINGS = {
     archDetails: {
       catalog: { title: '1. Vasitos/chibi-extensions（独立カタログ）', body: 'キャラ（.chibipack）・テーマ（.chibitheme）・サウンド（.chibisound）・プラグイン（.chibiext）を専用リポジトリで管理。pushから約15秒でSHA-256付きカタログを公開し、Rust本体の再ビルドは不要です。' },
       manifest: { title: '2. マニフェスト＆コントリビューション（extension.toml）', body: 'メタデータ・最小アプリバージョン・コマンド・ルールを純粋なTOMLで宣言。ネイティブコードを実行しないため監査が容易で全OS共通で動作します。' },
-      events: { title: '3. Activation Events（遅延起動）', body: 'on_activity:gaming、on_activity:studying、on_pomodoro_finish、on_interval:<分> などの該当イベントが起きるまで完全に待機し、CPUを消費しません。' },
+      events: { title: '3. Activation Events（遅延起動）', body: 'on_activity:gaming、on_activity:studying、on_pomodoro_finish、on_interval:<分>、on_time:<HH:MM-HH:MM>、on_date:<MM-DD>、on_birthday などの該当イベントが起きるまで完全に待機し、CPUを消費しません。' },
       sandbox: { title: '4. Capability Sandbox（PluginHost）', body: 'プラグインが出力したアクション（Say / SetPose / SpawnParticles / PlaySound / SpawnToy）を capabilities = [...] と照合し、未宣言の操作を確実に遮断します。' },
       engine: { title: '5. Companion Engine（分離コア）', body: 'CompanionModel と tiny-skia は承認済みアクションのみを実行。設定ミスのプラグインでもUIを固めたり本体をクラッシュさせたりしません。' },
     },

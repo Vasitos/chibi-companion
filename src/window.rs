@@ -125,6 +125,8 @@ const CMD_LINK_FORGET: u32 = 198;
 
 const CMD_TOY_BALL: u32 = 199;
 const CMD_TOY_COOKIE: u32 = 200;
+const CMD_TOY_YARN: u32 = 210;
+const CMD_TOY_WATERING_CAN: u32 = 211;
 
 const CMD_THEME_BASE: u32 = 500;
 const CMD_SOUND_PRESET_BASE: u32 = 600;
@@ -135,6 +137,7 @@ const CMD_SOUND_VOL_75: u32 = 613;
 const CMD_SOUND_VOL_100: u32 = 614;
 const CMD_PEER_COME_HERE: u32 = 620;
 const CMD_PACE_BASE: u32 = 650;
+const CMD_PLUGIN_BASE: u32 = 700;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -642,10 +645,8 @@ unsafe fn on_tick() {
                     area,
                     announce_enabled,
                 );
-                if ev.reaction == "toy_ball" {
-                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
-                } else if ev.reaction == "toy_cookie" {
-                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
+                    rt.model.spawn_toy(kind, area);
                 }
                 if is_chat && !rt.model.should_dnd() {
                     play_event_sound(
@@ -975,14 +976,23 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 rt.available_characters.clone(),
                 rt.link.is_connected(),
                 rt.link.peer_status(),
+                rt.model.plugins.menu_commands().to_vec(),
             )
         })
     });
-    let (settings, study_mode, study_running, active_id, chars, link_connected, peer_status) =
-        match snap {
-            Some(v) => v,
-            None => return,
-        };
+    let (
+        settings,
+        study_mode,
+        study_running,
+        active_id,
+        chars,
+        link_connected,
+        peer_status,
+        plugin_commands,
+    ) = match snap {
+        Some(v) => v,
+        None => return,
+    };
 
     let palette = settings.theme.palette();
     let mb = ThemedMenuBuilder::begin(palette);
@@ -1191,6 +1201,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
     // Toys & Mini-interactions submenu
     mb.add_item(toys_menu, CMD_TOY_BALL, tr("Lanzar pelotita"), false);
     mb.add_item(toys_menu, CMD_TOY_COOKIE, tr("Lanzar galleta"), false);
+    mb.add_item(toys_menu, CMD_TOY_YARN, tr("Lanzar ovillo"), false);
+    mb.add_item(toys_menu, CMD_TOY_WATERING_CAN, tr("Lanzar regadera"), false);
 
     // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
     mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
@@ -1246,6 +1258,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_submenu(menu, link_menu, tr("Chibi Link (Conectar otro PC)"));
     mb.add_submenu(menu, gestures, tr("Gestos y acciones"));
     mb.add_submenu(menu, toys_menu, tr("Juguetes y juegos"));
+    if !plugin_commands.is_empty() {
+        let plugins_menu = mb.create_submenu();
+        for (idx, plugin_cmd) in plugin_commands.iter().enumerate() {
+            mb.add_item(plugins_menu, CMD_PLUGIN_BASE + idx as u32, &plugin_cmd.label, false);
+        }
+        mb.add_submenu(menu, plugins_menu, tr("Plugins"));
+    }
     mb.add_separator(menu);
 
     mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, tr("Detectar música"), settings.auto_music);
@@ -1663,6 +1682,11 @@ unsafe fn handle_menu_command(cmd: u32) {
                 return;
             }
 
+            let plugin_idx = cmd.wrapping_sub(CMD_PLUGIN_BASE) as usize;
+            if let Some(plugin_cmd) = rt.model.plugins.menu_commands().get(plugin_idx).cloned() {
+                rt.model.run_plugin_command(&plugin_cmd, area);
+                return;
+            }
             if (CMD_PACE_BASE..CMD_PACE_BASE + ActionPace::ALL.len() as u32).contains(&cmd) {
                 let idx = (cmd - CMD_PACE_BASE) as usize;
                 if let Some(&pace) = ActionPace::ALL.get(idx) {
@@ -1771,28 +1795,22 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.say_custom(tr("Conexión anterior olvidada"), 2.6);
                 }
 
-                CMD_TOY_BALL => {
-                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                CMD_TOY_BALL | CMD_TOY_COOKIE | CMD_TOY_YARN | CMD_TOY_WATERING_CAN => {
+                    let kind = match cmd {
+                        CMD_TOY_BALL => crate::state::ToyKind::Ball,
+                        CMD_TOY_COOKIE => crate::state::ToyKind::Cookie,
+                        CMD_TOY_YARN => crate::state::ToyKind::Yarn,
+                        _ => crate::state::ToyKind::WateringCan,
+                    };
+                    rt.model.spawn_toy(kind, area);
                     if rt.peer_model.visible {
-                        rt.peer_model.react_to_toy(crate::state::ToyKind::Ball);
+                        rt.peer_model.react_to_toy(kind);
                     }
                     if rt.link.is_connected() {
                         let act = rt.model.current_activity_label().to_string();
                         let st = rt.model.link_state_key().to_string();
                         rt.link
-                            .send_reaction("toy_ball", &act, &rt.character.id, &st);
-                    }
-                }
-                CMD_TOY_COOKIE => {
-                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
-                    if rt.peer_model.visible {
-                        rt.peer_model.react_to_toy(crate::state::ToyKind::Cookie);
-                    }
-                    if rt.link.is_connected() {
-                        let act = rt.model.current_activity_label().to_string();
-                        let st = rt.model.link_state_key().to_string();
-                        rt.link
-                            .send_reaction("toy_cookie", &act, &rt.character.id, &st);
+                            .send_reaction(kind.reaction(), &act, &rt.character.id, &st);
                     }
                 }
 

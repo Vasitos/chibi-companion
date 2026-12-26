@@ -5,26 +5,29 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Inicio automático al encender el PC activado por defecto y configurable en cualquier momento desde Chibi Studio → Ajustes.",
-  "Tour guiado interactivo y saltable en Chibi Studio para conocer galería, extensiones, creador, Chibi Link y atajos en segundos.",
-  "Atajos de teclado personalizables en Windows, Linux y macOS (pelotita, galleta, cambio de personaje, baile, Pomodoro y Studio).",
-  "Juguetes sincronizados en Chibi Link y grupos: al lanzar una pelotita o galleta, todos los chibis conectados interactúan."
+  "Dos juguetes nuevos: un ovillo que rueda y una regadera para cuidar las plantitas. También se comparten por Chibi Link.",
+  "Los plugins ya pueden saludarte según la hora, en fechas especiales y en tu cumpleaños (ponlo en Chibi Studio, en Extensiones, Módulos). Prueba Saludos por Hora, Kiku Jardinera y Espía de Chats desde Extensiones.",
+  "Akali se ve mucho mejor: rehicimos el recorte de todas sus poses, con ropa, pelo y bordes completos.",
+  "Rias recuperó las medias y el encaje de la falda que faltaban en algunas poses.",
+  "El calendario usa ahora tu hora local en Linux y macOS (antes podía mostrar eventos con la hora corrida)."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Start on PC boot is now enabled by default and toggleable anytime from Chibi Studio → Settings.",
-  "Skippable interactive guided tour in Chibi Studio covering Gallery, Extensions, Creator, Chibi Link, and Shortcuts.",
-  "Customizable keyboard shortcuts across Windows, Linux, and macOS (ball, cookie, switch character, dance, Pomodoro, and Studio).",
-  "Shared toys in Chibi Link & groups: tossing a ball or cookie lets every connected chibi join in."
+  "Two new toys: a rolling yarn ball and a watering can for the plants. They are shared over Chibi Link too.",
+  "Plugins can now greet you by time of day, on special dates and on your birthday (set it in Chibi Studio, under Extensions, Modules). Try Saludos por Hora, Kiku Jardinera and Espía de Chats from Extensions.",
+  "Akali looks much better: every pose was cut out again, with complete clothes, hair and edges.",
+  "Rias got back the socks and skirt lace that were missing in some poses.",
+  "The calendar now uses your local time on Linux and macOS (events could show at a shifted time before)."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "PC起動時の自動起動がデフォルトで有効になり、Chibi Studio → 設定からいつでも切り替えられるようになりました。",
-  "ギャラリー・拡張機能・作成・Chibi Link・ショートカットをすぐ学べるスキップ可能なガイドツアーを追加しました。",
-  "Windows・Linux・macOS対応のカスタムショートカット（ボール、クッキー、キャラ切替、ダンス、ポモドーロ、Studio）を追加。",
-  "Chibi Link・グループのおもちゃ同期：ボールやクッキーを投げるとつながっている全員のちびが一緒に反応します。"
+  "新しいおもちゃが2つ：転がる毛糸玉と、お花に水をあげるじょうろ。Chibi Link でも一緒に遊べます。",
+  "プラグインが時間帯や特別な日、誕生日（Chibi Studio の拡張機能「モジュール」で設定）に合わせてあいさつできるようになりました。拡張機能から Saludos por Hora、Kiku Jardinera、Espía de Chats を試してみてください。",
+  "アカリの見た目を大幅に改善：全ポーズを切り抜き直し、服・髪・輪郭がきれいになりました。",
+  "リアスの一部ポーズで欠けていた靴下とスカートのレースを直しました。",
+  "Linux と macOS のカレンダーが現地時間で表示されるようになりました（以前は時刻がずれることがありました）。"
 ]

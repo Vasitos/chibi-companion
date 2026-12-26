@@ -11,6 +11,7 @@ use tiny_skia::{
 use crate::character::CharacterEntry;
 use crate::config::ActionPace;
 use crate::i18n::{tr, trf};
+use chibi_companion::plugin_host::PluginMenuCommand;
 use crate::renderer::TextFont;
 use crate::sound::AlarmSoundPreset;
 use crate::state::{CompanionState, StudyTimerMode};
@@ -31,6 +32,7 @@ pub enum MenuPage {
     Sounds,
     Gestures,
     Toys,
+    Plugins,
     ChibiLink,
     Settings,
     Pace,
@@ -52,6 +54,7 @@ pub enum MenuAction {
     SelectSound(AlarmSoundPreset),
     TriggerGesture(CompanionState, bool),
     SpawnToy(crate::state::ToyKind),
+    RunPluginCommand(PluginMenuCommand),
     SetSize(i32),
     SetActionPace(ActionPace),
     ToggleAutoMusic,
@@ -104,6 +107,7 @@ pub struct MenuSnapshot<'a> {
     pub link_connected: bool,
     pub link_has_saved: bool,
     pub link_peer_name: &'a str,
+    pub plugin_commands: &'a [PluginMenuCommand],
 }
 
 pub struct UnixContextMenu {
@@ -167,6 +171,7 @@ impl UnixContextMenu {
             MenuPage::Sounds => tr("Sonidos y alarmas"),
             MenuPage::Gestures => tr("Gestos y poses"),
             MenuPage::Toys => tr("Juguetes y juegos"),
+            MenuPage::Plugins => tr("Plugins"),
             MenuPage::ChibiLink => "Chibi Link",
             MenuPage::Settings => tr("Ajustes"),
             MenuPage::Pace => tr("Ritmo de acciones"),
@@ -179,7 +184,7 @@ impl UnixContextMenu {
             MenuPage::Root => {
                 let char_label = truncate_label(snap.active_character_name, 14);
                 let theme_label = truncate_label(snap.active_theme.display_name(), 13);
-                vec![
+                let mut items = vec![
                     MenuItem {
                         label: trf("Personaje: {0}", &[&char_label]),
                         active: false,
@@ -261,7 +266,21 @@ impl UnixContextMenu {
                         danger: true,
                         effect: ItemEffect::Action(MenuAction::Quit),
                     },
-                ]
+                ];
+                if !snap.plugin_commands.is_empty() {
+                    let after_toys = 7;
+                    items.insert(
+                        after_toys,
+                        MenuItem {
+                            label: tr("Plugins").to_string(),
+                            active: false,
+                            submenu: true,
+                            danger: false,
+                            effect: ItemEffect::Navigate(MenuPage::Plugins),
+                        },
+                    );
+                }
+                items
             }
             MenuPage::Characters => {
                 let mut items = vec![back_item()];
@@ -373,25 +392,24 @@ impl UnixContextMenu {
                 }
                 items
             }
-            MenuPage::Toys => vec![
-                back_item(),
-                MenuItem {
-                    label: tr("Lanzar pelotita").to_string(),
+            MenuPage::Toys => std::iter::once(back_item())
+                .chain(crate::state::ToyKind::ALL.into_iter().map(|kind| MenuItem {
+                    label: kind.menu_label().to_string(),
                     active: false,
                     submenu: false,
                     danger: false,
-                    effect: ItemEffect::Action(MenuAction::SpawnToy(crate::state::ToyKind::Ball)),
-                },
-                MenuItem {
-                    label: tr("Lanzar galleta").to_string(),
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(kind)),
+                }))
+                .collect(),
+            MenuPage::Plugins => std::iter::once(back_item())
+                .chain(snap.plugin_commands.iter().map(|cmd| MenuItem {
+                    label: truncate_label(&cmd.label, 26),
                     active: false,
                     submenu: false,
                     danger: false,
-                    effect: ItemEffect::Action(MenuAction::SpawnToy(
-                        crate::state::ToyKind::Cookie,
-                    )),
-                },
-            ],
+                    effect: ItemEffect::Action(MenuAction::RunPluginCommand(cmd.clone())),
+                }))
+                .collect(),
             MenuPage::Gestures => vec![
                 back_item(),
                 MenuItem {
@@ -992,6 +1010,7 @@ mod tests {
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
+            plugin_commands: &[],
         };
         let mut menu = UnixContextMenu::new();
         menu.toggle(347.0, 323.0);
@@ -1018,6 +1037,48 @@ mod tests {
     }
 
     #[test]
+    fn plugin_commands_get_their_own_page() {
+        let chars = sample_chars();
+        let commands = [PluginMenuCommand {
+            plugin_id: "p".into(),
+            command_id: "hi".into(),
+            label: "Hi".into(),
+        }];
+        let snap = MenuSnapshot {
+            characters: &chars,
+            active_character_id: "rias",
+            active_character_name: "Rias",
+            active_theme: ThemeId::Dark,
+            active_sound: AlarmSoundPreset::Chime,
+            active_pace: ActionPace::Normal,
+            study_mode: StudyTimerMode::Off,
+            study_running: false,
+            pomodoro_dnd: true,
+            auto_music: true,
+            auto_activity: true,
+            auto_move: true,
+            show_bubbles: true,
+            size_px: 120,
+            gravity: true,
+            autostart: false,
+            link_connected: false,
+            link_has_saved: false,
+            link_peer_name: "",
+            plugin_commands: &commands,
+        };
+        let mut menu = UnixContextMenu::new();
+        let root = menu.build_items(&snap);
+        assert_eq!(root.len(), 12);
+        assert!(matches!(root[6].effect, ItemEffect::Navigate(MenuPage::Toys)));
+        assert!(matches!(root[7].effect, ItemEffect::Navigate(MenuPage::Plugins)));
+        menu.page = MenuPage::Plugins;
+        assert!(matches!(
+            &menu.build_items(&snap)[1].effect,
+            ItemEffect::Action(MenuAction::RunPluginCommand(c)) if c == &commands[0]
+        ));
+    }
+
+    #[test]
     fn studio_and_quit_stay_reachable_on_the_smallest_companion() {
         let chars = sample_chars();
         let snap = MenuSnapshot {
@@ -1040,6 +1101,7 @@ mod tests {
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
+            plugin_commands: &[],
         };
         for (from_end, expected) in [(3, MenuAction::OpenStudio), (1, MenuAction::Quit)] {
             let mut menu = UnixContextMenu::new();
@@ -1075,6 +1137,7 @@ mod tests {
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
+            plugin_commands: &[],
         };
         let mut menu = UnixContextMenu::new();
         menu.toggle(347.0, 323.0);
@@ -1111,6 +1174,7 @@ mod tests {
             link_connected: true,
             link_has_saved: true,
             link_peer_name: "Lenis",
+            plugin_commands: &[],
         };
         let mut menu = UnixContextMenu::new();
         menu.toggle(347.0, 323.0);

@@ -298,6 +298,8 @@ pub struct Settings {
     pub toys_enabled: bool,
     /// Active `.chibiext` plugin IDs (Microkernel Extension Host).
     pub enabled_plugins: Vec<String>,
+    /// User's birthday as `(month, day)` for `on_birthday` plugin rules. Never leaves this PC.
+    pub birthday: Option<(u32, u32)>,
     /// User-configurable single-key shortcuts when the companion window has focus.
     pub shortcuts: ShortcutConfig,
     /// Whether the user has completed or dismissed the welcome nickname prompt for Chibi Peer.
@@ -350,6 +352,7 @@ impl Default for Settings {
             weather: WeatherConfig::default(),
             toys_enabled: true,
             enabled_plugins: Vec::new(),
+            birthday: None,
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
             tour_done: false,
@@ -446,6 +449,7 @@ impl Settings {
         self.weather = fresh.weather.clone();
         self.toys_enabled = fresh.toys_enabled;
         self.enabled_plugins = fresh.enabled_plugins.clone();
+        self.birthday = fresh.birthday;
         self.shortcuts = fresh.shortcuts.clone();
         self.action_pace = fresh.action_pace;
         self.alarm_sound = fresh.alarm_sound;

@@ -30,8 +30,17 @@ pub fn apply_theme(
     apply_fonts(ctx, custom_font, include_japanese);
 }
 
-fn apply_fonts(ctx: &egui::Context, custom_font: Option<Vec<u8>>, include_japanese: bool) {
+/// egui's default proportional fonts lack symbols such as "→"; its monospace font has them.
+fn base_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+        prop.push("Hack".into());
+    }
+    fonts
+}
+
+fn apply_fonts(ctx: &egui::Context, custom_font: Option<Vec<u8>>, include_japanese: bool) {
+    let mut fonts = base_fonts();
     if let Some(bytes) = custom_font {
         fonts
             .font_data
@@ -84,7 +93,7 @@ pub fn needs_japanese_font(ctx: &egui::Context) -> bool {
 /// Lets every text show Japanese, such as a character's name, whatever the language is.
 pub fn add_japanese_font(ctx: &egui::Context) {
     let Some(font) = cjk_font() else { return };
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = base_fonts();
     let data = FontData::from_static(font).into();
     fonts.font_data.insert("japanese".into(), data);
     for names in fonts.families.values_mut() {
@@ -200,6 +209,16 @@ pub fn success(p: &ThemePalette) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_text_can_draw_arrows() {
+        let ctx = egui::Context::default();
+        apply_fonts(&ctx, None, false);
+        let font = FontId::new(14.0, FontFamily::Proportional);
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(ctx.fonts(|f| f.has_glyph(&font, '→')));
+        });
+    }
     use chibi_companion::theme::ThemeId;
 
     #[test]

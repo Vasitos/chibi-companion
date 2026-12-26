@@ -54,7 +54,7 @@ fn is_leap_year(y: i32) -> bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-fn days_in_month(y: i32, m: u32) -> u32 {
+pub fn days_in_month(y: i32, m: u32) -> u32 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -100,7 +100,7 @@ fn civil_from_days(z: i64) -> SimpleDate {
 }
 
 /// Current local `(date, hour, minute)` and local UTC offset in seconds.
-fn local_now_and_offset() -> (SimpleDate, u32, u32, i64) {
+pub(crate) fn local_now_and_offset() -> (SimpleDate, u32, u32, i64) {
     let utc_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -127,9 +127,19 @@ fn local_now_and_offset() -> (SimpleDate, u32, u32, i64) {
 
     #[cfg(not(target_os = "windows"))]
     {
-        let days = utc_secs.div_euclid(86400);
-        let rem = utc_secs.rem_euclid(86400) as u32;
-        (civil_from_days(days), rem / 3600, (rem % 3600) / 60, 0)
+        let t = utc_secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // On failure `tm` stays zeroed: offset 0, i.e. plain UTC.
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        let offset = tm.tm_gmtoff as i64;
+        let local = utc_secs + offset;
+        let rem = local.rem_euclid(86400) as u32;
+        (
+            civil_from_days(local.div_euclid(86400)),
+            rem / 3600,
+            (rem % 3600) / 60,
+            offset,
+        )
     }
 }
 

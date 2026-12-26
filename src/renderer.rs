@@ -1116,6 +1116,65 @@ fn draw_desktop_toy(
                 }
             }
         }
+        crate::state::ToyKind::Yarn => {
+            fill.set_color(Color::from_rgba8(176, 140, 232, a));
+            pixmap.fill_path(&circle, &fill, FillRule::Winding, Transform::identity(), None);
+            // Rolls with the ball, so the strands turn as it moves.
+            let roll = Transform::from_rotate_at((toy.x / r).to_degrees(), toy.x, toy.y);
+            let mut strand = Paint::default();
+            strand.anti_alias = true;
+            strand.set_color(Color::from_rgba8(118, 82, 178, a));
+            let mut pb = PathBuilder::new();
+            for k in [-0.45, 0.0, 0.45] {
+                pb.move_to(toy.x - r * 0.80, toy.y + r * k);
+                pb.quad_to(toy.x, toy.y + r * (k - 0.42), toy.x + r * 0.80, toy.y + r * k);
+            }
+            if let Some(strands) = pb.finish() {
+                let st = Stroke {
+                    width: 1.4,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&strands, &strand, &st, roll, None);
+            }
+        }
+        crate::state::ToyKind::WateringCan => {
+            fill.set_color(Color::from_rgba8(110, 196, 158, a));
+            let (x, y) = (toy.x, toy.y);
+            let mut pb = PathBuilder::new();
+            // Spout, then body
+            pb.move_to(x + r * 0.40, y + r * 0.45);
+            pb.line_to(x + r * 1.05, y - r * 0.55);
+            pb.line_to(x + r * 1.30, y - r * 0.35);
+            pb.line_to(x + r * 0.50, y + r * 0.85);
+            pb.close();
+            pb.move_to(x - r * 0.55, y - r * 0.35);
+            pb.line_to(x + r * 0.50, y - r * 0.35);
+            pb.line_to(x + r * 0.62, y + r * 0.95);
+            pb.line_to(x - r * 0.67, y + r * 0.95);
+            pb.close();
+            let mut handle = PathBuilder::new();
+            handle.move_to(x + r * 0.35, y - r * 0.35);
+            handle.cubic_to(
+                x + r * 0.10,
+                y - r * 1.30,
+                x - r * 1.60,
+                y - r * 0.70,
+                x - r * 0.62,
+                y + r * 0.50,
+            );
+            let st = Stroke {
+                width: 1.8,
+                ..Default::default()
+            };
+            if let Some(handle) = handle.finish() {
+                pixmap.stroke_path(&handle, &outline, &st, Transform::identity(), None);
+            }
+            if let Some(can) = pb.finish() {
+                pixmap.stroke_path(&can, &outline, &st, Transform::identity(), None);
+                pixmap.fill_path(&can, &fill, FillRule::Winding, Transform::identity(), None);
+            }
+            return;
+        }
     }
     let st = Stroke {
         width: 1.8,

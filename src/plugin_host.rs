@@ -4,7 +4,8 @@
 //! - **Contribution Points** (`extension.toml`): commands, event rules, and metadata declared
 //!   without executing arbitrary native code.
 //! - **Activation Events**: plugins stay dormant (0 CPU) until a matching event fires
-//!   (`on_startup`, `on_activity:*`, `on_pomodoro_finish`, `on_interval:<mins>`, `on_command:<id>`).
+//!   (`on_startup`, `on_activity:*`, `on_pomodoro_finish`, `on_interval:<mins>`,
+//!   `on_time:<HH:MM-HH:MM>`, `on_date:<MM-DD>`, `on_birthday`, `on_command:<id>`).
 //! - **Capability Sandbox**: every emitted `PluginAction` is checked against the plugin's
 //!   declared `capabilities` before the companion applies it.
 //! - **Zero extra dependencies**: pure Rust, 100% cross-platform (Windows, Linux, macOS).
@@ -18,12 +19,17 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
+use crate::calendar::{local_now_and_offset, SimpleDate};
 use crate::i18n::{tr, trf};
 use crate::music::ActivityKind;
 use crate::state::{CompanionState, ParticleKind, ToyKind};
 
 pub const EXTENSION: &str = "chibiext";
 const MAX_PLUGIN_ZIP_BYTES: u64 = 2 * 1024 * 1024;
+/// How often `on_time` / `on_date` rules look at the clock.
+const CLOCK_CHECK_SECS: f32 = 10.0;
+/// Menu entries from all plugins together, so the context menu stays usable.
+const MAX_MENU_COMMANDS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,11 +70,14 @@ pub struct PluginContributions {
 pub struct PluginRule {
     /// Event trigger: `"on_startup"`, `"on_activity:gaming"`, `"on_activity:studying"`,
     /// `"on_activity:music"`, `"on_activity:watching"`, `"on_activity:chatting"`,
-    /// `"on_pomodoro_finish"`, `"on_interval:30"`, `"on_command:my_cmd"`.
+    /// `"on_pomodoro_finish"`, `"on_interval:30"`, `"on_command:my_cmd"`,
+    /// `"on_time:06:00-11:59"` (once per window, local time, may cross midnight),
+    /// `"on_date:12-25"` (once that day, every year), `"on_birthday"` (the
+    /// date set in Chibi Studio). These three ignore `cooldown_secs`.
     pub on: String,
     /// Minimum seconds between two firings of this rule (prevents spam).
     pub cooldown_secs: f32,
-    /// Optional pose name (`"wave"`, `"happy"`, `"dance"`, `"drinking"`, `"relax"`, `"jump"`, `"wink"`, `"snack"`, `"surprised"`).
+    /// Optional pose name (`"wave"`, `"happy"`, `"dance"`, `"drinking"`, `"relax"`, `"jump"`, `"wink"`, `"snack"`, `"surprised"`, `"shy"`, `"pout"`, `"curious"`).
     pub pose: Option<String>,
     /// Optional pose duration in seconds.
     pub pose_secs: f32,
@@ -82,7 +91,7 @@ pub struct PluginRule {
     pub particle_count: usize,
     /// Play a gentle ping sound when triggered.
     pub play_sound: bool,
-    /// Optional toy to toss (`"ball"` or `"cookie"`).
+    /// Optional toy to toss (`"ball"`, `"cookie"`, `"yarn"` or `"watering_can"`).
     pub spawn_toy: Option<String>,
 }
 
@@ -150,7 +159,12 @@ pub struct InstalledPlugin {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginEvent {
     Startup,
-    Tick { clock_dt: f32, suppress: bool },
+    Tick {
+        clock_dt: f32,
+        suppress: bool,
+        /// `(month, day)` from the user's settings.
+        birthday: Option<(u32, u32)>,
+    },
     ActivityChanged(ActivityKind),
     PomodoroFinished,
     Command(String),
@@ -165,10 +179,21 @@ pub enum PluginAction {
     SpawnToy(ToyKind),
 }
 
+/// Menu entry contributed by an enabled plugin (`[[contributes.commands]]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMenuCommand {
+    pub plugin_id: String,
+    pub command_id: String,
+    pub label: String,
+}
+
 /// Core Microkernel trait implemented by declarative `.chibiext` plugins (and future native/WASM hosts).
 pub trait ChibiPlugin: Send {
     fn id(&self) -> &str;
     fn capabilities(&self) -> &[PluginCapability];
+    fn commands(&self) -> &[PluginCommandContribution] {
+        &[]
+    }
     fn handle_event(&mut self, event: &PluginEvent) -> Vec<PluginAction>;
 }
 
@@ -176,6 +201,9 @@ struct DeclarativePlugin {
     manifest: PluginManifest,
     cooldowns: Vec<f32>,
     interval_elapsed: Vec<f32>,
+    /// Day (epoch days) of the last `on_time` / `on_date` firing of each rule.
+    last_day: Vec<Option<i64>>,
+    clock_check: f32,
 }
 
 impl DeclarativePlugin {
@@ -185,7 +213,27 @@ impl DeclarativePlugin {
             manifest,
             cooldowns: vec![0.0; n],
             interval_elapsed: vec![0.0; n],
+            last_day: vec![None; n],
+            clock_check: 0.0,
         }
+    }
+
+    /// Fires the `on_time` / `on_date` / `on_birthday` rules that are due and have not fired in this window yet.
+    fn fire_scheduled(
+        &mut self,
+        today: SimpleDate,
+        minute: u32,
+        birthday: Option<(u32, u32)>,
+    ) -> Vec<PluginAction> {
+        let mut out = Vec::new();
+        for (idx, rule) in self.manifest.rules.iter().enumerate() {
+            let due = scheduled_day(&rule.on, today, minute, birthday);
+            if due.is_some() && due != self.last_day[idx] {
+                self.last_day[idx] = due;
+                out.extend(self.emit_rule(rule));
+            }
+        }
+        out
     }
 
     fn emit_rule(&self, rule: &PluginRule) -> Vec<PluginAction> {
@@ -220,10 +268,12 @@ impl DeclarativePlugin {
             actions.push(PluginAction::PlaySound);
         }
         if let Some(ref toy) = rule.spawn_toy {
-            match toy.trim().to_ascii_lowercase().as_str() {
-                "ball" => actions.push(PluginAction::SpawnToy(ToyKind::Ball)),
-                "cookie" => actions.push(PluginAction::SpawnToy(ToyKind::Cookie)),
-                _ => {}
+            let toy = toy.trim();
+            if let Some(kind) = ToyKind::ALL
+                .into_iter()
+                .find(|k| k.id().eq_ignore_ascii_case(toy))
+            {
+                actions.push(PluginAction::SpawnToy(kind));
             }
         }
         actions
@@ -239,10 +289,18 @@ impl ChibiPlugin for DeclarativePlugin {
         &self.manifest.capabilities
     }
 
+    fn commands(&self) -> &[PluginCommandContribution] {
+        &self.manifest.contributes.commands
+    }
+
     fn handle_event(&mut self, event: &PluginEvent) -> Vec<PluginAction> {
         let mut out = Vec::new();
         match event {
-            PluginEvent::Tick { clock_dt, suppress } => {
+            PluginEvent::Tick {
+                clock_dt,
+                suppress,
+                birthday,
+            } => {
                 for cd in &mut self.cooldowns {
                     *cd = (*cd - *clock_dt).max(0.0);
                 }
@@ -264,6 +322,12 @@ impl ChibiPlugin for DeclarativePlugin {
                             }
                         }
                     }
+                }
+                self.clock_check -= *clock_dt;
+                if self.clock_check <= 0.0 {
+                    self.clock_check = CLOCK_CHECK_SECS;
+                    let (today, hour, min, _) = local_now_and_offset();
+                    out.extend(self.fire_scheduled(today, hour * 60 + min, *birthday));
                 }
             }
             _ => {
@@ -302,14 +366,18 @@ impl ChibiPlugin for DeclarativePlugin {
 /// Manages active plugins, routes events, and enforces capability permissions.
 pub struct PluginHost {
     plugins: Vec<Box<dyn ChibiPlugin>>,
+    menu_commands: Vec<PluginMenuCommand>,
     last_activity: ActivityKind,
+    startup_pending: bool,
 }
 
 impl Default for PluginHost {
     fn default() -> Self {
         Self {
             plugins: Vec::new(),
+            menu_commands: Vec::new(),
             last_activity: ActivityKind::None,
+            startup_pending: true,
         }
     }
 }
@@ -323,6 +391,7 @@ impl PluginHost {
 
     pub fn reload(&mut self, root: &Path, enabled_ids: &[String]) {
         self.plugins.clear();
+        self.menu_commands.clear();
         if enabled_ids.is_empty() {
             return;
         }
@@ -333,6 +402,40 @@ impl PluginHost {
                     .push(Box::new(DeclarativePlugin::new(inst.manifest)));
             }
         }
+        self.menu_commands = self.collect_menu_commands();
+    }
+
+    fn collect_menu_commands(&self) -> Vec<PluginMenuCommand> {
+        self.plugins
+            .iter()
+            .filter(|p| p.capabilities().contains(&PluginCapability::Menu))
+            .flat_map(|p| p.commands().iter().map(move |c| (p.id(), c)))
+            .filter(|(_, c)| !c.id.trim().is_empty() && !c.label.trim().is_empty())
+            .take(MAX_MENU_COMMANDS)
+            .map(|(plugin_id, c)| PluginMenuCommand {
+                plugin_id: plugin_id.to_string(),
+                command_id: c.id.trim().to_string(),
+                label: c.label.trim().to_string(),
+            })
+            .collect()
+    }
+
+    pub fn menu_commands(&self) -> &[PluginMenuCommand] {
+        &self.menu_commands
+    }
+
+    /// Runs a menu command in the plugin that contributed it, and only there.
+    pub fn run_command(&mut self, command: &PluginMenuCommand) -> Vec<PluginAction> {
+        let event = PluginEvent::Command(command.command_id.clone());
+        self.dispatch_where(&event, |p| p.id() == command.plugin_id)
+    }
+
+    /// `on_startup` rules, once per app launch.
+    pub fn startup(&mut self) -> Vec<PluginAction> {
+        if !std::mem::take(&mut self.startup_pending) {
+            return Vec::new();
+        }
+        self.dispatch(&PluginEvent::Startup)
     }
 
     pub fn active_count(&self) -> usize {
@@ -340,11 +443,16 @@ impl PluginHost {
     }
 
     pub fn dispatch(&mut self, event: &PluginEvent) -> Vec<PluginAction> {
-        if self.plugins.is_empty() {
-            return Vec::new();
-        }
+        self.dispatch_where(event, |_| true)
+    }
+
+    fn dispatch_where(
+        &mut self,
+        event: &PluginEvent,
+        target: impl Fn(&dyn ChibiPlugin) -> bool,
+    ) -> Vec<PluginAction> {
         let mut approved = Vec::new();
-        for plugin in &mut self.plugins {
+        for plugin in self.plugins.iter_mut().filter(|p| target(p.as_ref())) {
             let caps = plugin.capabilities().to_vec();
             for action in plugin.handle_event(event) {
                 if action_allowed(&action, &caps) {
@@ -364,6 +472,44 @@ impl PluginHost {
         }
         Vec::new()
     }
+}
+
+/// Day on which the current `on_time:HH:MM-HH:MM` window started, or today for a matching
+/// `on_date:MM-DD` / `on_birthday`; `None` when the rule is not due now (or is not a scheduled rule).
+fn scheduled_day(
+    on: &str,
+    today: SimpleDate,
+    minute: u32,
+    birthday: Option<(u32, u32)>,
+) -> Option<i64> {
+    let day = today.to_epoch_days();
+    if on.trim() == "on_birthday" {
+        let (m, d) = birthday?;
+        // Feb 29 is celebrated on Feb 28 in common years
+        let date = SimpleDate::from_ymd(today.year, m, d)
+            .or_else(|| SimpleDate::from_ymd(today.year, 2, 28))?;
+        return (date == today).then_some(day);
+    }
+    if let Some(date) = on.strip_prefix("on_date:") {
+        let (m, d) = date.trim().split_once('-')?;
+        return (m.parse() == Ok(today.month) && d.parse() == Ok(today.day)).then_some(day);
+    }
+    let (from, to) = on.strip_prefix("on_time:")?.split_once('-')?;
+    let (from, to) = (parse_minute(from)?, parse_minute(to)?);
+    if from <= to {
+        (from..=to).contains(&minute).then_some(day)
+    } else if minute >= from {
+        Some(day)
+    } else {
+        // Past midnight: the window belongs to yesterday
+        (minute <= to).then_some(day - 1)
+    }
+}
+
+fn parse_minute(hhmm: &str) -> Option<u32> {
+    let (h, m) = hhmm.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 fn action_allowed(action: &PluginAction, caps: &[PluginCapability]) -> bool {
@@ -390,6 +536,7 @@ fn parse_pose_state(pose: &str) -> Option<CompanionState> {
         "surprised" => Some(CompanionState::Surprised),
         "shy" => Some(CompanionState::Shy),
         "pout" => Some(CompanionState::Pout),
+        "curious" => Some(CompanionState::Curious),
         _ => None,
     }
 }
@@ -567,13 +714,112 @@ mod tests {
         assert!(host
             .dispatch(&PluginEvent::Tick {
                 clock_dt: 65.0,
-                suppress: true
+                suppress: true,
+                birthday: None,
             })
             .is_empty());
         let actions = host.dispatch(&PluginEvent::Tick {
             clock_dt: 65.0,
             suppress: false,
+            birthday: None,
         });
         assert_eq!(actions.len(), 2);
+    }
+
+    #[test]
+    fn scheduled_rules_fire_once_per_window_and_day() {
+        let rule = |on: &str| PluginRule {
+            on: on.into(),
+            phrases: vec!["x".into()],
+            ..Default::default()
+        };
+        let mut p = DeclarativePlugin::new(PluginManifest {
+            rules: vec![
+                rule("on_time:06:00-11:59"),
+                rule("on_time:23:30-04:00"),
+                rule("on_date:12-25"),
+                rule("on_time:99:00-xx"),
+                rule("on_birthday"),
+            ],
+            ..Default::default()
+        });
+        let day = |d| SimpleDate::from_ymd(2026, 12, d).unwrap();
+        let mut fired = |d, h: u32, m: u32| p.fire_scheduled(day(d), h * 60 + m, Some((12, 27))).len();
+        assert_eq!(fired(23, 5, 59), 0);
+        assert_eq!(fired(23, 6, 0), 1);
+        assert_eq!(fired(23, 11, 59), 0);
+        assert_eq!(fired(23, 23, 40), 1);
+        assert_eq!(fired(24, 1, 0), 0); // same night, after midnight
+        assert_eq!(fired(24, 9, 0), 1);
+        assert_eq!(fired(25, 1, 0), 2); // a new night + Christmas
+        assert_eq!(fired(25, 15, 0), 0);
+        assert_eq!(fired(27, 15, 0), 1);
+        assert_eq!(fired(27, 16, 0), 0);
+
+        let leap = Some((2, 29));
+        let feb28 = |y| SimpleDate::from_ymd(y, 2, 28).unwrap();
+        assert!(scheduled_day("on_birthday", feb28(2027), 0, leap).is_some());
+        assert!(scheduled_day("on_birthday", feb28(2028), 0, leap).is_none());
+        assert!(scheduled_day("on_birthday", feb28(2027), 0, None).is_none());
+    }
+
+    #[test]
+    fn every_toy_can_be_tossed_by_a_plugin() {
+        for (name, kind) in [
+            ("ball", ToyKind::Ball),
+            ("cookie", ToyKind::Cookie),
+            ("yarn", ToyKind::Yarn),
+            ("watering_can", ToyKind::WateringCan),
+        ] {
+            let rule = PluginRule {
+                spawn_toy: Some(name.into()),
+                ..Default::default()
+            };
+            let p = DeclarativePlugin::new(PluginManifest::default());
+            assert_eq!(p.emit_rule(&rule), vec![PluginAction::SpawnToy(kind)]);
+            assert_eq!(ToyKind::from_reaction(kind.reaction()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn startup_fires_once_and_menu_commands_reach_only_their_plugin() {
+        let plugin = |id: &str, caps: Vec<PluginCapability>| {
+            Box::new(DeclarativePlugin::new(PluginManifest {
+                id: id.into(),
+                capabilities: caps,
+                contributes: PluginContributions {
+                    commands: vec![PluginCommandContribution {
+                        id: "hi".into(),
+                        label: format!("Hi {id}"),
+                    }],
+                },
+                rules: ["on_startup", "on_command:hi"]
+                    .map(|on| PluginRule {
+                        on: on.into(),
+                        phrases: vec![format!("{id} {on}")],
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            })) as Box<dyn ChibiPlugin>
+        };
+        let mut host = PluginHost::default();
+        host.plugins = vec![
+            plugin("a", vec![PluginCapability::Bubbles, PluginCapability::Menu]),
+            plugin("b", vec![PluginCapability::Bubbles, PluginCapability::Menu]),
+            plugin("no-menu", vec![PluginCapability::Bubbles]),
+        ];
+        host.menu_commands = host.collect_menu_commands();
+
+        assert_eq!(host.startup().len(), 3);
+        assert!(host.startup().is_empty());
+
+        let labels: Vec<_> = host.menu_commands().iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Hi a", "Hi b"]);
+        let b = host.menu_commands()[1].clone();
+        assert!(matches!(
+            host.run_command(&b).as_slice(),
+            [PluginAction::Say { text, .. }] if text == "b on_command:hi"
+        ));
     }
 }

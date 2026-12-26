@@ -325,6 +325,14 @@ impl PeerChibiModel {
                     trf("¡{0} compartió galletas!", &[&self.name]),
                     ParticleKind::Heart,
                 ),
+                "toy_yarn" => (
+                    trf("¡{0} lanzó un ovillo!", &[&self.name]),
+                    ParticleKind::Heart,
+                ),
+                "toy_watering_can" => (
+                    trf("¡{0} trajo la regadera!", &[&self.name]),
+                    ParticleKind::Sparkle,
+                ),
                 _ => (trf("{0} te saluda 👋", &[&self.name]), ParticleKind::Sparkle),
             };
             self.bubble_text = msg;
@@ -573,6 +581,7 @@ impl PeerChibiModel {
             "drinking" => SpriteKey::Drinking,
             "snack" => SpriteKey::Snack,
             "relax" => SpriteKey::Relax,
+            "curious" => SpriteKey::Curious,
             "sitting_idle" => SpriteKey::SittingIdle,
             "walk" => SpriteKey::Walk,
             "run" => SpriteKey::Run,
@@ -596,6 +605,8 @@ impl PeerChibiModel {
         let (msg, pkind) = match kind {
             crate::state::ToyKind::Ball => (tr("¡Pásala para acá!"), ParticleKind::Sparkle),
             crate::state::ToyKind::Cookie => (tr("¡Yo también quiero galleta!"), ParticleKind::Heart),
+            crate::state::ToyKind::Yarn => (tr("¡Desenrédalo conmigo!"), ParticleKind::Heart),
+            crate::state::ToyKind::WateringCan => (tr("¡Las flores te lo agradecen!"), ParticleKind::Sparkle),
         };
         self.bubble_text = msg.to_string();
         self.bubble_timer = 4.2;

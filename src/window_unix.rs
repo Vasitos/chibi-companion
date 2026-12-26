@@ -115,6 +115,7 @@ fn build_menu_snapshot<'a>(
         link_connected: link.is_connected(),
         link_has_saved: model.settings.chibi_link.has_saved_connection(),
         link_peer_name: peer_name,
+        plugin_commands: model.plugins.menu_commands(),
     }
 }
 
@@ -471,20 +472,17 @@ impl UnixApp {
                 self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
                 self.model.settings.save();
             }
+            MenuAction::RunPluginCommand(cmd) => self.model.run_plugin_command(&cmd, area),
             MenuAction::SpawnToy(kind) => {
                 self.model.spawn_toy(kind, area);
                 if self.peer_model.visible {
                     self.peer_model.react_to_toy(kind);
                 }
                 if self.link.is_connected() {
-                    let rx = match kind {
-                        crate::state::ToyKind::Ball => "toy_ball",
-                        crate::state::ToyKind::Cookie => "toy_cookie",
-                    };
                     let act = self.model.current_activity_label().to_string();
                     let st = self.model.link_state_key().to_string();
                     self.link
-                        .send_reaction(rx, &act, &self.character.id, &st);
+                        .send_reaction(kind.reaction(), &act, &self.character.id, &st);
                 }
             }
             MenuAction::TriggerGesture(st, say) => {
@@ -1363,10 +1361,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     area,
                     announce_enabled,
                 );
-                if ev.reaction == "toy_ball" {
-                    self.model.spawn_toy(crate::state::ToyKind::Ball, area);
-                } else if ev.reaction == "toy_cookie" {
-                    self.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
+                    self.model.spawn_toy(kind, area);
                 }
                 if is_chat && !self.model.should_dnd() {
                     play_event_sound(

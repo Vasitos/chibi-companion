@@ -10,7 +10,7 @@ use crate::config::{ActionPace, PerformanceConfig, Settings};
 use crate::i18n::{self, tr, trf};
 use crate::updater::{choose_announcer, Announcer};
 use crate::music::{ActivityKind, ActivityStatus};
-use crate::plugin_host::{PluginAction, PluginEvent, PluginHost};
+use crate::plugin_host::{PluginAction, PluginEvent, PluginHost, PluginMenuCommand};
 use crate::weather::{WeatherAlertKind, WeatherKind};
 use crate::wellness::{WellnessKind, WellnessTracker};
 
@@ -34,6 +34,7 @@ pub enum CompanionState {
     Dance,
     Sleep,
     Relax,
+    Curious,
     Drinking,
     Snack,
     Music,
@@ -83,6 +84,40 @@ pub enum ParticleKind {
 pub enum ToyKind {
     Ball,
     Cookie,
+    Yarn,
+    WateringCan,
+}
+
+impl ToyKind {
+    pub const ALL: [Self; 4] = [Self::Ball, Self::Cookie, Self::Yarn, Self::WateringCan];
+
+    /// Stable name used by plugins (`spawn_toy`).
+    pub fn id(self) -> &'static str {
+        &self.reaction()["toy_".len()..]
+    }
+
+    /// Name sent over Chibi Link.
+    pub fn reaction(self) -> &'static str {
+        match self {
+            Self::Ball => "toy_ball",
+            Self::Cookie => "toy_cookie",
+            Self::Yarn => "toy_yarn",
+            Self::WateringCan => "toy_watering_can",
+        }
+    }
+
+    pub fn from_reaction(reaction: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.reaction() == reaction)
+    }
+
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::Ball => tr("Lanzar pelotita"),
+            Self::Cookie => tr("Lanzar galleta"),
+            Self::Yarn => tr("Lanzar ovillo"),
+            Self::WateringCan => tr("Lanzar regadera"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +435,7 @@ impl CompanionModel {
             CompanionState::Idle
             | CompanionState::SittingIdle
             | CompanionState::Relax
+            | CompanionState::Curious
             | CompanionState::Drinking
             | CompanionState::Snack
             | CompanionState::Watching
@@ -468,6 +504,7 @@ impl CompanionModel {
             CompanionState::Drinking => "drinking",
             CompanionState::Snack => "snack",
             CompanionState::Relax => "relax",
+            CompanionState::Curious => "curious",
             CompanionState::SittingIdle => "sitting_idle",
             CompanionState::Happy | CompanionState::Dance => "happy",
             CompanionState::Jump => "jump",
@@ -1722,7 +1759,7 @@ impl CompanionModel {
                     self.enter_state(CompanionState::Idle, dur, area);
                 }
             }
-            CompanionState::SittingIdle | CompanionState::Relax => {
+            CompanionState::SittingIdle | CompanionState::Relax | CompanionState::Curious => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
                 self.target_squash_x = 1.0;
@@ -1820,8 +1857,10 @@ impl CompanionModel {
             let mut actions = self.plugins.dispatch(&PluginEvent::Tick {
                 clock_dt,
                 suppress,
+                birthday: self.settings.birthday,
             });
             if !suppress {
+                actions.extend(self.plugins.startup());
                 actions.extend(self.plugins.observe_activity(activity.kind));
             }
             if self.timer_just_finished {
@@ -1891,6 +1930,11 @@ impl CompanionModel {
         moved
     }
 
+    pub fn run_plugin_command(&mut self, command: &PluginMenuCommand, area: WorkArea) {
+        let actions = self.plugins.run_command(command);
+        self.apply_plugin_actions(actions, area);
+    }
+
     pub fn apply_plugin_actions(&mut self, actions: Vec<PluginAction>, area: WorkArea) {
         for action in actions {
             match action {
@@ -1927,6 +1971,7 @@ impl CompanionModel {
             radius: match kind {
                 ToyKind::Ball => 12.0,
                 ToyKind::Cookie => 11.0,
+                ToyKind::Yarn | ToyKind::WateringCan => 13.0,
             },
             bounces: 0,
             life: 6.5,
@@ -2002,6 +2047,18 @@ impl CompanionModel {
                     self.trigger_squash(1.08, 0.92);
                     self.spawn_burst(ParticleKind::Heart, 5);
                     self.say(&manifest.phrases.snack, 3.0);
+                }
+                ToyKind::Yarn => {
+                    self.enter_state(CompanionState::Wink, 3.0, area);
+                    self.trigger_squash(0.88, 1.15);
+                    self.spawn_burst(ParticleKind::Heart, 5);
+                    self.say_custom(tr("¡Ups! Me enredé con el ovillo"), 2.8);
+                }
+                ToyKind::WateringCan => {
+                    self.enter_state(CompanionState::Curious, 5.0, area);
+                    self.trigger_squash(1.06, 0.94);
+                    self.spawn_burst(ParticleKind::Sparkle, 6);
+                    self.say_custom(tr("¡A regar las plantitas!"), 3.0);
                 }
             }
             return moved;
@@ -2157,6 +2214,7 @@ impl CompanionModel {
             CompanionState::Sleep => (SpriteKey::Sleep, false),
             CompanionState::SittingIdle => (SpriteKey::SittingIdle, false),
             CompanionState::Relax => (SpriteKey::Relax, false),
+            CompanionState::Curious => (SpriteKey::Curious, false),
             CompanionState::Drinking => (SpriteKey::Drinking, false),
             CompanionState::Snack => (SpriteKey::Snack, false),
             CompanionState::Dance => {

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
+use chibi_companion::calendar::days_in_month;
 use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
@@ -993,7 +994,7 @@ impl Extensions {
             muted(
                 ui,
                 &p,
-                tr("Lanza una pelotita o una galleta desde el menú clic derecho de tu chibi (Gestos y poses) para que corra a atraparla."),
+                tr("Lanza una pelotita, una galleta, un ovillo o una regadera desde el menú clic derecho de tu chibi (Juguetes y juegos) para que corra a atraparlos."),
             );
             ui.add_space(6.0);
             let mut toys = cx.settings.toys_enabled;
@@ -1017,6 +1018,35 @@ impl Extensions {
                 &p,
                 tr("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Importa un .chibiext arriba."),
             );
+            ui.add_space(6.0);
+            let mut birthday = cx.settings.birthday;
+            let mut has_birthday = birthday.is_some();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut has_birthday, tr("Celebrar mi cumpleaños"))
+                    .changed()
+                {
+                    birthday = has_birthday.then_some((1, 1));
+                }
+                if let Some((month, day)) = &mut birthday {
+                    ui.label(tr("Día:"));
+                    // 2024: leap year, so Feb 29 can be chosen
+                    let last_day = days_in_month(2024, *month);
+                    ui.add(egui::DragValue::new(day).range(1..=last_day));
+                    ui.label(tr("Mes:"));
+                    if ui.add(egui::DragValue::new(month).range(1..=12)).changed() {
+                        *day = (*day).min(days_in_month(2024, *month));
+                    }
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Lo usan plugins como Saludos por Hora. La fecha se queda en tu PC."),
+            );
+            if birthday != cx.settings.birthday {
+                cx.update_settings(|s| s.birthday = birthday);
+            }
             ui.add_space(6.0);
             if installed_plugins.is_empty() {
                 muted(ui, &p, tr("Aún no hay plugins .chibiext instalados."));
