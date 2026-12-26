@@ -148,30 +148,26 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows standalone .exe & portable .zip
+      - name: Package Windows portable .zip (with characters/)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $stage = "dist/ChibiCompanion"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $exe = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.exe"
-          Copy-Item "target/release/ChibiCompanion.exe" $exe
           Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
           Copy-Item -Recurse "characters" "$stage/characters"
           Copy-Item "README.md", "LICENSE" "$stage/"
           $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
           Remove-Item -Recurse -Force $stage
-          Get-Item $exe, $zip
+          Get-Item $zip
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: build-windows
-          path: |
-            dist/ChibiCompanion-*-windows-x86_64.exe
-            dist/ChibiCompanion-*-windows-x86_64.zip
+          path: dist/ChibiCompanion-*-windows-x86_64.zip
           if-no-files-found: error
 
   # =========================================================================
@@ -610,7 +606,6 @@ jobs:
           ls -lh
 
           EXPECTED=(
-            "ChibiCompanion-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
             "ChibiCompanion-${VERSION}-macos-universal.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
