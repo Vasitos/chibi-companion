@@ -23,6 +23,12 @@ drinking = "sprites/drinking.png"
 drag = "sprites/drag.png"
 fall = "sprites/drag.png"
 climb = "sprites/climb.png"
+hard_land = "sprites/surprised.png"
+
+[animations]
+dance = { frames = ["sprites/jump.png", "sprites/wink.png", "sprites/happy.png", "sprites/wave.png"], fps = 4.0 }
+walk = { frames = ["sprites/walk.png", "sprites/run.png"], fps = 3.5 }
+hard_land = { frames = ["sprites/surprised.png", "sprites/climb.png"], fps = 3.0 }
 
 [phrases]
 intro = [
@@ -91,4 +97,9 @@ tea = [
     "Tsk... solo un sorbo rápido. No te confundas.",
     "Pausa corta. Incluso un arma necesita afilarse.",
     "Hmph. Al menos sabes preparar buen té."
+]
+hard_land = [
+    "¡Tsk! Aterrizaje limpio... pero la próxima te tiro a ti.",
+    "¿Intentabas ver si caigo de pie? Obvio que sí.",
+    "Hmph... ni un rasguño. No vuelvas a soltarme desde tan alto."
 ]

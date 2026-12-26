@@ -49,6 +49,46 @@ pub enum SpriteKey {
     Curious,
     Peek,
     Gaming,
+    Dance,
+    HardLand,
+}
+
+impl SpriteKey {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(Self::Idle),
+            "blink" => Some(Self::Blink),
+            "sitting_idle" => Some(Self::SittingIdle),
+            "wave" => Some(Self::Wave),
+            "walk" => Some(Self::Walk),
+            "run" => Some(Self::Run),
+            "happy" => Some(Self::Happy),
+            "jump" => Some(Self::Jump),
+            "wink" => Some(Self::Wink),
+            "shy" => Some(Self::Shy),
+            "pout" => Some(Self::Pout),
+            "angry" => Some(Self::Angry),
+            "surprised" => Some(Self::Surprised),
+            "cry" => Some(Self::Cry),
+            "sleep" => Some(Self::Sleep),
+            "relax" => Some(Self::Relax),
+            "drinking" => Some(Self::Drinking),
+            "snack" => Some(Self::Snack),
+            "drag" => Some(Self::Drag),
+            "fall" => Some(Self::Fall),
+            "climb" => Some(Self::Climb),
+            "music" => Some(Self::Music),
+            "music_hype" => Some(Self::MusicHype),
+            "popcorn" => Some(Self::Popcorn),
+            "study" => Some(Self::Study),
+            "curious" => Some(Self::Curious),
+            "peek" => Some(Self::Peek),
+            "gaming" => Some(Self::Gaming),
+            "dance" => Some(Self::Dance),
+            "hard_land" => Some(Self::HardLand),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +122,8 @@ pub struct CharacterSpritesConfig {
     pub curious: String,
     pub peek: String,
     pub gaming: String,
+    pub dance: String,
+    pub hard_land: String,
 }
 
 impl Default for CharacterSpritesConfig {
@@ -115,6 +157,8 @@ impl Default for CharacterSpritesConfig {
             curious: "sprites/curious.png".to_string(),
             peek: "sprites/peek.png".to_string(),
             gaming: "sprites/gaming.png".to_string(),
+            dance: "sprites/dance.png".to_string(),
+            hard_land: "sprites/hard_land.png".to_string(),
         }
     }
 }
@@ -136,6 +180,7 @@ pub struct CharacterPhrases {
     pub pout: Vec<String>,
     pub snack: Vec<String>,
     pub tea: Vec<String>,
+    pub hard_land: Vec<String>,
 }
 
 impl Default for CharacterPhrases {
@@ -208,8 +253,34 @@ impl Default for CharacterPhrases {
                 "Un tecito caliente~".to_string(),
                 "¡Qué paz y calma~!".to_string(),
             ],
+            hard_land: Vec::new(),
         }
     }
+}
+
+fn default_anim_fps() -> f32 {
+    4.0
+}
+
+fn default_high_drop_threshold_px() -> f32 {
+    180.0
+}
+
+/// Optional multi-frame animation sequence declared in `character.toml` under `[animations]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpriteAnimationSpec {
+    pub frames: Vec<String>,
+    #[serde(default = "default_anim_fps")]
+    pub fps: f32,
+}
+
+/// Optional character capability (ISP): characters that implement this interface
+/// react specially when dropped from a high elevation. Legacy packs that omit it
+/// automatically fall back to normal landing with zero breakage.
+pub trait HighDropReaction {
+    fn supports_high_drop_reaction(&self) -> bool;
+    fn high_drop_threshold_px(&self) -> f32;
+    fn high_drop_phrases(&self) -> &[String];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,8 +292,25 @@ pub struct CharacterManifest {
     pub description: String,
     pub default_size: i32,
     pub music_silent: bool,
+    #[serde(default = "default_high_drop_threshold_px")]
+    pub high_drop_threshold_px: f32,
     pub sprites: CharacterSpritesConfig,
+    pub animations: HashMap<String, SpriteAnimationSpec>,
     pub phrases: CharacterPhrases,
+}
+
+impl HighDropReaction for CharacterManifest {
+    fn supports_high_drop_reaction(&self) -> bool {
+        !self.phrases.hard_land.is_empty() || self.animations.contains_key("hard_land")
+    }
+
+    fn high_drop_threshold_px(&self) -> f32 {
+        self.high_drop_threshold_px.max(60.0)
+    }
+
+    fn high_drop_phrases(&self) -> &[String] {
+        &self.phrases.hard_land
+    }
 }
 
 impl Default for CharacterManifest {
@@ -234,7 +322,9 @@ impl Default for CharacterManifest {
             description: String::new(),
             default_size: 190,
             music_silent: true,
+            high_drop_threshold_px: default_high_drop_threshold_px(),
             sprites: CharacterSpritesConfig::default(),
+            animations: HashMap::new(),
             phrases: CharacterPhrases::default(),
         }
     }
@@ -249,11 +339,16 @@ pub struct CharacterEntry {
 
 const DEFAULT_LRU_CAPACITY: usize = 8;
 
+struct LoadedAnimation {
+    frames: Vec<PathBuf>,
+    fps: f32,
+}
+
 struct SpriteCache {
     target_px: u32,
     tick: u64,
     idle: Pixmap,
-    entries: HashMap<SpriteKey, (Pixmap, u64)>,
+    entries: HashMap<(SpriteKey, usize), (Pixmap, u64)>,
     max_entries: usize,
 }
 
@@ -263,6 +358,7 @@ pub struct LoadedCharacter {
     #[allow(dead_code)]
     pub dir: PathBuf,
     sprite_paths: HashMap<SpriteKey, PathBuf>,
+    animations: HashMap<SpriteKey, LoadedAnimation>,
     cache: RefCell<SpriteCache>,
     #[cfg(target_os = "windows")]
     tray_rgba_64: Option<image::RgbaImage>,
@@ -280,9 +376,11 @@ impl LoadedCharacter {
         // Smart semantic fallback chain so partial packs never break
         let fallback = match key {
             SpriteKey::Run | SpriteKey::Climb => Some(SpriteKey::Walk),
+            SpriteKey::Dance => Some(SpriteKey::Jump),
             SpriteKey::Jump | SpriteKey::Shy | SpriteKey::Snack | SpriteKey::Wink => {
                 Some(SpriteKey::Happy)
             }
+            SpriteKey::HardLand => Some(SpriteKey::Surprised),
             SpriteKey::Angry | SpriteKey::Cry => Some(SpriteKey::Pout),
             SpriteKey::Surprised | SpriteKey::Fall => Some(SpriteKey::Drag),
             SpriteKey::Relax | SpriteKey::Drinking => Some(SpriteKey::SittingIdle),
@@ -307,6 +405,19 @@ impl LoadedCharacter {
         display_size: i32,
         f: impl FnOnce(&Pixmap) -> R,
     ) -> R {
+        self.with_sprite_frame(key, 0.0, display_size, f)
+    }
+
+    /// Resolves either a multi-frame animation frame (when declared under `[animations]`
+    /// in `character.toml`) or a single-frame sprite with semantic fallback, using the
+    /// same bounded lazy LRU cache.
+    pub fn with_sprite_frame<R>(
+        &self,
+        key: SpriteKey,
+        anim_time: f32,
+        display_size: i32,
+        f: impl FnOnce(&Pixmap) -> R,
+    ) -> R {
         let desired = Self::target_decode_px(display_size);
         let mut cache = self.cache.borrow_mut();
 
@@ -320,20 +431,31 @@ impl LoadedCharacter {
             }
         }
 
-        let effective = self.resolve_key(key);
-        if effective == SpriteKey::Idle {
-            return f(&cache.idle);
-        }
+        let (cache_key, path_opt) = if let Some(anim) = self.animations.get(&key) {
+            if !anim.frames.is_empty() {
+                let idx = ((anim_time.max(0.0) * anim.fps).floor() as usize) % anim.frames.len();
+                ((key, idx), Some(&anim.frames[idx]))
+            } else {
+                let effective = self.resolve_key(key);
+                ((effective, 0), self.sprite_paths.get(&effective))
+            }
+        } else {
+            let effective = self.resolve_key(key);
+            if effective == SpriteKey::Idle {
+                return f(&cache.idle);
+            }
+            ((effective, 0), self.sprite_paths.get(&effective))
+        };
 
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
 
-        if let Some(entry) = cache.entries.get_mut(&effective) {
+        if let Some(entry) = cache.entries.get_mut(&cache_key) {
             entry.1 = now;
             return f(&entry.0);
         }
 
-        if let Some(path) = self.sprite_paths.get(&effective) {
+        if let Some(path) = path_opt {
             if let Some(pm) = decode_sprite_pixmap(path, desired) {
                 if cache.entries.len() >= cache.max_entries {
                     if let Some(victim) = cache
@@ -345,8 +467,8 @@ impl LoadedCharacter {
                         cache.entries.remove(&victim);
                     }
                 }
-                cache.entries.insert(effective, (pm, now));
-                if let Some((pm_ref, _)) = cache.entries.get(&effective) {
+                cache.entries.insert(cache_key, (pm, now));
+                if let Some((pm_ref, _)) = cache.entries.get(&cache_key) {
                     return f(pm_ref);
                 }
             }
@@ -504,12 +626,41 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         (SpriteKey::Curious, &manifest.sprites.curious, "curious"),
         (SpriteKey::Peek, &manifest.sprites.peek, "peek"),
         (SpriteKey::Gaming, &manifest.sprites.gaming, "gaming"),
+        (SpriteKey::Dance, &manifest.sprites.dance, "dance"),
+        (SpriteKey::HardLand, &manifest.sprites.hard_land, "hard_land"),
     ];
 
     let mut sprite_paths = HashMap::new();
     for (key, rel_path, stem) in specs {
         if let Some(full) = find_sprite_file(&entry.dir, rel_path, stem) {
             sprite_paths.insert(*key, full);
+        }
+    }
+
+    let mut animations = HashMap::new();
+    for (name, spec) in &manifest.animations {
+        if let Some(key) = SpriteKey::from_name(name) {
+            let frames: Vec<PathBuf> = spec
+                .frames
+                .iter()
+                .filter_map(|rel| {
+                    let direct = entry.dir.join(rel);
+                    if direct.is_file() {
+                        Some(direct)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !frames.is_empty() {
+                animations.insert(
+                    key,
+                    LoadedAnimation {
+                        frames,
+                        fps: spec.fps.clamp(0.5, 30.0),
+                    },
+                );
+            }
         }
     }
 
@@ -528,6 +679,7 @@ pub fn load_character(entry: &CharacterEntry) -> Option<LoadedCharacter> {
         manifest,
         dir: entry.dir.clone(),
         sprite_paths,
+        animations,
         cache: RefCell::new(SpriteCache {
             target_px: initial_target_px,
             tick: 0,
@@ -566,6 +718,7 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         manifest,
         dir: PathBuf::new(),
         sprite_paths: HashMap::new(),
+        animations: HashMap::new(),
         cache: RefCell::new(SpriteCache {
             target_px: 256,
             tick: 0,
@@ -880,10 +1033,28 @@ intro = ["Hello!"]
             SpriteKey::Fall,
             SpriteKey::Sleep,
             SpriteKey::Gaming,
+            SpriteKey::Dance,
+            SpriteKey::HardLand,
         ] {
             ch.with_sprite(key, 195, |pm| {
                 assert!(pm.width() > 0 && pm.height() > 0);
             });
         }
+
+        // Verify DRX Akali opts into HighDropReaction & multi-frame Dance animation
+        assert!(ch.manifest.supports_high_drop_reaction());
+        assert!(!ch.manifest.high_drop_phrases().is_empty());
+        let frame0 = ch.with_sprite_frame(SpriteKey::Dance, 0.0, 195, |pm| pm.data()[..64].to_vec());
+        let frame1 = ch.with_sprite_frame(SpriteKey::Dance, 0.3, 195, |pm| pm.data()[..64].to_vec());
+        assert_eq!(frame0.len(), 64);
+        assert_eq!(frame1.len(), 64);
+        assert!(ch.cached_sprite_count() <= 9);
+    }
+
+    #[test]
+    fn high_drop_capability_is_opt_in_without_breaking_legacy_packs() {
+        let legacy = CharacterManifest::default();
+        assert!(!legacy.supports_high_drop_reaction());
+        assert!(legacy.high_drop_phrases().is_empty());
     }
 }

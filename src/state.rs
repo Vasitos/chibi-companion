@@ -5,7 +5,7 @@
 use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
-use crate::character::{CharacterManifest, SpriteKey};
+use crate::character::{CharacterManifest, HighDropReaction, SpriteKey};
 use crate::config::Settings;
 use crate::music::{ActivityKind, ActivityStatus};
 
@@ -38,6 +38,7 @@ pub enum CompanionState {
     Gaming,
     Drag,
     Fall,
+    HardLand,
 }
 
 #[derive(Debug, Clone)]
@@ -150,6 +151,7 @@ pub struct CompanionModel {
     pub drag_vel_x: f32,
     pub pendulum_angle: f32,
     pub pendulum_vel: f32,
+    pub fall_start_y: f32,
 
     pub last_hover_x: Option<f32>,
     pub pet_accumulator: f32,
@@ -215,6 +217,7 @@ impl CompanionModel {
             drag_vel_x: 0.0,
             pendulum_angle: 0.0,
             pendulum_vel: 0.0,
+            fall_start_y: 0.0,
             last_hover_x: None,
             pet_accumulator: 0.0,
             pet_cooldown: 0.0,
@@ -365,7 +368,8 @@ impl CompanionModel {
             | CompanionState::Cry
             | CompanionState::Dance
             | CompanionState::Drag
-            | CompanionState::Fall => 16,
+            | CompanionState::Fall
+            | CompanionState::HardLand => 16,
         }
     }
 
@@ -931,6 +935,7 @@ impl CompanionModel {
         self.pendulum_angle = 0.0;
         self.pendulum_vel = 0.0;
         if self.settings.gravity && self.pos_y < self.floor_y(area) - 4.0 {
+            self.fall_start_y = self.pos_y;
             self.enter_state(CompanionState::Fall, 5.0, area);
         } else if self.drag_shake_energy > 950.0 {
             self.drag_shake_energy = 0.0;
@@ -1334,8 +1339,36 @@ impl CompanionModel {
                 if self.pos_y >= floor {
                     self.pos_y = floor;
                     self.vel_y = 0.0;
-                    self.trigger_squash(1.22, 0.78);
-                    self.spawn_burst(ParticleKind::Sparkle, 3);
+                    let drop_height = (floor - self.fall_start_y).max(0.0);
+                    if drop_height >= manifest.high_drop_threshold_px()
+                        && manifest.supports_high_drop_reaction()
+                    {
+                        self.trigger_squash(1.34, 0.68);
+                        self.spawn_burst(ParticleKind::Sparkle, 7);
+                        self.enter_state(CompanionState::HardLand, 2.4, area);
+                        self.say(manifest.high_drop_phrases(), 2.8);
+                    } else {
+                        self.trigger_squash(1.22, 0.78);
+                        self.spawn_burst(ParticleKind::Sparkle, 3);
+                        if self.study_mode != StudyTimerMode::Off {
+                            self.enter_state(CompanionState::Studying, 9999.0, area);
+                        } else {
+                            let dur = rand::thread_rng().gen_range(2.5..5.0);
+                            self.enter_state(CompanionState::Idle, dur, area);
+                        }
+                    }
+                }
+            }
+            CompanionState::HardLand => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                self.target_squash_x = 1.0;
+                self.target_squash_y = 1.0;
+                let decay = (-self.state_timer * 2.2).exp();
+                self.tilt_deg = (self.state_timer * 26.0).sin() * 6.5 * decay;
+                self.hop_offset_y = 0.0;
+                if self.state_timer >= self.state_duration {
+                    self.tilt_deg = 0.0;
                     if self.study_mode != StudyTimerMode::Off {
                         self.enter_state(CompanionState::Studying, 9999.0, area);
                     } else {
@@ -1562,6 +1595,7 @@ impl CompanionModel {
         match self.state {
             CompanionState::Drag => (SpriteKey::Drag, false),
             CompanionState::Fall => (SpriteKey::Fall, false),
+            CompanionState::HardLand => (SpriteKey::HardLand, false),
             CompanionState::IntroWave | CompanionState::OutroWave | CompanionState::Wave => {
                 (SpriteKey::Wave, false)
             }
@@ -1601,12 +1635,7 @@ impl CompanionModel {
             CompanionState::Snack => (SpriteKey::Snack, false),
             CompanionState::Dance => {
                 let step = ((self.dance_phase / PI) as i32).rem_euclid(4);
-                let k = if step == 0 || step == 2 {
-                    SpriteKey::Jump
-                } else {
-                    SpriteKey::Wave
-                };
-                (k, step == 2 || step == 3)
+                (SpriteKey::Dance, step == 2 || step == 3)
             }
             CompanionState::Idle => (
                 if self.is_blinking {
@@ -2022,5 +2051,46 @@ mod tests {
             (elapsed_state - 0.066).abs() < 1e-4,
             "expected state_timer to advance by ~0.066s, got {elapsed_state}"
         );
+    }
+
+    #[test]
+    fn high_drop_triggers_hard_land_only_for_capable_characters() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let idle_act = ActivityStatus::default();
+
+        // 1. Legacy character without HighDropReaction -> normal landing to Idle
+        let legacy_manifest = CharacterManifest::default();
+        let mut legacy = CompanionModel::new(Settings::default(), area, &legacy_manifest);
+        legacy.pos_y = legacy.floor_y(area) - 260.0;
+        legacy.on_drag_release(area);
+        assert_eq!(legacy.state, CompanionState::Fall);
+        for _ in 0..80 {
+            legacy.tick(0.016, area, &idle_act, &legacy_manifest);
+            if legacy.state != CompanionState::Fall {
+                break;
+            }
+        }
+        assert_eq!(legacy.state, CompanionState::Idle);
+
+        // 2. Character implementing HighDropReaction -> triggers HardLand + phrase
+        let mut akali_manifest = CharacterManifest::default();
+        akali_manifest.phrases.hard_land = vec!["Aterrizaje limpio.".to_string()];
+        let mut akali = CompanionModel::new(Settings::default(), area, &akali_manifest);
+        akali.pos_y = akali.floor_y(area) - 260.0;
+        akali.on_drag_release(area);
+        assert_eq!(akali.state, CompanionState::Fall);
+        for _ in 0..80 {
+            akali.tick(0.016, area, &idle_act, &akali_manifest);
+            if akali.state != CompanionState::Fall {
+                break;
+            }
+        }
+        assert_eq!(akali.state, CompanionState::HardLand);
+        assert_eq!(akali.bubble_text, "Aterrizaje limpio.");
     }
 }
