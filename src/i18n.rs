@@ -1022,6 +1022,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Lanza una pelotita o una galleta desde el menú clic derecho de tu chibi (Gestos y poses) para que corra a atraparla.", "Toss a ball or cookie from your chibi's right-click menu (Gestures & poses) and watch them chase it.", "ちびの右クリックメニュー（ジェスチャー）からボールやクッキーを投げて遊べます。"),
     ("Lanzar galleta", "Toss cookie", "クッキーを投げる"),
     ("Lanzar pelotita", "Toss ball", "ボールを投げる"),
+    ("Juguetes y juegos", "Toys & games", "おもちゃ＆ミニ遊び"),
     ("Lluvia", "Rain", "雨"),
     ("Mini-interacciones y juguetes", "Mini-interactions & toys", "ミニ遊び＆おもちゃ"),
     ("Módulos", "Modules", "モジュール"),

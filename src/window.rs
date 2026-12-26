@@ -123,6 +123,9 @@ const CMD_LINK_SECURITY_INFO: u32 = 196;
 const CMD_LINK_TOGGLE_ONLINE: u32 = 197;
 const CMD_LINK_FORGET: u32 = 198;
 
+const CMD_TOY_BALL: u32 = 199;
+const CMD_TOY_COOKIE: u32 = 200;
+
 const CMD_THEME_BASE: u32 = 500;
 const CMD_SOUND_PRESET_BASE: u32 = 600;
 const CMD_SOUND_PICK_CUSTOM: u32 = 610;
@@ -949,6 +952,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let cal_menu = mb.create_submenu();
     let link_menu = mb.create_submenu();
     let gestures = mb.create_submenu();
+    let toys_menu = mb.create_submenu();
     let pace_menu = mb.create_submenu();
     let sizes = mb.create_submenu();
 
@@ -1139,6 +1143,10 @@ unsafe fn show_context_menu(hwnd: HWND) {
         mb.add_item(link_menu, CMD_LINK_FORGET, tr("Olvidar última conexión"), false);
     }
 
+    // Toys & Mini-interactions submenu
+    mb.add_item(toys_menu, CMD_TOY_BALL, tr("Lanzar pelotita"), false);
+    mb.add_item(toys_menu, CMD_TOY_COOKIE, tr("Lanzar galleta"), false);
+
     // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
     mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
     mb.add_item(gestures, CMD_JUMP, tr("Saltar de alegría"), false);
@@ -1192,6 +1200,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_submenu(menu, cal_menu, tr("Calendario y fechas"));
     mb.add_submenu(menu, link_menu, tr("Chibi Link (Conectar otro PC)"));
     mb.add_submenu(menu, gestures, tr("Gestos y acciones"));
+    mb.add_submenu(menu, toys_menu, tr("Juguetes y juegos"));
     mb.add_separator(menu);
 
     mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, tr("Detectar música"), settings.auto_music);
@@ -1715,6 +1724,13 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.settings.save();
                     rt.link.reconfigure(rt.model.settings.chibi_link.clone());
                     rt.model.say_custom(tr("Conexión anterior olvidada"), 2.6);
+                }
+
+                CMD_TOY_BALL => {
+                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                }
+                CMD_TOY_COOKIE => {
+                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
                 }
 
                 CMD_WAVE => {
