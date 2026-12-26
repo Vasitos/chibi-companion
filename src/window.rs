@@ -40,7 +40,7 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::{generate_pairing_code, ChibiLinkClient, TxFeedback};
-use crate::config::Settings;
+use crate::config::{ActionPace, Settings};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
     prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
@@ -113,6 +113,8 @@ const CMD_LINK_CONNECT: u32 = 193;
 const CMD_LINK_CHECK_PEER: u32 = 194;
 const CMD_LINK_DISCONNECT: u32 = 195;
 const CMD_LINK_SECURITY_INFO: u32 = 196;
+const CMD_LINK_TOGGLE_ONLINE: u32 = 197;
+const CMD_LINK_FORGET: u32 = 198;
 
 const CMD_THEME_BASE: u32 = 500;
 const CMD_SOUND_PRESET_BASE: u32 = 600;
@@ -122,6 +124,7 @@ const CMD_SOUND_VOL_40: u32 = 612;
 const CMD_SOUND_VOL_75: u32 = 613;
 const CMD_SOUND_VOL_100: u32 = 614;
 const CMD_PEER_COME_HERE: u32 = 620;
+const CMD_PACE_BASE: u32 = 650;
 
 const CMD_TOGGLE_AUTO_MUSIC: u32 = 201;
 const CMD_TOGGLE_AUTO_ACTIVITY: u32 = 202;
@@ -547,6 +550,19 @@ unsafe fn on_tick() {
             }
 
             let peer_st = rt.link.peer_status();
+            if peer_st.is_online()
+                && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
+                && (rt.model.settings.chibi_link.last_peer_name != peer_st.name
+                    || rt.model.settings.chibi_link.last_peer_char_id != peer_st.char_id)
+            {
+                if !peer_st.name.is_empty() {
+                    rt.model.settings.chibi_link.last_peer_name = peer_st.name.clone();
+                }
+                if !peer_st.char_id.is_empty() {
+                    rt.model.settings.chibi_link.last_peer_char_id = peer_st.char_id.clone();
+                }
+                rt.model.settings.save();
+            }
             rt.peer_model.sync_peer_status(
                 rt.link.is_connected(),
                 &peer_st,
@@ -780,6 +796,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let cal_menu = mb.create_submenu();
     let link_menu = mb.create_submenu();
     let gestures = mb.create_submenu();
+    let pace_menu = mb.create_submenu();
     let sizes = mb.create_submenu();
 
     // Custom character switcher
@@ -920,26 +937,47 @@ unsafe fn show_context_menu(hwnd: HWND) {
         mb.add_item(cal_menu, CMD_CAL_CLEAR_ICS, "Quitar calendarios vinculados", false);
     }
 
-    // Chibi Link submenu (clean title + security popup inside!)
+    // Chibi Link submenu (remembers last connected peer & 1-click online toggle!)
+    let saved_link = settings.chibi_link.has_saved_connection();
+    let last_peer = settings.chibi_link.last_peer_name.trim();
     let (status_line, status_dot) = if link_connected {
         if peer_status.is_online() {
             (
                 format!("{}: {}", peer_status.name, peer_status.activity_label),
                 [52, 211, 153],
             )
+        } else if !last_peer.is_empty() {
+            (format!("Buscando a {last_peer}..."), [251, 191, 36])
         } else {
             ("Conectado (esperando amigo...)".to_string(), [251, 191, 36])
         }
+    } else if saved_link && !last_peer.is_empty() {
+        (format!("Apagado (último: {last_peer})"), [130, 125, 148])
     } else {
         ("Desconectado (sin tráfico)".to_string(), [130, 125, 148])
     };
     mb.add_header(link_menu, CMD_LINK_CHECK_PEER, &status_line, Some(status_dot));
     mb.add_separator(link_menu);
+    if saved_link {
+        let toggle_label = if link_connected {
+            if !last_peer.is_empty() {
+                format!("Modo online encendido ({last_peer})")
+            } else {
+                "Modo online encendido (auto-reconectar)".to_string()
+            }
+        } else if !last_peer.is_empty() {
+            format!("Reconectar con {last_peer} (Encender online)")
+        } else {
+            "Encender online (última conexión)".to_string()
+        };
+        mb.add_item(link_menu, CMD_LINK_TOGGLE_ONLINE, &toggle_label, link_connected);
+    }
     if link_connected {
         mb.add_item(link_menu, CMD_LINK_SEND_MSG, "Enviar mensaje al otro chibi...", false);
     }
-    mb.add_item(link_menu, CMD_LINK_NEW_CODE, "Generar código de conexión...", false);
-    mb.add_item(link_menu, CMD_LINK_CONNECT, "Conectar con código / apodo...", false);
+    mb.add_separator(link_menu);
+    mb.add_item(link_menu, CMD_LINK_NEW_CODE, "Generar código nuevo...", false);
+    mb.add_item(link_menu, CMD_LINK_CONNECT, "Conectar con código / otro amigo...", false);
     mb.add_separator(link_menu);
     mb.add_item(
         link_menu,
@@ -947,8 +985,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
         "Acerca de la conexión y seguridad...",
         false,
     );
-    if link_connected {
-        mb.add_item(link_menu, CMD_LINK_DISCONNECT, "Desconectar Chibi Link", false);
+    if saved_link {
+        mb.add_item(link_menu, CMD_LINK_FORGET, "Olvidar última conexión", false);
     }
 
     // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
@@ -974,6 +1012,16 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_item(gestures, CMD_PEEK_MANUAL, "Espiar chat", false);
     mb.add_item(gestures, CMD_STUDY_POSE_MANUAL, "Pose de estudio", false);
     mb.add_item(gestures, CMD_GAMING_MANUAL, "Modo gamer", false);
+
+    // Time-based action pace submenu
+    for (idx, pace) in ActionPace::ALL.iter().enumerate() {
+        mb.add_item(
+            pace_menu,
+            CMD_PACE_BASE + idx as u32,
+            pace.display_name(),
+            settings.action_pace == *pace,
+        );
+    }
 
     // Sizes submenu
     let size_items = [
@@ -1004,6 +1052,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         settings.auto_activity,
     );
     mb.add_item(menu, CMD_TOGGLE_AUTO_MOVE, "Movimiento automático", settings.auto_move);
+    mb.add_submenu(menu, pace_menu, "Ritmo de acciones");
     mb.add_item(menu, CMD_TOGGLE_TOP, "Siempre encima", settings.always_on_top);
     mb.add_item(menu, CMD_TOGGLE_GRAVITY, "Gravedad al borde", settings.gravity);
     mb.add_item(menu, CMD_TOGGLE_BUBBLES, "Mensajitos bonitos", settings.show_bubbles);
@@ -1251,9 +1300,15 @@ unsafe fn handle_menu_command(cmd: u32) {
                     Ok(_) => {
                         APP.with(|cell| {
                             if let Some(rt) = cell.borrow_mut().as_mut() {
+                                let code_changed =
+                                    rt.model.settings.chibi_link.pairing_code != new_code;
                                 rt.model.settings.chibi_link.enabled = true;
                                 rt.model.settings.chibi_link.nickname = new_nick;
                                 rt.model.settings.chibi_link.pairing_code = new_code;
+                                if code_changed {
+                                    rt.model.settings.chibi_link.last_peer_name.clear();
+                                    rt.model.settings.chibi_link.last_peer_char_id.clear();
+                                }
                                 rt.model.settings.save();
                                 rt.link.reconfigure(rt.model.settings.chibi_link.clone());
                                 let label = rt.model.current_activity_label();
@@ -1418,6 +1473,13 @@ unsafe fn handle_menu_command(cmd: u32) {
                 return;
             }
 
+            if (CMD_PACE_BASE..CMD_PACE_BASE + ActionPace::ALL.len() as u32).contains(&cmd) {
+                let idx = (cmd - CMD_PACE_BASE) as usize;
+                if let Some(&pace) = ActionPace::ALL.get(idx) {
+                    rt.model.set_action_pace(pace);
+                }
+                return;
+            }
             if (CMD_THEME_BASE..CMD_THEME_BASE + ThemeId::ALL.len() as u32).contains(&cmd) {
                 let idx = (cmd - CMD_THEME_BASE) as usize;
                 if let Some(&picked) = ThemeId::ALL.get(idx) {
@@ -1482,11 +1544,44 @@ unsafe fn handle_menu_command(cmd: u32) {
                         rt.model.show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
                     }
                 }
+                CMD_LINK_TOGGLE_ONLINE => {
+                    if rt.model.settings.chibi_link.has_saved_connection() {
+                        let next_on = !rt.link.is_connected();
+                        rt.model.settings.chibi_link.enabled = next_on;
+                        rt.model.settings.save();
+                        rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+                        if next_on {
+                            let label = rt.model.current_activity_label();
+                            let skey = rt.model.link_state_key();
+                            rt.link
+                                .maybe_publish_presence(label, &rt.character.id, skey);
+                            let target = rt.model.settings.chibi_link.last_peer_name.trim();
+                            let msg = if !target.is_empty() {
+                                format!("Buscando a {target}...")
+                            } else {
+                                "¡Chibi Link reconectando!".to_string()
+                            };
+                            rt.model
+                                .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
+                        } else {
+                            rt.model.say_custom("Online pausado (conexión guardada)", 2.6);
+                        }
+                    }
+                }
                 CMD_LINK_DISCONNECT => {
                     rt.model.settings.chibi_link.enabled = false;
                     rt.model.settings.save();
                     rt.link.reconfigure(rt.model.settings.chibi_link.clone());
-                    rt.model.say_custom("Chibi Link desconectado", 2.5);
+                    rt.model.say_custom("Online pausado (conexión guardada)", 2.6);
+                }
+                CMD_LINK_FORGET => {
+                    rt.model.settings.chibi_link.enabled = false;
+                    rt.model.settings.chibi_link.pairing_code.clear();
+                    rt.model.settings.chibi_link.last_peer_name.clear();
+                    rt.model.settings.chibi_link.last_peer_char_id.clear();
+                    rt.model.settings.save();
+                    rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+                    rt.model.say_custom("Conexión anterior olvidada", 2.6);
                 }
 
                 CMD_WAVE => {

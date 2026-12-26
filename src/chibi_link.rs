@@ -46,15 +46,19 @@ const WIRE_PREFIX: &str = "v1:";
 const REPLAY_WINDOW_SECS: i64 = 900; // ±15 min (clock-skew resilient; seen-nonce cache blocks all replays)
 const PRESENCE_COOLDOWN: Duration = Duration::from_secs(12);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(8 * 60);
+const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(45);
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const MAX_SEEN_NONCES: usize = 2048;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct LinkConfig {
     pub enabled: bool,
     pub nickname: String,
     pub pairing_code: String,
     pub relay_url: String,
+    pub last_peer_name: String,
+    pub last_peer_char_id: String,
 }
 
 impl Default for LinkConfig {
@@ -64,7 +68,16 @@ impl Default for LinkConfig {
             nickname: "Mi Chibi".to_string(),
             pairing_code: String::new(),
             relay_url: DEFAULT_RELAY_URL.to_string(),
+            last_peer_name: String::new(),
+            last_peer_char_id: String::new(),
         }
+    }
+}
+
+impl LinkConfig {
+    #[allow(dead_code)]
+    pub fn has_saved_connection(&self) -> bool {
+        derive_topic_and_key(&self.pairing_code).is_ok()
     }
 }
 
@@ -316,6 +329,7 @@ pub struct ChibiLinkClient {
     inbox: Arc<Mutex<VecDeque<IncomingLinkEvent>>>,
     tx_feedback: Arc<Mutex<VecDeque<TxFeedback>>>,
     stream_ready: Arc<AtomicBool>,
+    stream_just_opened: Arc<AtomicBool>,
     peer_needs_reply: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     cancel_handle: Arc<StreamCancelHandle>,
@@ -342,6 +356,7 @@ impl ChibiLinkClient {
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             tx_feedback: Arc::new(Mutex::new(VecDeque::new())),
             stream_ready: Arc::new(AtomicBool::new(false)),
+            stream_just_opened: Arc::new(AtomicBool::new(false)),
             peer_needs_reply: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
             cancel_handle: Arc::new(StreamCancelHandle::new()),
@@ -393,6 +408,7 @@ impl ChibiLinkClient {
         self.last_presence_sent = None;
         self.sent_initial_hello = false;
         self.stream_ready.store(false, Ordering::Relaxed);
+        self.stream_just_opened.store(false, Ordering::Relaxed);
         self.peer_needs_reply.store(false, Ordering::Relaxed);
         if let Ok(mut p) = self.peer.lock() {
             *p = PeerStatus::default();
@@ -463,6 +479,7 @@ impl ChibiLinkClient {
         let peer_bg = Arc::clone(&self.peer);
         let inbox_bg = Arc::clone(&self.inbox);
         let ready_bg = Arc::clone(&self.stream_ready);
+        let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
         let my_sid = self.session_id.clone();
         let relay_https = self.relay_base.clone();
@@ -500,6 +517,9 @@ impl ChibiLinkClient {
                             };
                             if env.event == "open" {
                                 ready_bg.store(true, Ordering::Relaxed);
+                                // Auto-send a fresh hello whenever the WebSocket opens/recovers
+                                // (e.g. after PC boot Wi-Fi comes up or user toggles online ON)
+                                opened_bg.store(true, Ordering::Relaxed);
                                 return;
                             }
                             if !env.id.is_empty() && env.event == "message" {
@@ -623,8 +643,16 @@ impl ChibiLinkClient {
         if !self.is_connected() {
             return;
         }
+        let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
         let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
         let initial_hello = !self.sent_initial_hello;
+        let peer_is_online = self.peer_status().is_online();
+        let due_search_hello = !peer_is_online
+            && self.stream_ready.load(Ordering::Relaxed)
+            && self
+                .last_presence_sent
+                .map(|t| t.elapsed() >= SEARCH_HELLO_INTERVAL)
+                .unwrap_or(true);
         let char_changed = char_id != self.last_sent_char_id;
         let changed =
             activity_label != self.last_sent_activity || state_key != self.last_sent_state;
@@ -638,11 +666,18 @@ impl ChibiLinkClient {
             .map(|t| t.elapsed() >= HEARTBEAT_INTERVAL)
             .unwrap_or(true);
 
-        if !initial_hello && !reply_requested && !char_changed && !due_change && !due_heartbeat {
+        if !initial_hello
+            && !stream_opened
+            && !reply_requested
+            && !due_search_hello
+            && !char_changed
+            && !due_change
+            && !due_heartbeat
+        {
             return;
         }
 
-        let kind = if initial_hello {
+        let kind = if initial_hello || stream_opened || due_search_hello {
             self.sent_initial_hello = true;
             "hello"
         } else {
@@ -786,12 +821,14 @@ mod tests {
             nickname: "Alice".into(),
             pairing_code: code.clone(),
             relay_url: DEFAULT_RELAY_URL.into(),
+            ..Default::default()
         });
         let bob = ChibiLinkClient::new(LinkConfig {
             enabled: true,
             nickname: "Bob".into(),
             pairing_code: code,
             relay_url: DEFAULT_RELAY_URL.into(),
+            ..Default::default()
         });
 
         // Wait up to 6s for both WebSocket streams to open

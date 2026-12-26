@@ -37,7 +37,7 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::ChibiLinkClient;
-use crate::config::Settings;
+use crate::config::{ActionPace, Settings};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
@@ -540,6 +540,51 @@ impl ApplicationHandler for UnixApp {
                                 ParticleKind::Sparkle,
                             );
                         }
+                        "v" => {
+                            let idx = ActionPace::ALL
+                                .iter()
+                                .position(|p| *p == self.model.settings.action_pace)
+                                .unwrap_or(2);
+                            let next = ActionPace::ALL[(idx + 1) % ActionPace::ALL.len()];
+                            self.model.set_action_pace(next);
+                        }
+                        "l" => {
+                            if self.model.settings.chibi_link.has_saved_connection() {
+                                let next_on = !self.link.is_connected();
+                                self.model.settings.chibi_link.enabled = next_on;
+                                self.model.settings.save();
+                                self.link.reconfigure(self.model.settings.chibi_link.clone());
+                                if next_on {
+                                    let act_label = self.model.current_activity_label();
+                                    let skey = self.model.link_state_key();
+                                    self.link.maybe_publish_presence(
+                                        act_label,
+                                        &self.character.id,
+                                        skey,
+                                    );
+                                    let msg = if !self
+                                        .model
+                                        .settings
+                                        .chibi_link
+                                        .last_peer_name
+                                        .trim()
+                                        .is_empty()
+                                    {
+                                        format!(
+                                            "Buscando a {}...",
+                                            self.model.settings.chibi_link.last_peer_name.trim()
+                                        )
+                                    } else {
+                                        "¡Chibi Link reconectando!".to_string()
+                                    };
+                                    self.model
+                                        .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
+                                } else {
+                                    self.model
+                                        .say_custom("Online pausado (conexión guardada)", 2.5);
+                                }
+                            }
+                        }
                         "n" => self.cycle_character(),
                         "g" => self.model.trigger_gesture(
                             CompanionState::Gaming,
@@ -621,6 +666,19 @@ impl ApplicationHandler for UnixApp {
                 .maybe_publish_presence(act_label, &self.character.id, state_key);
 
             let peer_st = self.link.peer_status();
+            if peer_st.is_online()
+                && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
+                && (self.model.settings.chibi_link.last_peer_name != peer_st.name
+                    || self.model.settings.chibi_link.last_peer_char_id != peer_st.char_id)
+            {
+                if !peer_st.name.is_empty() {
+                    self.model.settings.chibi_link.last_peer_name = peer_st.name.clone();
+                }
+                if !peer_st.char_id.is_empty() {
+                    self.model.settings.chibi_link.last_peer_char_id = peer_st.char_id.clone();
+                }
+                self.model.settings.save();
+            }
             self.peer_model.sync_peer_status(
                 self.link.is_connected(),
                 &peer_st,

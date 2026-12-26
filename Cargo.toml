@@ -1,6 +1,6 @@
 [package]
 name = "chibi-companion"
-version = "3.8.1"
+version = "3.8.2"
 edition = "2021"
 license = "MIT"
 description = "Customizable native Rust desktop companion for Windows, macOS, and Linux with custom character packs, live music/gaming/activity detection, Pomodoro + Do Not Disturb, universal iCal reminders, and E2EE Chibi Link."

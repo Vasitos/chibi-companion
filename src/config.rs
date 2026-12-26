@@ -7,6 +7,60 @@ use crate::chibi_link::LinkConfig;
 use crate::sound::AlarmSoundPreset;
 use crate::theme::ThemeId;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ActionPace {
+    VeryFast,
+    Fast,
+    #[default]
+    Normal,
+    #[serde(alias = "VerySlow")]
+    Slow,
+    Every1Min,
+    Every2Min,
+    Every3Min,
+    Every5Min,
+}
+
+impl ActionPace {
+    pub const ALL: [ActionPace; 8] = [
+        ActionPace::VeryFast,
+        ActionPace::Fast,
+        ActionPace::Normal,
+        ActionPace::Slow,
+        ActionPace::Every1Min,
+        ActionPace::Every2Min,
+        ActionPace::Every3Min,
+        ActionPace::Every5Min,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ActionPace::VeryFast => "Muy rápido (~3 seg)",
+            ActionPace::Fast => "Rápido (~6 seg)",
+            ActionPace::Normal => "Normal (~10 seg)",
+            ActionPace::Slow => "Tranquilo (~30 seg)",
+            ActionPace::Every1Min => "Cada 1 minuto",
+            ActionPace::Every2Min => "Cada 2 minutos",
+            ActionPace::Every3Min => "Cada 3 minutos",
+            ActionPace::Every5Min => "Cada 5 minutos",
+        }
+    }
+
+    /// Explicit `(min_secs, max_secs)` wait interval between autonomous actions.
+    pub fn idle_range_secs(self) -> (f32, f32) {
+        match self {
+            ActionPace::VeryFast => (2.0, 4.0),
+            ActionPace::Fast => (4.5, 7.5),
+            ActionPace::Normal => (8.0, 13.0),
+            ActionPace::Slow => (24.0, 36.0),
+            ActionPace::Every1Min => (55.0, 66.0),
+            ActionPace::Every2Min => (112.0, 128.0),
+            ActionPace::Every3Min => (170.0, 190.0),
+            ActionPace::Every5Min => (288.0, 315.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -14,6 +68,7 @@ pub struct Settings {
     pub theme: ThemeId,
     pub size: i32,
     pub auto_move: bool,
+    pub action_pace: ActionPace,
     pub always_on_top: bool,
     pub gravity: bool,
     pub show_bubbles: bool,
@@ -39,6 +94,7 @@ impl Default for Settings {
             theme: ThemeId::Dark,
             size: 190,
             auto_move: true,
+            action_pace: ActionPace::Normal,
             always_on_top: true,
             gravity: true,
             show_bubbles: true,
