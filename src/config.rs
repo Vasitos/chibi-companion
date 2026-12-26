@@ -302,6 +302,8 @@ pub struct Settings {
     pub shortcuts: ShortcutConfig,
     /// Whether the user has completed or dismissed the welcome nickname prompt for Chibi Peer.
     pub onboarding_done: bool,
+    /// Whether the user has completed or skipped the interactive Studio tour.
+    pub tour_done: bool,
 }
 
 impl Default for Settings {
@@ -346,6 +348,7 @@ impl Default for Settings {
             enabled_plugins: Vec::new(),
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
+            tour_done: false,
         }
     }
 }
@@ -451,6 +454,7 @@ impl Settings {
         self.active_skins = fresh.active_skins.clone();
         self.extension_repos = fresh.extension_repos.clone();
         self.onboarding_done = fresh.onboarding_done;
+        self.tour_done = fresh.tour_done;
     }
 
     /// True for new installs or users who just updated and still have the default nickname.

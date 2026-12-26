@@ -468,7 +468,7 @@ unsafe extern "system" fn wnd_proc(
                     } else if crate::config::ShortcutConfig::matches(&sc.dance, ch) {
                         Some(CMD_DANCE)
                     } else if crate::config::ShortcutConfig::matches(&sc.toggle_pomodoro, ch) {
-                        Some(CMD_STUDY_POMO_START)
+                        Some(CMD_STUDY_POMODORO)
                     } else if crate::config::ShortcutConfig::matches(&sc.open_studio, ch) {
                         Some(CMD_OPEN_STUDIO)
                     } else if crate::config::ShortcutConfig::matches(&sc.next_character, ch) {

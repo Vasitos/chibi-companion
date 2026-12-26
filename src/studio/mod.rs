@@ -481,6 +481,7 @@ struct StudioApp {
     was_minimized: bool,
     welcome_open: bool,
     welcome_nickname: String,
+    tour_step: Option<usize>,
 }
 
 impl StudioApp {
@@ -532,6 +533,7 @@ impl StudioApp {
         };
 
         let welcome_open = settings.needs_nickname_welcome();
+        let tour_step = (!settings.tour_done).then_some(0);
         let welcome_nickname = if settings
             .chibi_link
             .nickname
@@ -589,6 +591,7 @@ impl StudioApp {
             was_focused: true,
             welcome_open,
             welcome_nickname,
+            tour_step,
         }
     }
 
@@ -1331,6 +1334,109 @@ impl StudioApp {
         }
     }
 
+    fn tour_modal(&mut self, ctx: &egui::Context) {
+        if self.welcome_open || self.cx.whats_new || self.about_open {
+            return;
+        }
+        let Some(step) = self.tour_step else {
+            return;
+        };
+        let steps: [(View, &str, &str); 5] = [
+            (
+                View::Gallery,
+                tr("1/5 · Galería y skins"),
+                tr("Haz clic en cualquier tarjeta para activar tu chibi, cambia de skin o abre Detalles para ver su tema y licencia."),
+            ),
+            (
+                View::Extensions,
+                tr("2/5 · Extensiones y módulos"),
+                tr("Descarga personajes oficiales, temas independientes, packs de sonidos y activa Bienestar, Clima/AQI o plugins .chibiext."),
+            ),
+            (
+                View::Creator,
+                tr("3/5 · Crea tu propio chibi"),
+                tr("Diseña tu personaje en 3 pasos visuales con limpieza automática de fondo, tema propio, fuente y licencia — sin tocar código."),
+            ),
+            (
+                View::Link,
+                tr("4/5 · Chibi Link y juguetes"),
+                tr("Conecta con amigos o grupos cifrados E2EE, chatea en vivo y lanza pelotitas o galletas para que todos los chibis jueguen juntos."),
+            ),
+            (
+                View::Settings,
+                tr("5/5 · Atajos y rendimiento"),
+                tr("Configura atajos de teclado (B pelotita, G galleta, N personaje, P Pomodoro) y ajusta el consumo de CPU/RAM a tu gusto."),
+            ),
+        ];
+        let total = steps.len();
+        let cur = step.min(total - 1);
+        let (target_view, heading, body) = steps[cur];
+        self.view = target_view;
+
+        let p = self.cx.palette();
+        let mut finish = false;
+        let mut next_step: Option<usize> = Some(cur);
+
+        egui::Window::new(tr("Tour rápido de Chibi Studio"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .default_width(470.0)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(heading)
+                        .size(16.0)
+                        .strong()
+                        .color(color(p.accent)),
+                );
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(body).wrap());
+                ui.add_space(10.0);
+
+                // Step progress dots
+                ui.horizontal(|ui| {
+                    for i in 0..total {
+                        let c = if i == cur {
+                            color(p.accent)
+                        } else {
+                            color(p.border)
+                        };
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, c);
+                    }
+                });
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Saltar tour")).clicked() {
+                        finish = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if cur + 1 < total {
+                            if widgets::primary(ui, &p, tr("Siguiente")).clicked() {
+                                next_step = Some(cur + 1);
+                            }
+                        } else if widgets::primary(ui, &p, tr("¡Empezar!")).clicked() {
+                            finish = true;
+                        }
+                        if cur > 0 && ui.button(tr("Anterior")).clicked() {
+                            next_step = Some(cur - 1);
+                        }
+                    });
+                });
+            });
+
+        if finish {
+            self.tour_step = None;
+            self.view = View::Gallery;
+            self.cx.update_settings(|s| s.tour_done = true);
+        } else {
+            self.tour_step = next_step;
+        }
+    }
+
     fn show_toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.cx.toasts.retain(|t| t.until > now);
@@ -1482,6 +1588,7 @@ impl eframe::App for StudioApp {
         self.about(ctx);
         self.whats_new(ctx);
         self.welcome_modal(ctx);
+        self.tour_modal(ctx);
         self.confirm_leave(ctx);
         self.show_toasts(ctx);
         if !self.japanese_font_checked && theme_bridge::needs_japanese_font(ctx) {
