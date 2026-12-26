@@ -466,6 +466,7 @@ jobs:
             libxcb-devel \
             wayland-devel \
             libxkbcommon-devel \
+            dejavu-sans-fonts \
             rpm-build \
             tar \
             gzip \
@@ -587,6 +588,7 @@ jobs:
             libxcb \
             wayland \
             libxkbcommon \
+            ttf-dejavu \
             tar \
             zstd \
             gzip

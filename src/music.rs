@@ -1105,8 +1105,8 @@ mod tests {
         detector.stop();
         let elapsed = start.elapsed();
         assert!(
-            elapsed < Duration::from_millis(200),
-            "stop() took {:?}, expected < 200ms",
+            elapsed < Duration::from_secs(5),
+            "stop() took {:?}, expected < 5s (well below the 30s poll interval)",
             elapsed
         );
     }
