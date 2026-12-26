@@ -34,6 +34,8 @@ pub struct Extensions {
     new_repo_input: String,
     rx: Option<Receiver<BgMsg>>,
     initialized: bool,
+    pending_updates: Vec<(String, String, String)>,
+    banner_dismissed: bool,
 }
 
 impl Default for Extensions {
@@ -45,74 +47,97 @@ impl Default for Extensions {
             new_repo_input: String::new(),
             rx: None,
             initialized: false,
+            pending_updates: Vec::new(),
+            banner_dismissed: false,
         }
     }
 }
 
 impl Extensions {
+    pub fn ensure_checked(&mut self, cx: &Cx, ctx: egui::Context) {
+        if !self.initialized {
+            self.initialized = true;
+            self.refresh_catalogs(cx, ctx);
+        }
+    }
+
+    pub fn pending_updates(&self) -> &[(String, String, String)] {
+        &self.pending_updates
+    }
+
+    pub fn banner_visible(&self) -> bool {
+        !self.banner_dismissed && !self.pending_updates.is_empty()
+    }
+
+    pub fn dismiss_banner(&mut self) {
+        self.banner_dismissed = true;
+    }
+
+    pub fn refresh_pending_updates(&mut self, characters_dir: &std::path::Path) {
+        let installed = installed_versions(characters_dir);
+        let mut updates = Vec::new();
+        for (_, res) in &self.catalogs {
+            if let Ok(cat) = res {
+                for ext in &cat.extensions {
+                    if let Some(cur) = installed.get(&ext.id) {
+                        if is_newer_version(cur, &ext.version) {
+                            updates.push((ext.name.clone(), cur.clone(), ext.version.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_updates = updates;
+    }
+
     pub fn has_pending_work(&self) -> bool {
         self.loading || self.installing_id.is_some() || !self.new_repo_input.is_empty()
     }
 
     pub fn poll_bg(&mut self, cx: &mut Cx) {
         let mut finished = false;
-        if let Some(rx) = &self.rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    BgMsg::CatalogsLoaded(list) => {
-                        let installed = installed_versions(&cx.characters_dir);
-                        let mut updates = Vec::new();
-                        for (_, res) in &list {
-                            if let Ok(cat) = res {
-                                for ext in &cat.extensions {
-                                    if let Some(cur) = installed.get(&ext.id) {
-                                        if is_newer_version(cur, &ext.version) {
-                                            updates.push((
-                                                ext.name.clone(),
-                                                cur.clone(),
-                                                ext.version.clone(),
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if updates.len() == 1 {
-                            let (name, cur, next) = &updates[0];
-                            cx.toast(trf(
-                                "Actualización disponible para «{0}» (v{1} → v{2})",
-                                &[name, cur, next],
-                            ));
-                        } else if updates.len() > 1 {
-                            cx.toast(trf(
-                                "Hay {0} actualizaciones de personajes disponibles",
-                                &[&updates.len()],
-                            ));
-                        }
-                        self.catalogs = list;
-                        self.loading = false;
-                        finished = true;
+        let msgs: Vec<BgMsg> = self
+            .rx
+            .as_ref()
+            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
+            .unwrap_or_default();
+        for msg in msgs {
+            match msg {
+                BgMsg::CatalogsLoaded(list) => {
+                    self.catalogs = list;
+                    self.refresh_pending_updates(&cx.characters_dir);
+                    if self.pending_updates.len() == 1 {
+                        let (name, cur, next) = &self.pending_updates[0];
+                        cx.toast(trf(
+                            "Actualización disponible para «{0}» (v{1} → v{2})",
+                            &[name, cur, next],
+                        ));
+                    } else if self.pending_updates.len() > 1 {
+                        cx.toast(trf(
+                            "Hay {0} actualizaciones de personajes disponibles",
+                            &[&self.pending_updates.len()],
+                        ));
                     }
-                    BgMsg::Installed { is_update, result } => {
-                        self.installing_id = None;
-                        finished = true;
-                        match result {
-                            Ok(meta) => {
-                                cx.gallery_dirty = true;
-                                if is_update {
-                                    cx.toast(trf(
-                                        "«{0}» actualizado a v{1}",
-                                        &[&meta.name, &meta.version],
-                                    ));
-                                } else {
-                                    cx.toast(trf(
-                                        "«{0}» instalado desde extensiones",
-                                        &[&meta.name],
-                                    ));
-                                }
+                    self.loading = false;
+                    finished = true;
+                }
+                BgMsg::Installed { is_update, result } => {
+                    self.installing_id = None;
+                    finished = true;
+                    match result {
+                        Ok(meta) => {
+                            cx.gallery_dirty = true;
+                            self.refresh_pending_updates(&cx.characters_dir);
+                            if is_update {
+                                cx.toast(trf(
+                                    "«{0}» actualizado a v{1}",
+                                    &[&meta.name, &meta.version],
+                                ));
+                            } else {
+                                cx.toast(trf("«{0}» instalado desde extensiones", &[&meta.name]));
                             }
-                            Err(e) => cx.error(e),
                         }
+                        Err(e) => cx.error(e),
                     }
                 }
             }

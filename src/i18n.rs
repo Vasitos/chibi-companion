@@ -950,6 +950,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Instalado · v{0}", "Installed · v{0}", "導入済み · v{0}"),
     ("Detalles", "Details", "詳細"),
     ("Cerrar", "Close", "閉じる"),
+    ("Ir a Extensiones", "Open Extensions", "拡張機能を開く"),
     ("Sin licencia especificada", "No license specified", "ライセンス未指定"),
 ];
 

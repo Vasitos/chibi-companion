@@ -743,6 +743,7 @@ impl StudioApp {
                     );
                 });
                 ui.add_space(14.0);
+                let ext_updates = self.extensions.pending_updates().len();
                 for (view, icon, text) in [
                     (View::Gallery, Icon::Gallery, tr("Galería")),
                     (View::Extensions, Icon::Creator, tr("Extensiones")),
@@ -752,7 +753,28 @@ impl StudioApp {
                     (View::Performance, Icon::Performance, tr("Rendimiento")),
                     (View::Settings, Icon::Settings, tr("Ajustes")),
                 ] {
-                    if nav_item(ui, &p, icon, text, self.view == view).clicked() {
+                    let resp = nav_item(ui, &p, icon, text, self.view == view);
+                    if view == View::Extensions && ext_updates > 0 {
+                        let r = resp.rect;
+                        let badge_rect = egui::Rect::from_center_size(
+                            egui::pos2(r.right() - 18.0, r.center().y),
+                            egui::vec2(22.0, 18.0),
+                        );
+                        let (bg_c, fg_c) = if self.view == view {
+                            (color(p.accent_text), color(p.accent))
+                        } else {
+                            (color(p.accent), color(p.accent_text))
+                        };
+                        ui.painter().rect_filled(badge_rect, 9.0, bg_c);
+                        ui.painter().text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            ext_updates.to_string(),
+                            egui::FontId::proportional(11.0),
+                            fg_c,
+                        );
+                    }
+                    if resp.clicked() {
                         self.view = view;
                     }
                 }
@@ -821,6 +843,53 @@ impl StudioApp {
             });
         if modal.inner || modal.should_close() {
             self.about_open = false;
+        }
+    }
+
+    fn extension_update_banner(&mut self, ctx: &egui::Context) {
+        if self.view == View::Extensions || !self.extensions.banner_visible() {
+            return;
+        }
+        let updates = self.extensions.pending_updates();
+        let headline = if updates.len() == 1 {
+            let (name, cur, next) = &updates[0];
+            trf(
+                "Actualización disponible para «{0}» (v{1} → v{2})",
+                &[name, cur, next],
+            )
+        } else {
+            trf(
+                "Hay {0} actualizaciones de personajes disponibles",
+                &[&updates.len()],
+            )
+        };
+        let p = self.cx.palette();
+        let mut go_extensions = false;
+        let mut dismiss = false;
+        egui::TopBottomPanel::top("extension_update_banner")
+            .frame(
+                egui::Frame::new()
+                    .fill(color(p.surface))
+                    .stroke(egui::Stroke::new(1.0_f32, color(p.accent)))
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(headline).strong().color(color(p.text)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr("Cerrar")).clicked() {
+                            dismiss = true;
+                        }
+                        if primary(ui, &p, tr("Ir a Extensiones")).clicked() {
+                            go_extensions = true;
+                        }
+                    });
+                });
+            });
+        if go_extensions {
+            self.view = View::Extensions;
+        } else if dismiss {
+            self.extensions.dismiss_banner();
         }
     }
 
@@ -1120,6 +1189,7 @@ impl eframe::App for StudioApp {
         while let Ok(event) = self.events.try_recv() {
             self.handle_event(ctx, event);
         }
+        self.extensions.ensure_checked(&self.cx, ctx.clone());
         self.extensions.poll_bg(&mut self.cx);
         self.finish_update(ctx);
         if !self.force_quit && ctx.input(|i| i.viewport().close_requested()) {
@@ -1153,6 +1223,8 @@ impl eframe::App for StudioApp {
         if std::mem::take(&mut self.cx.gallery_dirty) {
             self.gallery.refresh(&self.cx.characters_dir);
             self.cx.refresh_character_theme();
+            self.extensions
+                .refresh_pending_updates(&self.cx.characters_dir);
         }
 
         self.sidebar(ctx);
@@ -1160,6 +1232,7 @@ impl eframe::App for StudioApp {
             self.performance.stop_monitoring();
         }
         self.update_banner(ctx);
+        self.extension_update_banner(ctx);
         let p = self.cx.palette();
         let active_motif = if self.cx.settings.use_character_theme {
             self.cx
