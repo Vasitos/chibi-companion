@@ -1,7 +1,7 @@
 //! Maps the app's `ThemePalette` to egui styles.
 
 use chibi_companion::renderer::cjk_font;
-use chibi_companion::theme::{ThemeId, ThemePalette};
+use chibi_companion::theme::ThemePalette;
 use eframe::egui::{
     self, style::WidgetVisuals, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
     FontId, Margin, Shadow, Stroke, Style, TextStyle, Theme, Visuals,
@@ -11,8 +11,7 @@ pub fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
-pub fn apply(ctx: &egui::Context, theme: ThemeId) {
-    let palette = theme.palette();
+pub fn apply_palette(ctx: &egui::Context, palette: ThemePalette) {
     ctx.set_theme(if palette.is_dark {
         Theme::Dark
     } else {
@@ -163,6 +162,7 @@ pub fn success(p: &ThemePalette) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chibi_companion::theme::ThemeId;
 
     #[test]
     fn japanese_pack_names_trigger_font_loading_in_any_locale() {

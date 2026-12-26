@@ -21,6 +21,33 @@ study = "sprites/study.png"
 curious = "sprites/curious.png"
 peek = "sprites/peek.png"
 
+[theme]
+name = "Golden Starlight"
+is_dark = true
+bg = "#191729"
+surface = "#26233D"
+hover = "#363257"
+border = "#544E82"
+text = "#FEFCE8"
+text_muted = "#C7C2DE"
+accent = "#FBBF24"
+accent_hover = "#FCD34D"
+accent_text = "#1B1626"
+bubble_bg = "#232038"
+bubble_border = "#FBBF24"
+bubble_text = "#FFFBEB"
+
+[license]
+id = "cc-by-4.0"
+name = "CC BY 4.0"
+holder = "Vasitos"
+allow_in_app = true
+allow_other_apps = true
+allow_derivatives = true
+allow_redistribution = true
+allow_commercial = true
+summary = "Personaje oficial de Chibi Companion bajo licencia CC BY 4.0 con atribución a Vasitos."
+
 [phrases]
 intro = ["¡Brillando por aquí!", "¡Hola! ¡Qué gran día!"]
 outro = ["¡Nos vemos pronto!", "¡Descansa mucho!"]

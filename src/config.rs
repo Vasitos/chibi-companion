@@ -202,6 +202,8 @@ impl ActionPace {
 pub struct Settings {
     pub active_character: String,
     pub theme: ThemeId,
+    /// When enabled, uses the active character's specialized `[theme]` palette if declared.
+    pub use_character_theme: bool,
     pub size: i32,
     pub auto_move: bool,
     pub action_pace: ActionPace,
@@ -242,6 +244,7 @@ impl Default for Settings {
         Self {
             active_character: "mochi-cat".to_string(),
             theme: ThemeId::Dark,
+            use_character_theme: true,
             size: 190,
             auto_move: true,
             action_pace: ActionPace::Normal,

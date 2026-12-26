@@ -13,6 +13,7 @@ use tiny_skia::Pixmap;
 
 use crate::config::PerformanceConfig;
 use crate::i18n::tr;
+use crate::theme::CharacterThemeManifest;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_defaults.rs"));
 #[cfg(target_os = "windows")]
@@ -388,6 +389,130 @@ impl SkinManifest {
     }
 }
 
+/// Optional license and usage permissions declared under `[license]` in `character.toml`.
+/// Legacy packs that omit `[license]` deserialize cleanly to `None` with full backward compatibility.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CharacterLicense {
+    pub id: String,
+    pub name: String,
+    pub holder: String,
+    pub allow_in_app: bool,
+    pub allow_other_apps: bool,
+    pub allow_derivatives: bool,
+    pub allow_redistribution: bool,
+    pub allow_commercial: bool,
+    pub summary: String,
+}
+
+impl Default for CharacterLicense {
+    fn default() -> Self {
+        Self {
+            id: "all-rights-reserved".to_string(),
+            name: "Solo uso en la app".to_string(),
+            holder: String::new(),
+            allow_in_app: true,
+            allow_other_apps: false,
+            allow_derivatives: false,
+            allow_redistribution: false,
+            allow_commercial: false,
+            summary: String::new(),
+        }
+    }
+}
+
+/// Built-in license presets selectable when creating a character pack in Chibi Studio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LicensePreset {
+    #[default]
+    CcByNc4,
+    CcBy4,
+    Mit,
+    InAppOnly,
+    VasitosExclusive,
+}
+
+impl LicensePreset {
+    pub const ALL: [Self; 5] = [
+        Self::CcByNc4,
+        Self::CcBy4,
+        Self::Mit,
+        Self::InAppOnly,
+        Self::VasitosExclusive,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CcByNc4 => tr("CC BY-NC 4.0 (Atribución, no comercial)"),
+            Self::CcBy4 => tr("CC BY 4.0 (Uso libre con atribución)"),
+            Self::Mit => tr("MIT (Libre y modificable)"),
+            Self::InAppOnly => tr("Solo uso en la app (Todos los derechos reservados)"),
+            Self::VasitosExclusive => tr("Exclusiva de Vasitos (Solo apps de Vasitos)"),
+        }
+    }
+
+    pub fn build(self, holder: &str) -> CharacterLicense {
+        let holder = holder.trim().to_string();
+        match self {
+            Self::CcByNc4 => CharacterLicense {
+                id: "cc-by-nc-4.0".into(),
+                name: "CC BY-NC 4.0".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: false,
+                summary: tr("Permitido usar, compartir y adaptar dando crédito al autor, sin fines comerciales.").into(),
+            },
+            Self::CcBy4 => CharacterLicense {
+                id: "cc-by-4.0".into(),
+                name: "CC BY 4.0".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: true,
+                summary: tr("Permitido usar, compartir y adaptar libremente dando crédito al autor.").into(),
+            },
+            Self::Mit => CharacterLicense {
+                id: "mit".into(),
+                name: "MIT".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: true,
+                summary: tr("Licencia MIT: uso, copia, modificación y distribución libres manteniendo el aviso de autoría.").into(),
+            },
+            Self::InAppOnly => CharacterLicense {
+                id: "all-rights-reserved".into(),
+                name: "All Rights Reserved".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: false,
+                allow_derivatives: false,
+                allow_redistribution: false,
+                allow_commercial: false,
+                summary: tr("Permitido usar únicamente dentro de Chibi Companion. Prohibido usar en otras apps, redistribuir o replicar el personaje.").into(),
+            },
+            Self::VasitosExclusive => CharacterLicense {
+                id: "vasitos-exclusive".into(),
+                name: "Vasitos Exclusive".into(),
+                holder: if holder.is_empty() { "Vasitos".into() } else { holder },
+                allow_in_app: true,
+                allow_other_apps: false,
+                allow_derivatives: false,
+                allow_redistribution: false,
+                allow_commercial: false,
+                summary: tr("Permitido usar únicamente dentro de aplicaciones oficiales de Vasitos. Prohibido usar en otras apps, redistribuir o replicar el personaje.").into(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
@@ -404,6 +529,10 @@ pub struct CharacterManifest {
     pub phrases: CharacterPhrases,
     #[serde(default)]
     pub skins: Vec<SkinManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<CharacterThemeManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<CharacterLicense>,
 }
 
 impl HighDropReaction for CharacterManifest {
@@ -434,6 +563,8 @@ impl Default for CharacterManifest {
             animations: HashMap::new(),
             phrases: CharacterPhrases::default(),
             skins: Vec::new(),
+            theme: None,
+            license: None,
         }
     }
 }
@@ -1443,9 +1574,40 @@ intro = ["Hello!"]
         };
         let mut ch = load_character(&entry).expect("kiku extension pack should load");
         assert_eq!(ch.manifest.name, "Kiku");
-        assert_eq!(ch.manifest.author, "Vasitos Corp");
+        assert_eq!(ch.manifest.author, "Vasitos");
         assert!(ch.manifest.supports_high_drop_reaction());
         assert!(!ch.manifest.high_drop_phrases().is_empty());
+
+        // Kiku must declare her specialized theme & Vasitos Exclusive license.
+        let theme = ch.manifest.theme.as_ref().expect("kiku should declare [theme]");
+        assert_eq!(theme.name, "Todoroki Blossom");
+        let kiku_pal = crate::theme::resolve_palette(
+            crate::theme::ThemeId::Dark,
+            true,
+            Some(theme),
+        );
+        assert_ne!(kiku_pal, crate::theme::ThemeId::Dark.palette());
+        let fallback_pal = crate::theme::resolve_palette(
+            crate::theme::ThemeId::Dark,
+            false,
+            Some(theme),
+        );
+        assert_eq!(fallback_pal, crate::theme::ThemeId::Dark.palette());
+
+        let lic = ch.manifest.license.as_ref().expect("kiku should declare [license]");
+        assert_eq!(lic.id, "vasitos-exclusive");
+        assert_eq!(lic.holder, "Vasitos");
+        assert!(lic.allow_in_app);
+        assert!(!lic.allow_other_apps);
+        assert!(!lic.allow_derivatives);
+        assert!(!lic.allow_redistribution);
+        assert!(!lic.allow_commercial);
+
+        // Legacy manifests omitting [theme] and [license] must deserialize cleanly.
+        let legacy: CharacterManifest =
+            toml::from_str("name = \"Legacy\"\nauthor = \"Old\"\n").unwrap();
+        assert!(legacy.theme.is_none());
+        assert!(legacy.license.is_none());
 
         // Every single SpriteKey pose must have a dedicated 512x512 sprite.
         for &(key, stem) in SpriteKey::ALL {

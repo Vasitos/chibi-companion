@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chibi_companion::character::{
-    CharacterEntry, CharacterManifest, CharacterPhrases, SpriteAnimationSpec, SpriteKey,
+    CharacterEntry, CharacterManifest, CharacterPhrases, LicensePreset, SpriteAnimationSpec,
+    SpriteKey,
 };
 use chibi_companion::i18n::{tr, trf};
 use chibi_companion::{chibipack, sprite_prep};
@@ -101,6 +102,7 @@ pub struct Creator {
     author: String,
     description: String,
     personality: PersonalityPreset,
+    license: Option<LicensePreset>,
     clean_white: bool,
     pose: SpriteKey,
     /// File stem (`idle`, `dance_1`…) -> source drawing.
@@ -120,6 +122,7 @@ impl Default for Creator {
             author: String::new(),
             description: String::new(),
             personality: PersonalityPreset::Cheerful,
+            license: None,
             clean_white: true,
             pose: SpriteKey::Idle,
             images: BTreeMap::new(),
@@ -282,12 +285,14 @@ impl Creator {
             let value = value.trim();
             if value.is_empty() { default } else { value }.to_string()
         };
+        let author = or(&self.author, tr("Anónimo"));
         CharacterManifest {
             name: or(&self.name, &self.id),
-            author: or(&self.author, tr("Anónimo")),
+            author: author.clone(),
             description: self.description.trim().to_string(),
             animations: animations(self.images.keys()),
             phrases: self.personality.phrases(),
+            license: self.license.map(|l| l.build(&author)),
             ..Default::default()
         }
     }
@@ -494,6 +499,52 @@ impl Creator {
             }
         });
 
+        ui.add_space(8.0);
+        ui.label(tr("Licencia y permisos"));
+        let selected_license_text = self
+            .license
+            .map(LicensePreset::label)
+            .unwrap_or_else(|| tr("Selecciona una licencia…"));
+        egui::ComboBox::from_id_salt("creator_license")
+            .width((ui.available_width() - 12.0).min(420.0))
+            .selected_text(selected_license_text)
+            .show_ui(ui, |ui| {
+                for preset in LicensePreset::ALL {
+                    ui.selectable_value(&mut self.license, Some(preset), preset.label());
+                }
+            });
+        if let Some(preset) = self.license {
+            let preview = preset.build(if self.author.trim().is_empty() {
+                tr("Anónimo")
+            } else {
+                self.author.trim()
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let perm = |ui: &mut Ui, ok: bool, label: &str| {
+                    let tint = if ok { success(&p) } else { color(p.text_muted) };
+                    let mark = if ok { "✓" } else { "✕" };
+                    badge(ui, &format!("{mark} {label}"), tint);
+                };
+                perm(ui, preview.allow_in_app, tr("Uso en app"));
+                perm(ui, preview.allow_other_apps, tr("Otras apps"));
+                perm(ui, preview.allow_derivatives, tr("Derivados"));
+                perm(ui, preview.allow_redistribution, tr("Redistribución"));
+                perm(ui, preview.allow_commercial, tr("Comercial"));
+            });
+            if !preview.summary.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(preview.summary)
+                            .small()
+                            .color(color(p.text_muted)),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+
         ui.add_space(4.0);
         egui::CollapsingHeader::new(tr("Opciones avanzadas"))
             .default_open(false)
@@ -506,6 +557,8 @@ impl Creator {
         ui.add_space(10.0);
         let err = if self.name.trim().is_empty() {
             Some(tr("Escribe un nombre para continuar.").to_string())
+        } else if self.license.is_none() {
+            Some(tr("Selecciona una licencia para continuar.").to_string())
         } else {
             chibipack::validate_id(&self.id).err()
         };

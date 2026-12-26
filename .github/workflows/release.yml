@@ -844,6 +844,8 @@ jobs:
               pack_bytes = pack_path.read_bytes()
               pack_sha = hashlib.sha256(pack_bytes).hexdigest()
               skins = [s.get("name", s.get("id", "")) for s in manifest.get("skins", []) if isinstance(s, dict)]
+              theme_cfg = manifest.get("theme") if isinstance(manifest.get("theme"), dict) else {}
+              license_cfg = manifest.get("license") if isinstance(manifest.get("license"), dict) else {}
               catalog_entries.append({
                   "id": cid,
                   "name": meta["name"],
@@ -852,6 +854,9 @@ jobs:
                   "description": manifest.get("description", ""),
                   "sprite_count": sprite_count,
                   "skins": skins,
+                  "theme_name": str(theme_cfg.get("name", "")),
+                  "license_name": str(license_cfg.get("name", "")),
+                  "license_summary": str(license_cfg.get("summary", "")),
                   "size_bytes": len(pack_bytes),
                   "sha256": pack_sha,
                   "download_url": f"https://github.com/{repo}/releases/download/{version}/{pack_name}",

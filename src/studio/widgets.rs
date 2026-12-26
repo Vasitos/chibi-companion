@@ -49,14 +49,16 @@ pub fn primary(ui: &mut Ui, p: &ThemePalette, text: &str) -> Response {
     .inner
 }
 
-pub fn badge(ui: &mut Ui, text: &str, tint: Color32) {
+pub fn badge(ui: &mut Ui, text: &str, tint: Color32) -> Response {
     Frame::new()
-        .stroke(Stroke::new(1.0_f32, tint))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(8, 2))
+        .fill(tint.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0_f32, tint.gamma_multiply(0.65)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).color(tint));
-        });
+            ui.add(egui::Label::new(RichText::new(text).size(11.5).strong().color(tint)).selectable(false));
+        })
+        .response
 }
 
 /// Selectable pill; `marked` shows a dot before the text.

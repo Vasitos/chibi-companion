@@ -5,26 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Nuevo personaje oficial disponible como extensión descargable: Kiku, la elfa tsundere de Todoroki.",
-  "Kiku incluye las 30 poses completas, animaciones multiframe (caminar, correr, saludar, bailar, dormir y música) y reacción ante caídas altas.",
-  "Incluye la skin alternativa «Casual Tokio» (cárdigan, falda larga, tenis y tote bag) seleccionable desde Studio y el menú del chibi.",
-  "Las skins alternativas ahora respetan su atuendo sin volver al vestido base en poses animadas."
+  "Nuevo personaje oficial disponible como extensión descargable: Kiku (por Vasitos), la elfa tsundere de Todoroki con 30 poses, animaciones multiframe y skin Casual Tokio.",
+  "Temas especializados por personaje: cada .chibipack puede traer su propia paleta (como Todoroki Blossom para Kiku) sin impacto en RAM ni CPU.",
+  "Licencias y permisos integrados en cada personaje y seleccionables al crear tu propio chibi en Studio (100 % retrocompatible con packs antiguos).",
+  "Corregido el desbordamiento de texto sobre las etiquetas en Extensiones y pulido visual de tarjetas, insignias y skins animadas en Studio."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "New official character available as a downloadable extension: Kiku, the tsundere elf from Todoroki.",
-  "Kiku includes all 30 poses, multi-frame animations (walk, run, wave, dance, sleep and music), and a high-drop landing reaction.",
-  "Includes the alternate “Casual Tokio” skin (cardigan, long skirt, sneakers and tote bag), switchable from Studio and the chibi menu.",
-  "Alternate skins now keep their outfit consistently without flashing back to base animation frames."
+  "New official downloadable extension: Kiku (by Vasitos), the tsundere elf from Todoroki with all 30 poses, multi-frame animations, and the Casual Tokio skin.",
+  "Character-specific themes: each .chibipack can define its own palette (like Todoroki Blossom for Kiku) with zero RAM or CPU overhead.",
+  "Built-in licenses & permissions for every character pack, with a license picker in Studio's Creator wizard (100% backward compatible with older packs).",
+  "Fixed text overlapping badges in Extensions and polished cards, pill badges, and animated skin switching across Studio."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "新しい公式キャラクター「Kiku（キク）」がダウンロード可能な拡張機能として登場しました。",
-  "全30ポーズ、マルチフレームアニメーション（歩行・走行・あいさつ・ダンス・睡眠・音楽）、高所落下リアクションに対応しています。",
-  "Studioやメニューから切り替えられる別スキン「Casual Tokio」（カーディガン・ロングスカート・スニーカー・トートバッグ）を収録しました。",
-  "別スキン適用中にアニメーションポーズで元の衣装に戻る不具合を修正しました。"
+  "新しい公式拡張キャラクター「Kiku（Vasitos 作）」が登場。全30ポーズ、マルチフレームアニメーション、別スキン「Casual Tokio」を収録しました。",
+  "キャラクター専用テーマに対応。各 .chibipack が独自の配色（Kiku の Todoroki Blossom など）を持てて、メモリやCPUの負荷も増えません。",
+  "キャラクターごとのライセンスと利用許諾に対応し、Studioの作成ウィザードでもライセンスを選択できるようになりました（旧パックとも完全互換）。",
+  "拡張機能一覧で説明文がバッジに重なるレイアウト崩れを修正し、カードやバッジ、別スキン適用時のアニメーション表示を改善しました。"
 ]

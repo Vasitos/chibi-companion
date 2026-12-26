@@ -1202,7 +1202,13 @@ unsafe fn handle_menu_command(cmd: u32) {
     let cur_pal = APP.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|rt| rt.model.settings.theme.palette())
+            .map(|rt| {
+                crate::theme::resolve_palette(
+                    rt.model.settings.theme,
+                    rt.model.settings.use_character_theme,
+                    rt.character.manifest.theme.as_ref(),
+                )
+            })
             .unwrap_or_else(|| ThemeId::Dark.palette())
     });
 
@@ -2044,7 +2050,11 @@ unsafe fn present_peer_frame(rt: &mut AppRuntime) {
     }
 
     let char_ref = rt.peer_character.as_ref().unwrap_or(&rt.character);
-    let pal = rt.model.settings.theme.palette();
+    let pal = crate::theme::resolve_palette(
+        rt.model.settings.theme,
+        rt.model.settings.use_character_theme,
+        rt.character.manifest.theme.as_ref(),
+    );
     renderer
         .render_peer(&rt.peer_model, &rt.model.settings, char_ref, pal, dib.slice_mut());
 
@@ -2153,7 +2163,11 @@ unsafe extern "system" fn peer_wnd_proc(
             let snap = APP.with(|cell| {
                 cell.borrow().as_ref().map(|rt| {
                     (
-                        rt.model.settings.theme.palette(),
+                        crate::theme::resolve_palette(
+                            rt.model.settings.theme,
+                            rt.model.settings.use_character_theme,
+                            rt.character.manifest.theme.as_ref(),
+                        ),
                         rt.peer_model.name.clone(),
                         rt.peer_model.activity_label.clone(),
                     )

@@ -246,37 +246,89 @@ impl Extensions {
                                     muted(ui, &p, tr("Este catálogo no tiene personajes todavía."));
                                 }
                                 for ext in &cat.extensions {
+                                    ui.add_space(6.0);
                                     ui.separator();
+                                    ui.add_space(6.0);
+                                    let row_w = ui.available_width();
+                                    let action_w = 128.0_f32.min((row_w * 0.34).max(96.0));
+                                    let info_w = (row_w - action_w - 18.0).max(160.0);
                                     ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&ext.name)
-                                                        .size(16.0)
-                                                        .color(color(p.text)),
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(info_w, 0.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_max_width(info_w);
+                                                ui.spacing_mut().item_spacing.y = 5.0;
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(6.0, 4.0);
+                                                    ui.label(
+                                                        RichText::new(&ext.name)
+                                                            .size(16.0)
+                                                            .strong()
+                                                            .color(color(p.text)),
+                                                    );
+                                                    if !ext.skins.is_empty() {
+                                                        badge(
+                                                            ui,
+                                                            &trf(
+                                                                "{0} skins",
+                                                                &[&ext.skins.len()],
+                                                            ),
+                                                            color(p.accent),
+                                                        );
+                                                    }
+                                                    if !ext.theme_name.trim().is_empty() {
+                                                        badge(
+                                                            ui,
+                                                            &trf(
+                                                                "Tema: {0}",
+                                                                &[&ext.theme_name],
+                                                            ),
+                                                            color(p.accent_hover),
+                                                        );
+                                                    }
+                                                    if !ext.license_name.trim().is_empty() {
+                                                        let resp = badge(
+                                                            ui,
+                                                            &ext.license_name,
+                                                            color(p.text_muted),
+                                                        );
+                                                        if !ext.license_summary.trim().is_empty() {
+                                                            resp.on_hover_text(&ext.license_summary);
+                                                        }
+                                                    }
+                                                });
+                                                let mb =
+                                                    (ext.size_bytes as f64) / (1024.0 * 1024.0);
+                                                let by_author = trf("por {0}", &[&ext.author]);
+                                                let meta_line = format!(
+                                                    "{by_author} · v{} · {} sprites · {:.1} MB",
+                                                    ext.version, ext.sprite_count, mb
                                                 );
-                                                if !ext.skins.is_empty() {
-                                                    badge(
-                                                        ui,
-                                                        &trf(
-                                                            "{0} skins",
-                                                            &[&ext.skins.len()],
-                                                        ),
-                                                        color(p.accent),
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(meta_line)
+                                                            .small()
+                                                            .color(color(p.text_muted)),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                if !ext.description.is_empty() {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&ext.description)
+                                                                .small()
+                                                                .color(color(p.text_muted)),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 }
-                                            });
-                                            let mb = (ext.size_bytes as f64) / (1024.0 * 1024.0);
-                                            let meta_line = format!(
-                                                "{} · v{} · {} sprites · {:.1} MB",
-                                                ext.author, ext.version, ext.sprite_count, mb
-                                            );
-                                            muted(ui, &p, meta_line);
-                                            if !ext.description.is_empty() {
-                                                muted(ui, &p, &ext.description);
-                                            }
-                                        });
-                                        ui.with_layout(
+                                            },
+                                        );
+                                        ui.add_space(10.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(action_w, 0.0),
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if installed_ids.contains(&ext.id) {

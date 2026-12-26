@@ -15,13 +15,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use chibi_companion::character::{resolve_characters_dir, CharacterEntry, SpriteKey};
+use chibi_companion::character::{
+    load_manifest, resolve_characters_dir, CharacterEntry, SpriteKey,
+};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::config::{write_atomic, Settings};
 use chibi_companion::i18n::{self, tr, trf};
 use chibi_companion::process::{self, StudioInstance};
 use chibi_companion::release_notes::{is_news, release_notes};
-use chibi_companion::theme::ThemePalette;
+use chibi_companion::theme::{resolve_palette, CharacterThemeManifest, ThemePalette};
 use chibi_companion::updater::install::{
     clean_abandoned_downloads, clean_old_version, InstallState, Package, SelfUpdater, UPDATED_FLAG,
 };
@@ -139,11 +141,20 @@ struct Toast {
     until: Instant,
 }
 
+fn load_character_theme(characters_dir: &std::path::Path, active_id: &str) -> Option<CharacterThemeManifest> {
+    let dir = characters_dir.join(active_id);
+    if !dir.is_dir() {
+        return None;
+    }
+    load_manifest(&dir, active_id).theme
+}
+
 /// State and services shared by every view.
 pub struct Cx {
     remote: Remote,
     pub settings: Settings,
     pub characters_dir: PathBuf,
+    pub active_character_theme: Option<CharacterThemeManifest>,
     pub request: Option<Request>,
     pub gallery_dirty: bool,
     pub updates: UpdateMonitor,
@@ -156,7 +167,21 @@ pub struct Cx {
 
 impl Cx {
     pub fn palette(&self) -> ThemePalette {
-        self.settings.theme.palette()
+        resolve_palette(
+            self.settings.theme,
+            self.settings.use_character_theme,
+            self.active_character_theme.as_ref(),
+        )
+    }
+
+    pub fn refresh_character_theme(&mut self) {
+        let prev = self.palette();
+        self.active_character_theme =
+            load_character_theme(&self.characters_dir, &self.settings.active_character);
+        let next = self.palette();
+        if next != prev {
+            theme_bridge::apply_palette(&self.remote.ctx, next);
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -194,14 +219,20 @@ impl Cx {
     }
 
     fn set_settings(&mut self, settings: Settings) {
+        let prev_palette = self.palette();
         if settings.language != self.settings.language {
             i18n::set_language(settings.language);
         }
-        if settings.theme != self.settings.theme {
-            theme_bridge::apply(&self.remote.ctx, settings.theme);
+        if settings.active_character != self.settings.active_character {
+            self.active_character_theme =
+                load_character_theme(&self.characters_dir, &settings.active_character);
         }
         self.updates.set_config((&settings).into());
         self.settings = settings;
+        let next_palette = self.palette();
+        if next_palette != prev_palette {
+            theme_bridge::apply_palette(&self.remote.ctx, next_palette);
+        }
     }
 
     pub fn launch_companion(&mut self) {
@@ -343,7 +374,14 @@ impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>, listener: Option<TcpListener>) -> Self {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
-        theme_bridge::apply(&cc.egui_ctx, settings.theme);
+        let active_character_theme =
+            load_character_theme(&characters_dir, &settings.active_character);
+        let initial_palette = resolve_palette(
+            settings.theme,
+            settings.use_character_theme,
+            active_character_theme.as_ref(),
+        );
+        theme_bridge::apply_palette(&cc.egui_ctx, initial_palette);
         let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
         if japanese_font_checked {
             theme_bridge::add_japanese_font(&cc.egui_ctx);
@@ -418,6 +456,7 @@ impl StudioApp {
                 remote,
                 settings,
                 characters_dir,
+                active_character_theme,
                 request: None,
                 gallery_dirty: true,
                 updates,
@@ -1113,6 +1152,7 @@ impl eframe::App for StudioApp {
         self.was_minimized = minimized;
         if std::mem::take(&mut self.cx.gallery_dirty) {
             self.gallery.refresh(&self.cx.characters_dir);
+            self.cx.refresh_character_theme();
         }
 
         self.sidebar(ctx);

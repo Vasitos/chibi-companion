@@ -530,29 +530,100 @@ fn language(ui: &mut Ui, cx: &mut Cx) {
 fn theme_picker(ui: &mut Ui, cx: &mut Cx) {
     let p = cx.palette();
     let mut theme = cx.settings.theme;
+    let mut use_char_theme = cx.settings.use_character_theme;
     ui.set_width(ui.available_width());
     section(ui, tr("Apariencia"));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (dark, name, target) in [
             (true, tr("Modo oscuro"), ThemeId::Dark),
             (false, tr("Modo claro"), ThemeId::Light),
         ] {
-            let selected = p.is_dark == dark;
+            let selected = !use_char_theme && p.is_dark == dark;
             if chip(ui, &p, name, selected, false).clicked() && !selected {
                 theme = target;
+                use_char_theme = false;
+            }
+        }
+        if let Some(custom) = &cx.active_character_theme {
+            let label = if custom.name.trim().is_empty() {
+                tr("Tema del personaje").to_string()
+            } else {
+                trf("Tema del personaje: {0}", &[&custom.name])
+            };
+            if chip(ui, &p, &label, use_char_theme, true).clicked() {
+                use_char_theme = !use_char_theme;
             }
         }
     });
     ui.horizontal_wrapped(|ui| {
+        if let Some(custom) = &cx.active_character_theme {
+            let q = custom.to_palette();
+            let title = if custom.name.trim().is_empty() {
+                tr("Del personaje")
+            } else {
+                custom.name.as_str()
+            };
+            if custom_swatch(ui, title, tr("Tema del personaje"), q, use_char_theme).clicked() {
+                use_char_theme = true;
+            }
+        }
         for &id in ThemeId::ALL {
-            if swatch(ui, id, id == cx.settings.theme).clicked() {
+            let selected = (!use_char_theme || cx.active_character_theme.is_none())
+                && id == cx.settings.theme;
+            if swatch(ui, id, selected).clicked() {
                 theme = id;
+                use_char_theme = false;
             }
         }
     });
-    if theme != cx.settings.theme {
-        cx.update_settings(|s| s.theme = theme);
+    if theme != cx.settings.theme || use_char_theme != cx.settings.use_character_theme {
+        cx.update_settings(|s| {
+            s.theme = theme;
+            s.use_character_theme = use_char_theme;
+        });
     }
+}
+
+fn custom_swatch(
+    ui: &mut Ui,
+    name: &str,
+    detail: &str,
+    q: chibi_companion::theme::ThemePalette,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(148.0, 84.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, name)
+    });
+    let highlight = selected || response.hovered() || response.has_focus();
+    let stroke = egui::Stroke::new(
+        if selected { 2.5_f32 } else { 1.0 },
+        color(if highlight { q.accent } else { q.border }),
+    );
+    let painter = ui.painter();
+    painter.rect(rect, 12, color(q.bg), stroke, egui::StrokeKind::Inside);
+    for (i, c) in [q.surface, q.hover, q.accent].into_iter().enumerate() {
+        let center = rect.left_top() + egui::vec2(24.0 + 26.0 * i as f32, 26.0);
+        painter.circle(
+            center,
+            10.0,
+            color(c),
+            egui::Stroke::new(1.0_f32, color(q.border)),
+        );
+    }
+    for (text, y, size, c) in [
+        (name, 50.0, 13.0, q.text),
+        (detail, 67.0, 11.0, q.text_muted),
+    ] {
+        painter.text(
+            rect.left_top() + egui::vec2(14.0, y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(size),
+            color(c),
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn swatch(ui: &mut Ui, id: ThemeId, selected: bool) -> egui::Response {

@@ -162,6 +162,7 @@ impl Renderer {
                 system_font(),
                 &mut self.glyph_cache,
                 model,
+                character,
                 hud_top_y,
                 opacity,
             );
@@ -883,6 +884,7 @@ fn draw_speech_bubble(
     font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
+    character: &LoadedCharacter,
     anchor_bottom_y: f32,
     global_opacity: f32,
 ) {
@@ -895,7 +897,11 @@ fn draw_speech_bubble(
         anchor_bottom_y,
         model.hop_offset_y,
         model.slide_offset_y,
-        model.settings.theme.palette(),
+        crate::theme::resolve_palette(
+            model.settings.theme,
+            model.settings.use_character_theme,
+            character.manifest.theme.as_ref(),
+        ),
         global_opacity,
     );
 }

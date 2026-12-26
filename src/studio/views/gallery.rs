@@ -150,8 +150,8 @@ impl Card {
         ui.add(
             egui::Label::new(RichText::new(author).small().color(color(p.text_muted))).truncate(),
         );
-        ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
             if active {
                 badge(ui, tr("Activo"), success(&p));
             }
@@ -167,6 +167,25 @@ impl Card {
                     &trf("{0} skins", &[&self.manifest.skins.len()]),
                     color(p.accent),
                 );
+            }
+            if let Some(theme) = &self.manifest.theme {
+                let label = if theme.name.trim().is_empty() {
+                    tr("Tema propio").to_string()
+                } else {
+                    trf("Tema: {0}", &[&theme.name])
+                };
+                badge(ui, &label, color(p.accent_hover));
+            }
+            if let Some(lic) = &self.manifest.license {
+                let label = if lic.name.trim().is_empty() {
+                    lic.id.as_str()
+                } else {
+                    lic.name.as_str()
+                };
+                let resp = badge(ui, label, color(p.text_muted));
+                if !lic.summary.trim().is_empty() {
+                    resp.on_hover_text(&lic.summary);
+                }
             }
         });
         if !self.manifest.skins.is_empty() {

@@ -1,7 +1,7 @@
 name = "Kiku"
-author = "Vasitos Corp"
+author = "Vasitos"
 version = "1.0.0"
-description = "Kiku, la elfa tsundere de Todoroki (25 años oficiales, y punto). Incluye las 30 poses completas, animaciones multiframe (caminar, correr, saludar, bailar, dormir y música), aterrizaje indignado ante caídas altas y skin alternativa Casual Tokio."
+description = "Kiku, la elfa tsundere de Todoroki (25 años oficiales, y punto). Incluye las 30 poses completas, animaciones multiframe, aterrizaje indignado, tema propio Todoroki Blossom y skin alternativa Casual Tokio."
 default_size = 195
 music_silent = true
 high_drop_threshold_px = 120.0
@@ -51,6 +51,33 @@ sleep = { frames = ["sprites/sleep.png", "sprites/sleep_2.png"], fps = 1.4 }
 id = "casual-tokyo"
 name = "Casual Tokio"
 dir = "skins/casual-tokyo"
+
+[theme]
+name = "Todoroki Blossom"
+is_dark = true
+bg = "#1A1426"
+surface = "#261E38"
+hover = "#372B50"
+border = "#5B4478"
+text = "#F7F1FF"
+text_muted = "#C3B2D9"
+accent = "#E879B8"
+accent_hover = "#F499CC"
+accent_text = "#1E1126"
+bubble_bg = "#241B36"
+bubble_border = "#E879B8"
+bubble_text = "#FAF5FF"
+
+[license]
+id = "vasitos-exclusive"
+name = "Vasitos Exclusive"
+holder = "Vasitos"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = false
+allow_commercial = false
+summary = "Permitido usar a Kiku únicamente dentro de aplicaciones oficiales de Vasitos. Se restringe su uso en otras apps que no sean de Vasitos y no se permite redistribuir ni replicar el personaje."
 
 [phrases]
 intro = [
