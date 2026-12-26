@@ -54,6 +54,36 @@ use crate::unix_menu::{MenuAction, MenuSnapshot, UnixContextMenu};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
 
+fn copy_to_clipboard(text: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    };
+    for &(bin, args) in candidates {
+        if let Ok(mut child) = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return;
+        }
+    }
+}
+
 fn build_menu_snapshot<'a>(
     characters: &'a [CharacterEntry],
     character: &'a LoadedCharacter,
@@ -66,8 +96,15 @@ fn build_menu_snapshot<'a>(
         active_character_id: &character.id,
         active_character_name: &character.manifest.name,
         active_theme: model.settings.theme,
+        active_sound: model.settings.alarm_sound,
+        active_pace: model.settings.action_pace,
         study_mode: model.study_mode,
         study_running: model.study_running,
+        pomodoro_dnd: model.settings.pomodoro_dnd,
+        auto_music: model.settings.auto_music,
+        auto_activity: model.settings.auto_activity,
+        auto_move: model.settings.auto_move,
+        show_bubbles: model.settings.show_bubbles,
         size_px: model.settings.size,
         gravity: model.settings.gravity,
         autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
@@ -368,6 +405,10 @@ impl UnixApp {
             MenuAction::ToggleStudyPause => self.model.toggle_study_pause(),
             MenuAction::ResetStudy => self.model.reset_study_timer(),
             MenuAction::StopStudy => self.model.stop_study_mode(area),
+            MenuAction::TogglePomodoroDnd => {
+                self.model.settings.pomodoro_dnd = !self.model.settings.pomodoro_dnd;
+                self.model.settings.save();
+            }
             MenuAction::SelectTheme(theme) => {
                 self.model.settings.theme = theme;
                 self.model.settings.save();
@@ -376,6 +417,40 @@ impl UnixApp {
                     2.4,
                     ParticleKind::Sparkle,
                 );
+            }
+            MenuAction::SelectSound(preset) => {
+                self.model.settings.alarm_sound = preset;
+                self.model.settings.save();
+                play_event_sound(
+                    preset,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::TimerDone,
+                );
+                self.model.show_important_bubble(
+                    &trf("Alarma: {0}", &[&preset.display_name()]),
+                    2.4,
+                    ParticleKind::Sparkle,
+                );
+            }
+            MenuAction::SetActionPace(pace) => {
+                self.model.set_action_pace(pace);
+            }
+            MenuAction::ToggleAutoMusic => {
+                self.model.settings.auto_music = !self.model.settings.auto_music;
+                self.model.settings.save();
+            }
+            MenuAction::ToggleAutoActivity => {
+                self.model.settings.auto_activity = !self.model.settings.auto_activity;
+                self.model.settings.save();
+            }
+            MenuAction::ToggleAutoMove => {
+                self.model.settings.auto_move = !self.model.settings.auto_move;
+                self.model.settings.save();
+            }
+            MenuAction::ToggleBubbles => {
+                self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
+                self.model.settings.save();
             }
             MenuAction::TriggerGesture(st, say) => {
                 self.model
@@ -437,6 +512,21 @@ impl UnixApp {
                 };
                 self.model
                     .show_important_bubble(&msg, 3.2, ParticleKind::Sparkle);
+            }
+            MenuAction::NewChibiLinkCode => {
+                let code = crate::chibi_link::generate_pairing_code();
+                self.model.settings.chibi_link.pairing_code = code.clone();
+                self.model.settings.chibi_link.enabled = true;
+                self.model.settings.chibi_link.last_peer_name.clear();
+                self.model.settings.chibi_link.last_peer_char_id.clear();
+                self.model.settings.save();
+                self.link.reconfigure(self.model.settings.chibi_link.clone());
+                copy_to_clipboard(&code);
+                self.model.show_important_bubble(
+                    tr("Código copiado"),
+                    3.0,
+                    ParticleKind::Heart,
+                );
             }
             MenuAction::ForgetChibiLink => {
                 self.model.settings.chibi_link.enabled = false;
