@@ -119,8 +119,15 @@ impl Card {
 
     fn contents(&mut self, ui: &mut Ui, cx: &mut Cx, active: bool) {
         let p = cx.palette();
+        let mut chosen = false;
         ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(THUMB), egui::Sense::hover());
+            let (rect, thumb) =
+                ui.allocate_exact_size(egui::Vec2::splat(THUMB), egui::Sense::click());
+            if !active && !cx.is_busy() {
+                chosen = thumb
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+            }
             if self.thumb.is_none() && ui.is_rect_visible(rect) {
                 self.thumb = load_thumb(ui.ctx(), &self.entry);
             }
@@ -150,12 +157,15 @@ impl Card {
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding.x = 10.0;
             if active {
-                ui.add_enabled(false, egui::Button::new("Activo"));
-            } else if primary(ui, &p, "Activar").clicked() {
-                let id = self.entry.id.clone();
-                if cx.update_settings(|s| s.active_character = id) {
-                    cx.toast(format!("{} es tu personaje activo", self.manifest.name));
+                if ui.button("Mostrar").clicked() {
+                    cx.launch_companion();
                 }
+            } else {
+                let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, "Activar"));
+                chosen |= button.inner.clicked();
+            }
+            if chosen {
+                cx.activate(&self.entry.id, &self.manifest.name);
             }
             if ui.button("Editar").clicked() {
                 cx.request = Some(Request::Edit(self.entry.clone()));

@@ -8,6 +8,8 @@ Este documento describe la arquitectura interna de **Chibi Companion**, su organ
 
 Chibi Companion sigue una arquitectura **nativa, modular y sin frameworks pesados** (sin Electron, sin WebView y sin runtimes externos). La lógica central se expone como biblioteca (`src/lib.rs`) para permitir pruebas unitarias, benchmarks reproducibles y generación de demos directamente sobre el motor real, mientras que `src/main.rs` ensambla el binario `ChibiCompanion` con los módulos específicos de plataforma y comandos CLI.
 
+Hay un solo ejecutable y dos tipos de proceso: sin argumentos (o con `--studio`) abre **Chibi Studio** (`src/studio/`, egui + OpenGL) con la bandeja, y este lanza el chibi en otro proceso con `--companion`. Así el chibi nunca inicializa OpenGL. `src/process.rs` detecta y reemplaza al chibi en ejecución mediante un archivo bloqueado por proceso (`.chibi-companion.<pid>.lock`).
+
 ```text
                         ┌──────────────────────────────────────────┐
                         │               src/main.rs                │

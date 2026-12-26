@@ -865,8 +865,8 @@ fn dyn_image_to_pixmap(dyn_img: image::DynamicImage, target_px: u32) -> Option<P
     rgba_to_pixmap(&rgba)
 }
 
-/// Square 64x64 head crop used for tray and window icons.
-pub fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
+#[cfg(target_os = "windows")]
+fn build_tray_rgba_64(img: &image::RgbaImage) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     let crop_x = (w as f32 * 0.13) as u32;
     let crop_y = (h as f32 * 0.05) as u32;

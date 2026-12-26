@@ -7,6 +7,7 @@ use chibi_companion::{
 mod dialogs;
 mod dnd;
 mod startup;
+mod studio;
 #[cfg(target_os = "windows")]
 mod themed_menu;
 
@@ -88,8 +89,16 @@ fn main() {
         }
     }
 
-    // Held until exit so Chibi Studio can tell that the companion is running.
     updater::install::clean_old_version();
-    let _presence = process::mark_companion_running();
-    window::run_app();
+    startup::upgrade_autostart("ChibiCompanion");
+
+    // The desktop pet runs in its own process, so it never loads the Studio's OpenGL.
+    if args.iter().any(|a| a == process::COMPANION_FLAG) {
+        // Held until exit so Chibi Studio can tell that the companion is running.
+        let _presence = process::mark_companion_running();
+        window::run_app();
+    } else if let Err(e) = studio::run() {
+        eprintln!("Chibi Studio: {e}");
+        std::process::exit(1);
+    }
 }

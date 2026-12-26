@@ -33,16 +33,24 @@ Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin re
 
 ## Chibi Studio
 
-`ChibiStudio` es la app de escritorio para gestionar tus personajes. Ábrela con su ejecutable o desde el menú clic derecho del chibi (**Abrir Chibi Studio**).
+Al abrir `ChibiCompanion` aparecen tu chibi y Chibi Studio, la ventana para gestionar tus personajes. Si la cierras, vuelve desde la bandeja o con clic derecho en el chibi (**Abrir Chibi Studio**).
 
-- **Galería**: activa, edita, importa y exporta personajes. Los cambios llegan en unos segundos al chibi en ejecución.
+| Comando | Qué abre |
+| --- | --- |
+| `ChibiCompanion` o `--studio` | Chibi Studio, la bandeja y tu chibi |
+| `ChibiCompanion archivo.chibipack` | Lo mismo, e importa ese personaje |
+| `ChibiCompanion --companion` | Solo el chibi, sin interfaz gráfica adicional (es lo que usa el inicio automático) |
+
+Con `--character <id>` eliges el personaje activo en cualquiera de ellos.
+
+- **Galería**: **Activar** pone al personaje en pantalla al momento, en lugar del que hubiera. También edita, importa y exporta.
 - **Editor**: vista previa animada, datos, frases, imágenes por pose y animaciones de varios cuadros (`[animations]`).
 - **Creador**: convierte una carpeta de dibujos (`idle.png`, `wave.png`, `dance_1.png`…) en un personaje, con limpieza opcional de fondos blancos.
 - **Rendimiento y apariencia**: modo oscuro/claro, las 6 paletas y los límites de consumo.
 - **Bandeja del sistema**: al cerrar la ventana, Studio sigue en la bandeja sin consumir CPU. Usa **Salir completamente** para cerrarlo. Si el escritorio no tiene bandeja, cerrar la ventana termina la app; en Wayland sin XWayland, la ventana se minimiza.
 
 ### Compartir personajes (`.chibipack`)
-Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml` y `sprites/` (máximo 64 archivos y 32 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
+Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, opcionalmente, `icon.png` (máximo 64 archivos y 32 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
 
 ### Perfiles de rendimiento
 
@@ -53,7 +61,7 @@ Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml` y `sprites/` (m
 | **Fluido** | 60 / 30 / 15 | 512 px | 12 | Sí | 0,8 s |
 
 ### Actualizaciones
-La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza los ejecutables y reinicia Studio, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
+La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza el ejecutable y reinicia la app, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
 
 ---
 
@@ -107,8 +115,8 @@ Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasi
 
 | Plataforma | Archivo de Release | Instalación |
 | --- | --- | --- |
-| **Windows (x86_64)** | `ChibiCompanion-vX.Y.Z-windows-x86_64.exe` y `.zip` | Ejecutar el `.exe` directamente o descomprimir el `.zip` con los packs iniciales |
-| **macOS (Apple Silicon & Intel)** | `ChibiCompanion-vX.Y.Z-macos-universal.zip` | Descomprimir y abrir `ChibiCompanion.app` |
+| **Windows (x86_64)** | `ChibiCompanion-Setup-vX.Y.Z-windows-x86_64.exe` | Abrir el instalador (no pide permisos de administrador). También hay un `.exe` suelto y un `.zip` portable |
+| **macOS (Apple Silicon & Intel)** | `ChibiCompanion-vX.Y.Z-macos-universal.dmg` | Arrastrar `ChibiCompanion.app` a Aplicaciones. También hay un `.zip` |
 | **Ubuntu / Debian** | `chibi-companion_X.Y.Z_ubuntu_amd64.deb` | `sudo apt install ./chibi-companion_*_ubuntu_amd64.deb` |
 | **Fedora** | `chibi-companion-X.Y.Z-1.fedora.x86_64.rpm` | `sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm` |
 | **Arch Linux** | `chibi-companion-X.Y.Z-1-arch-x86_64.pkg.tar.zst` | `sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst` |
@@ -119,11 +127,11 @@ Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasi
 Requiere [Rust](https://rustup.rs/) (en Linux también `pkg-config`, X11/XCB, Wayland y `libxkbcommon`):
 
 ```bash
-cargo build --release --bins   # ChibiCompanion y ChibiStudio
+cargo build --release
 ```
 
 ### Releases automáticos con Rollback (GitHub Actions)
-El workflow `.github/workflows/release.yml` genera un tag SemVer + Release multiplataforma (Windows, macOS Universal2, Ubuntu `.deb`, Fedora `.rpm` y Arch `.pkg.tar.zst`).
+El workflow `.github/workflows/release.yml` genera un tag SemVer + Release multiplataforma (Windows (instalador y portable), macOS Universal2 `.dmg`, Ubuntu `.deb`, Fedora `.rpm` y Arch `.pkg.tar.zst`).
 - Ejecútalo desde **Actions → Release (Windows, macOS & Linux) → Run workflow** indicando la versión (por ejemplo `v3.6.0`), o haciendo `git push origin v3.6.0`.
 - **Soporte de rollback automático**: si cualquiera de los 5 builds, pruebas, verificación de artefactos o publicación falla (o se cancela), el job `rollback` elimina automáticamente el **Draft Release** y el **tag Git** creados para evitar tags o versiones huérfanas. Las releases ya publicadas previamente están protegidas y nunca se modifican ni borran.
 
@@ -169,13 +177,12 @@ chibi-companion/
 │   └── _template/                     # Plantilla TOML + sprite_manifest_standard.json
 ├── src/
 │   ├── lib.rs                         # Biblioteca central compartida por el binario, tests y ejemplos
-│   ├── main.rs                        # Punto de entrada + comandos CLI (--prepare-sprites, --test-music)
+│   ├── main.rs                        # Punto de entrada + comandos CLI (--companion, --studio, --prepare-sprites…)
 │   ├── calendar.rs                    # Monitor universal .ics (Google/Outlook/iCloud) + fechas locales
 │   ├── character.rs                   # Packs dinámicos, caché LRU lazy, escalado adaptativo e ícono de bandeja
-│   ├── bin/chibi_studio.rs            # Punto de entrada de Chibi Studio
 │   ├── studio/                        # Interfaz de Chibi Studio (egui): vistas, tema y bandeja
 │   ├── chibipack.rs                   # Formato .chibipack: exportación e importación validada
-│   ├── process.rs                     # Detección y lanzamiento entre ambos ejecutables
+│   ├── process.rs                     # Detección y lanzamiento entre el chibi y Chibi Studio
 │   ├── updater.rs, updater/           # Aviso de versiones nuevas y actualización verificada
 │   ├── chibi_link.rs                  # Conexión entre PCs E2EE (ChaCha20-Poly1305) + mensajes
 │   ├── config.rs                      # Preferencias persistentes multiplataforma (settings.json)

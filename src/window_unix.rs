@@ -40,7 +40,7 @@ use crate::chibi_link::ChibiLinkClient;
 use crate::config::{Settings, SettingsWatcher};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
-use crate::process::{spawn_sibling, STUDIO};
+use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
@@ -267,7 +267,7 @@ impl UnixApp {
                 }
             }
             MenuAction::OpenStudio => {
-                if let Err(msg) = spawn_sibling(STUDIO) {
+                if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
                     self.model.say_custom(&msg, 4.0);
                 }
             }
@@ -746,7 +746,7 @@ impl ApplicationHandler for UnixApp {
                 eprint!("\x07");
             }
 
-            if self.model.should_exit {
+            if self.model.should_exit || termination_requested() {
                 self.dnd.disable();
                 self.calendar.stop();
                 self.activity.stop();

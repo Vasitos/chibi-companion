@@ -49,7 +49,7 @@ use crate::dialogs::{
 };
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
-use crate::process::{spawn_sibling, STUDIO};
+use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
@@ -1508,7 +1508,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                     );
                 }
                 CMD_OPEN_STUDIO => {
-                    if let Err(msg) = spawn_sibling(STUDIO) {
+                    if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
                         rt.model.say_custom(&msg, 4.0);
                     }
                 }

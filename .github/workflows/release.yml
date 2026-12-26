@@ -124,7 +124,7 @@ jobs:
           echo "Draft release created (id=${RELEASE_ID}). Proceeding to 5-OS build matrix."
 
   # =========================================================================
-  # 2. WINDOWS (x86_64 portable .zip)
+  # 2. WINDOWS (x86_64 installer, standalone .exe & portable .zip)
   # =========================================================================
   build-windows:
     name: Build Windows (x86_64)
@@ -148,22 +148,28 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows standalone .exe & portable .zip
+      - name: Package Windows installer, standalone .exe & portable .zip
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $stage = "dist/ChibiCompanion"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           $exe = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.exe"
           Copy-Item "target/release/ChibiCompanion.exe" $exe
-          Copy-Item "target/release/ChibiCompanion.exe", "target/release/ChibiStudio.exe" "$stage/"
+          Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
           Copy-Item -Recurse "characters" "$stage/characters"
           Copy-Item "README.md", "LICENSE" "$stage/"
           $zip = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source ?? "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$env:PKG_VERSION" "/DStage=$PWD\dist\ChibiCompanion" "/O$PWD\dist" "/FChibiCompanion-Setup-$env:VERSION-windows-x86_64" "packaging\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
           Remove-Item -Recurse -Force $stage
-          Get-Item $exe, $zip
+          Get-Item $exe, $zip, $setup
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -175,7 +181,7 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 3. macOS (Universal2 Apple Silicon + Intel .app inside .zip)
+  # 3. macOS (Universal2 Apple Silicon + Intel .app inside .dmg & .zip)
   # =========================================================================
   build-macos:
     name: Build macOS (Universal2)
@@ -203,24 +209,23 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
           mkdir -p dist/bin
-          for bin in ChibiCompanion ChibiStudio; do
-            lipo -create \
-              "target/aarch64-apple-darwin/release/${bin}" \
-              "target/x86_64-apple-darwin/release/${bin}" \
-              -output "dist/bin/${bin}"
-            lipo -info "dist/bin/${bin}"
-          done
+          lipo -create \
+            target/aarch64-apple-darwin/release/ChibiCompanion \
+            target/x86_64-apple-darwin/release/ChibiCompanion \
+            -output dist/bin/ChibiCompanion
+          lipo -info dist/bin/ChibiCompanion
 
-      - name: Package macOS .app bundle (.zip)
+      - name: Package macOS .app bundle (.dmg & .zip)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: |
           APP_DIR="dist/ChibiCompanion.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-          install -m 755 dist/bin/ChibiCompanion dist/bin/ChibiStudio "${APP_DIR}/Contents/MacOS/"
+          install -m 755 dist/bin/ChibiCompanion "${APP_DIR}/Contents/MacOS/"
           cp -R characters "${APP_DIR}/Contents/Resources/characters"
           cp README.md LICENSE "${APP_DIR}/Contents/Resources/"
+          sips -s format icns assets/app-icon.png --out "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
           cat > "${APP_DIR}/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -234,20 +239,38 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${PKG_VERSION}</string>
             <key>CFBundleExecutable</key><string>ChibiCompanion</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>UTExportedTypeDeclarations</key>
+            <array><dict>
+              <key>UTTypeIdentifier</key><string>io.vasitos.chibipack</string>
+              <key>UTTypeDescription</key><string>Chibi Companion character</string>
+              <key>UTTypeIconFile</key><string>AppIcon</string>
+              <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+              <key>UTTypeTagSpecification</key>
+              <dict><key>public.filename-extension</key><array><string>chibipack</string></array></dict>
+            </dict></array>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
 
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
-          rm -rf "${APP_DIR}" dist/bin
-          ls -lh "dist/ChibiCompanion-${VERSION}-macos-universal.zip"
+
+          # The Applications link lets users install by dragging the app onto it.
+          mkdir dist/dmg
+          mv "${APP_DIR}" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Chibi Companion" -srcfolder dist/dmg -ov -format UDZO "dist/ChibiCompanion-${VERSION}-macos-universal.dmg"
+          rm -rf dist/dmg dist/bin
+          ls -lh dist/
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: build-macos
-          path: dist/ChibiCompanion-*-macos-universal.zip
+          path: |
+            dist/ChibiCompanion-*-macos-universal.dmg
+            dist/ChibiCompanion-*-macos-universal.zip
           if-no-files-found: error
 
   # =========================================================================
@@ -297,7 +320,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
@@ -309,33 +332,15 @@ jobs:
             "${DEB_ROOT}/DEBIAN" \
             "${DEB_ROOT}/usr/bin" \
             "${DEB_ROOT}/usr/share/chibi-companion" \
-            "${DEB_ROOT}/usr/share/applications" \
             "${DEB_ROOT}/usr/share/doc/chibi-companion"
 
           install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
-          install -m 755 target/release/ChibiStudio "${DEB_ROOT}/usr/bin/chibi-studio"
           cp -r characters "${DEB_ROOT}/usr/share/chibi-companion/characters"
           cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
-
-          cat > "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
-
-          cat > "${DEB_ROOT}/usr/share/applications/chibi-studio.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Studio
-          Comment=Create, edit and share chibi characters
-          Exec=/usr/bin/chibi-studio
-          Terminal=false
-          Categories=Graphics;Utility;
-          EOF
+          install -Dm644 packaging/linux/chibi-companion.desktop "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop"
+          install -Dm644 packaging/linux/chibipack.xml "${DEB_ROOT}/usr/share/mime/packages/chibipack.xml"
+          install -Dm644 assets/app-icon.png "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+          install -Dm644 assets/app-icon.png "${DEB_ROOT}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
 
           cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
           Package: chibi-companion
@@ -414,7 +419,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-fedora-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-fedora-x86_64"
@@ -425,29 +430,10 @@ jobs:
           mkdir -p "${RPM_TOP}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           SRC_DIR="${RPM_TOP}/SOURCES/stage"
           mkdir -p "${SRC_DIR}"
-          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${SRC_DIR}/"
+          install -m 755 target/release/ChibiCompanion "${SRC_DIR}/"
           cp -r characters "${SRC_DIR}/characters"
           cp LICENSE "${SRC_DIR}/LICENSE"
-
-          cat > "${SRC_DIR}/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
-
-          cat > "${SRC_DIR}/chibi-studio.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Studio
-          Comment=Create, edit and share chibi characters
-          Exec=/usr/bin/chibi-studio
-          Terminal=false
-          Categories=Graphics;Utility;
-          EOF
+          cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${SRC_DIR}/"
 
           cat > "${RPM_TOP}/SPECS/chibi-companion.spec" <<EOF
           %define debug_package %{nil}
@@ -468,19 +454,21 @@ jobs:
 
           %install
           install -Dm755 "${SRC_DIR}/ChibiCompanion" "%{buildroot}/usr/bin/chibi-companion"
-          install -Dm755 "${SRC_DIR}/ChibiStudio" "%{buildroot}/usr/bin/chibi-studio"
           install -dm755 "%{buildroot}/usr/share/chibi-companion/characters"
           cp -r "${SRC_DIR}/characters/." "%{buildroot}/usr/share/chibi-companion/characters/"
           install -Dm644 "${SRC_DIR}/chibi-companion.desktop" "%{buildroot}/usr/share/applications/chibi-companion.desktop"
-          install -Dm644 "${SRC_DIR}/chibi-studio.desktop" "%{buildroot}/usr/share/applications/chibi-studio.desktop"
+          install -Dm644 "${SRC_DIR}/chibipack.xml" "%{buildroot}/usr/share/mime/packages/chibipack.xml"
+          install -Dm644 "${SRC_DIR}/app-icon.png" "%{buildroot}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+          install -Dm644 "${SRC_DIR}/app-icon.png" "%{buildroot}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
           install -Dm644 "${SRC_DIR}/LICENSE" "%{buildroot}/usr/share/licenses/chibi-companion/LICENSE"
 
           %files
           /usr/bin/chibi-companion
-          /usr/bin/chibi-studio
           /usr/share/chibi-companion/characters
           /usr/share/applications/chibi-companion.desktop
-          /usr/share/applications/chibi-studio.desktop
+          /usr/share/mime/packages/chibipack.xml
+          /usr/share/icons/hicolor/256x256/apps/chibi-companion.png
+          /usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png
           %license /usr/share/licenses/chibi-companion/LICENSE
           EOF
 
@@ -545,7 +533,7 @@ jobs:
           # 1. Portable tar.gz
           STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
           mkdir -p "${STAGE}"
-          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${STAGE}/"
+          install -m 755 target/release/ChibiCompanion "${STAGE}/"
           cp -r characters "${STAGE}/characters"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
@@ -556,29 +544,10 @@ jobs:
           ARCH_BUILD="/tmp/arch-pkg"
           rm -rf "${ARCH_BUILD}"
           mkdir -p "${ARCH_BUILD}/stage"
-          install -m 755 target/release/ChibiCompanion target/release/ChibiStudio "${ARCH_BUILD}/stage/"
+          install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/"
           cp -r characters "${ARCH_BUILD}/stage/characters"
           cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
-
-          cat > "${ARCH_BUILD}/stage/chibi-companion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Companion
-          Comment=Customizable native Rust desktop companion
-          Exec=/usr/bin/chibi-companion
-          Terminal=false
-          Categories=Utility;Amusement;
-          EOF
-
-          cat > "${ARCH_BUILD}/stage/chibi-studio.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Chibi Studio
-          Comment=Create, edit and share chibi characters
-          Exec=/usr/bin/chibi-studio
-          Terminal=false
-          Categories=Graphics;Utility;
-          EOF
+          cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${ARCH_BUILD}/stage/"
 
           cat > "${ARCH_BUILD}/PKGBUILD" <<EOF
           pkgname=chibi-companion
@@ -594,11 +563,12 @@ jobs:
 
           package() {
             install -Dm755 "${ARCH_BUILD}/stage/ChibiCompanion" "\${pkgdir}/usr/bin/chibi-companion"
-            install -Dm755 "${ARCH_BUILD}/stage/ChibiStudio" "\${pkgdir}/usr/bin/chibi-studio"
             install -dm755 "\${pkgdir}/usr/share/chibi-companion/characters"
             cp -r "${ARCH_BUILD}/stage/characters/." "\${pkgdir}/usr/share/chibi-companion/characters/"
             install -Dm644 "${ARCH_BUILD}/stage/chibi-companion.desktop" "\${pkgdir}/usr/share/applications/chibi-companion.desktop"
-            install -Dm644 "${ARCH_BUILD}/stage/chibi-studio.desktop" "\${pkgdir}/usr/share/applications/chibi-studio.desktop"
+            install -Dm644 "${ARCH_BUILD}/stage/chibipack.xml" "\${pkgdir}/usr/share/mime/packages/chibipack.xml"
+            install -Dm644 "${ARCH_BUILD}/stage/app-icon.png" "\${pkgdir}/usr/share/icons/hicolor/256x256/apps/chibi-companion.png"
+            install -Dm644 "${ARCH_BUILD}/stage/app-icon.png" "\${pkgdir}/usr/share/icons/hicolor/256x256/mimetypes/application-x-chibipack.png"
             install -Dm644 "${ARCH_BUILD}/stage/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
           }
           EOF
@@ -649,8 +619,10 @@ jobs:
           ls -lh
 
           EXPECTED=(
+            "ChibiCompanion-Setup-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
+            "ChibiCompanion-${VERSION}-macos-universal.dmg"
             "ChibiCompanion-${VERSION}-macos-universal.zip"
             "chibi-companion_${PKG_VERSION}_ubuntu_amd64.deb"
             "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz"

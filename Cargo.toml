@@ -7,15 +7,10 @@ description = "Customizable native Rust desktop companion for Windows, macOS, an
 readme = "README.md"
 keywords = ["desktop-pet", "chibi", "companion", "rust", "pomodoro"]
 categories = ["gui", "multimedia"]
-default-run = "ChibiCompanion"
 
 [[bin]]
 name = "ChibiCompanion"
 path = "src/main.rs"
-
-[[bin]]
-name = "ChibiStudio"
-path = "src/bin/chibi_studio.rs"
 
 [dependencies]
 base64 = "0.22"
@@ -32,6 +27,9 @@ sha2 = "0.10"
 tiny-skia = "0.11"
 toml = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -62,6 +60,7 @@ windows = { version = "0.58", features = [
 raw-window-handle = "0.6"
 
 [target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
 softbuffer = "0.4"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 winit = "0.30"

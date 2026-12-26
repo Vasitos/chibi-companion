@@ -11,3 +11,6 @@ pub mod sprite_prep;
 pub mod state;
 pub mod theme;
 pub mod updater;
+
+/// Official app icon, 256x256. Never the active character.
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");

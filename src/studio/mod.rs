@@ -1,6 +1,7 @@
 //! Chibi Studio: browse, create, edit and share characters. Closing the window hides
 //! it to the system tray; it only repaints on input or while a preview is playing.
 
+mod file_icon;
 mod preview;
 mod theme_bridge;
 mod tray;
@@ -14,10 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use chibi_companion::character::{
-    build_tray_rgba_64, discover_characters, find_sprite_file, load_manifest,
-    resolve_characters_dir, CharacterEntry, SpriteKey,
-};
+use chibi_companion::character::{resolve_characters_dir, CharacterEntry, SpriteKey};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::config::{write_atomic, PerformancePreset, Settings};
 use chibi_companion::process::{self, StudioInstance};
@@ -29,6 +27,7 @@ use chibi_companion::updater::{
     choose_announcer, notify_os_update, open_release_page, Announcer, UpdateInfo, UpdateMonitor,
     UpdateStatus,
 };
+use chibi_companion::APP_ICON_PNG;
 use eframe::egui::{self, RichText, ViewportCommand};
 
 use theme_bridge::color;
@@ -36,6 +35,7 @@ use tray::{TrayCommand, TrayHandle};
 use widgets::{muted, nav_item, primary, Icon};
 
 const PORT_FILE: &str = ".chibi-studio.port";
+const LAUNCHING: &str = "Llamando a tu chibi…";
 
 /// Results of background work, tray clicks and file dialogs.
 pub enum Event {
@@ -46,6 +46,8 @@ pub enum Event {
     UpdateStatus,
     Picked(Purpose, Option<PathBuf>),
     Imported(Result<PackMeta, String>),
+    /// The companion was launched; holds the text to show.
+    Companion(Result<String, String>),
     Exported(Result<PathBuf, String>),
     SpriteSaved {
         id: String,
@@ -111,7 +113,7 @@ impl Remote {
         match command {
             TrayCommand::OpenStudio => self.show(),
             TrayCommand::LaunchChibi => {
-                let _ = launch_companion();
+                std::thread::spawn(process::ensure_companion);
             }
             TrayCommand::SetPreset(preset) => {
                 let _ = set_preset(preset);
@@ -124,14 +126,6 @@ impl Remote {
 
 fn set_preset(preset: PerformancePreset) -> Result<Settings, String> {
     Settings::update(|s| s.performance = s.performance.with_preset(preset))
-}
-
-/// `Ok(false)` when the companion was already on screen.
-fn launch_companion() -> Result<bool, String> {
-    if process::is_companion_running() {
-        return Ok(false);
-    }
-    process::spawn_sibling(process::COMPANION).map(|_| true)
 }
 
 struct Toast {
@@ -201,11 +195,31 @@ impl Cx {
     }
 
     pub fn launch_companion(&mut self) {
-        match launch_companion() {
-            Ok(true) => self.toast("¡Tu chibi está en camino!"),
-            Ok(false) => self.toast("Tu chibi ya está en pantalla"),
-            Err(e) => self.error(e),
+        self.background(LAUNCHING, || {
+            let text = |launched| match launched {
+                true => "¡Aquí está tu chibi!".to_string(),
+                false => "Tu chibi ya está en pantalla".to_string(),
+            };
+            Event::Companion(process::ensure_companion().map(text))
+        });
+    }
+
+    /// Makes a character the active one and puts it on screen right away.
+    pub fn activate(&mut self, id: &str, name: &str) {
+        let (id, name) = (id.to_string(), name.to_string());
+        if self.update_settings(|s| s.active_character = id.clone()) {
+            self.background(LAUNCHING, move || {
+                let shown = process::replace_companion(&id);
+                Event::Companion(shown.map(|_| format!("{name} ya está en pantalla")))
+            });
         }
+    }
+
+    fn import_pack(&mut self, path: PathBuf) {
+        let dir = self.characters_dir.clone();
+        self.background("Importando personaje…", move || {
+            Event::Imported(chibipack::import_chibipack(&path, &dir))
+        });
     }
 
     pub fn background(
@@ -331,7 +345,7 @@ impl StudioApp {
         }
         let tray = {
             let remote = remote.clone();
-            let icon = app_icon(&settings, &characters_dir);
+            let icon = app_icon(64);
             TrayHandle::spawn(&icon, Box::new(move |c| remote.run_tray_command(c)))
         };
         let updates = {
@@ -392,6 +406,8 @@ impl StudioApp {
         }
         match event {
             Event::Show => {
+                // Another launch may have just imported a pack.
+                cx.gallery_dirty = true;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -408,7 +424,10 @@ impl StudioApp {
                 cx.toast(format!("{} importado como «{}»", meta.name, meta.id));
             }
             Event::Exported(Ok(path)) => cx.toast(format!("Guardado en {}", path.display())),
-            Event::Imported(Err(e)) | Event::Exported(Err(e)) => cx.error(e),
+            Event::Companion(Ok(text)) => cx.toast(text),
+            Event::Imported(Err(e)) | Event::Exported(Err(e)) | Event::Companion(Err(e)) => {
+                cx.error(e)
+            }
             Event::SpriteSaved {
                 id,
                 pose,
@@ -429,12 +448,7 @@ impl StudioApp {
     fn picked(&mut self, purpose: Purpose, path: PathBuf) {
         let cx = &mut self.cx;
         match purpose {
-            Purpose::ImportPack => {
-                let dir = cx.characters_dir.clone();
-                cx.background("Importando personaje…", move || {
-                    Event::Imported(chibipack::import_chibipack(&path, &dir))
-                });
-            }
+            Purpose::ImportPack => cx.import_pack(path),
             Purpose::ExportPack(char_dir) => cx.background("Exportando personaje…", move || {
                 // The dialog already asked about replacing `path`, so the extension is
                 // only added when that cannot hit a different existing file.
@@ -727,28 +741,11 @@ fn release_summary(title: &str, notes: &str, tag: &str) -> String {
     line.chars().take(160).collect()
 }
 
-/// Head of the active character, or a plain dot when no character is installed.
-fn app_icon(settings: &Settings, characters_dir: &std::path::Path) -> image::RgbaImage {
-    let characters = discover_characters(characters_dir);
-    let active = characters
-        .iter()
-        .find(|c| c.id == settings.active_character)
-        .or_else(|| characters.first());
-    active
-        .and_then(|c| {
-            let manifest = load_manifest(&c.dir, &c.id);
-            find_sprite_file(&c.dir, &manifest.sprites.idle, "idle")
-        })
-        .and_then(|path| image::open(path).ok())
-        .map(|img| build_tray_rgba_64(&img.to_rgba8()))
-        .unwrap_or_else(|| {
-            let [r, g, b] = settings.theme.palette().accent;
-            image::RgbaImage::from_fn(64, 64, |x, y| {
-                let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
-                let inside = dx * dx + dy * dy < 30.0 * 30.0;
-                image::Rgba([r, g, b, if inside { 255 } else { 0 }])
-            })
-        })
+/// Official app icon, the same whatever character is active.
+fn app_icon(size: u32) -> image::RgbaImage {
+    let icon = image::load_from_memory(APP_ICON_PNG).expect("the embedded icon is a valid PNG");
+    icon.resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .to_rgba8()
 }
 
 #[cfg(target_os = "windows")]
@@ -783,6 +780,11 @@ fn listen_for_instances() -> Option<TcpListener> {
 
 pub fn run() -> Result<(), String> {
     let updated = std::env::args().any(|a| a == UPDATED_FLAG);
+    // Passed by the file manager when a .chibipack is opened.
+    let pack = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .find(|p| p.extension().is_some_and(|e| e == chibipack::EXTENSION));
     let patience = Duration::from_secs(if updated { 10 } else { 0 });
     let started = Instant::now();
     let _instance = loop {
@@ -792,14 +794,39 @@ pub fn run() -> Result<(), String> {
             StudioInstance::AlreadyRunning if started.elapsed() < patience => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            StudioInstance::AlreadyRunning => return show_running_instance(),
+            StudioInstance::AlreadyRunning => {
+                if let Some(Err(e)) =
+                    pack.map(|path| chibipack::import_chibipack(&path, &resolve_characters_dir()))
+                {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title("Chibi Studio")
+                        .set_description(e)
+                        .show();
+                }
+                if let Err(e) = process::ensure_companion() {
+                    eprintln!("Chibi Studio: {e}");
+                }
+                return show_running_instance();
+            }
         }
     };
     clean_old_version();
     clean_abandoned_downloads();
     let listener = listen_for_instances();
-    let settings = Settings::load();
-    let icon = app_icon(&settings, &resolve_characters_dir());
+    std::thread::spawn(file_icon::register);
+    let companion = std::thread::spawn(move || {
+        let shown = if updated {
+            // Still running the previous version.
+            process::replace_companion(&Settings::load().active_character)
+        } else {
+            process::ensure_companion().map(|_| ())
+        };
+        if let Err(e) = shown {
+            eprintln!("Chibi Studio: {e}");
+        }
+    });
+    let icon = app_icon(256);
 
     // Wayland has no way to hide a window, so XWayland is used whenever it exists.
     // Without it, closing minimizes the window instead.
@@ -809,7 +836,7 @@ pub fn run() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Chibi Studio")
-            .with_app_id("chibi-studio")
+            .with_app_id("chibi-companion")
             .with_inner_size([1120.0, 740.0])
             .with_min_inner_size([860.0, 560.0])
             .with_icon(egui::IconData {
@@ -826,21 +853,25 @@ pub fn run() -> Result<(), String> {
         }),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Chibi Studio",
         options,
         Box::new(move |cc| {
             let mut app = StudioApp::new(cc, listener, can_hide);
             if updated {
-                app.cx.toast(format!(
-                    "Actualizado a v{}. Si tu chibi está abierto, ciérralo y vuelve a lanzarlo.",
-                    env!("CARGO_PKG_VERSION")
-                ));
+                app.cx
+                    .toast(concat!("Actualizado a v", env!("CARGO_PKG_VERSION")));
+            }
+            if let Some(path) = pack {
+                app.cx.import_pack(path);
             }
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    // Even if the window could not open, the companion must have time to appear.
+    let _ = companion.join();
+    result
 }
 
 #[cfg(test)]

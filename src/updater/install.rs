@@ -1,6 +1,6 @@
-//! In-app update: download, SHA-256 check and swap of the installed executables.
+//! In-app update: download, SHA-256 check and swap of the installed executable.
 //!
-//! Only executables are replaced. Characters and settings can live next to them (or
+//! Only the executable is replaced. Characters and settings can live next to it (or
 //! inside the macOS bundle) and belong to the user.
 
 use std::fs::{self, File};
@@ -14,10 +14,16 @@ use sha2::{Digest, Sha256};
 
 use super::CURRENT_VERSION;
 use crate::http_client;
-use crate::process::{COMPANION, STUDIO};
 
 /// Passed to the new version so it waits for the old one to finish closing.
 pub const UPDATED_FLAG: &str = "--updated";
+
+/// Executable names, including the lowercase one used by Linux system packages.
+const EXE_NAMES: &[&str] = &["ChibiCompanion", "chibi-companion"];
+
+/// Searched for in the new executable: releases without it only have the desktop pet, so
+/// installing one would take Chibi Studio away.
+static STUDIO_MARK: &[u8] = b"chibi-companion:includes-chibi-studio";
 
 const SUMS_NAME: &str = "SHA256SUMS.txt";
 const STAGING_PREFIX: &str = ".chibi-update-";
@@ -92,10 +98,9 @@ impl Platform {
         }
     }
 
-    /// The bare Windows `.exe` is not used: it cannot carry Chibi Studio.
     fn suffixes(self) -> &'static [&'static str] {
         match self {
-            Self::Windows => &["-windows-x86_64.zip"],
+            Self::Windows => &["-windows-x86_64.zip", "-windows-x86_64.exe"],
             Self::MacOs => &["-macos-universal.zip"],
             Self::Arch => &["-linux-arch-x86_64.tar.gz", "-linux-ubuntu-x86_64.tar.gz"],
             Self::Fedora => &["-linux-fedora-x86_64.tar.gz", "-linux-ubuntu-x86_64.tar.gz"],
@@ -111,9 +116,10 @@ pub(super) fn select_package(assets: &[Asset]) -> Option<Package> {
 
 fn package_for(assets: &[Asset], platform: Platform) -> Option<Package> {
     let archive = platform.suffixes().iter().find_map(|suffix| {
-        assets
-            .iter()
-            .find(|a| a.name.starts_with("ChibiCompanion-") && a.name.ends_with(suffix))
+        assets.iter().find(|a| {
+            // `ChibiCompanion-Setup-…` is the installer, not the program.
+            a.name.starts_with("ChibiCompanion-v") && a.name.ends_with(suffix)
+        })
     })?;
     let sums = assets.iter().find(|a| a.name == SUMS_NAME)?;
     Some(Package {
@@ -216,20 +222,18 @@ impl Drop for Staging {
     }
 }
 
-fn exe_name(name: &str) -> String {
-    format!("{name}{}", std::env::consts::EXE_SUFFIX)
-}
-
 fn is_our_executable(file_name: &str) -> bool {
-    COMPANION
-        .iter()
-        .chain(STUDIO)
-        .any(|n| exe_name(n) == file_name)
+    let name = file_name.strip_suffix(std::env::consts::EXE_SUFFIX);
+    name.is_some_and(|n| EXE_NAMES.contains(&n))
 }
 
-/// Extracts the executables of a verified archive directly into `dest`.
-fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
+/// Takes the program out of a verified download and leaves it at `new`.
+fn extract(archive: &Path, new: &Path) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("No se pudo abrir la actualización: {e}");
+    let missing = || fail(&"no contiene el programa");
+    if archive.extension().is_some_and(|e| e == "exe") {
+        return fs::rename(archive, new).map_err(|e| fail(&e));
+    }
     if archive.extension().is_some_and(|e| e == "zip") {
         let file = File::open(archive).map_err(|e| fail(&e))?;
         let mut zip = zip::ZipArchive::new(file).map_err(|e| fail(&e))?;
@@ -237,13 +241,14 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
             let mut entry = zip.by_index(i).map_err(|e| fail(&e))?;
             let name = entry.name().rsplit(['/', '\\']).next().unwrap_or("");
             if entry.is_file() && is_our_executable(name) {
-                let mut out = File::create(dest.join(name)).map_err(|e| fail(&e))?;
+                let mut out = File::create(new).map_err(|e| fail(&e))?;
                 std::io::copy(&mut entry, &mut out).map_err(|e| fail(&e))?;
+                return Ok(());
             }
         }
-        return Ok(());
+        return Err(missing());
     }
-    let tree = dest.join("tree");
+    let tree = archive.with_file_name("tree");
     fs::create_dir(&tree).map_err(|e| fail(&e))?;
     let status = Command::new("tar")
         .arg("-xzf")
@@ -259,39 +264,20 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
     for folder in fs::read_dir(&tree).map_err(|e| fail(&e))?.flatten() {
         let files = fs::read_dir(folder.path()).into_iter().flatten().flatten();
         for file in files {
-            let name = file.file_name();
             let is_file = file.file_type().is_ok_and(|t| t.is_file());
-            if is_file && name.to_str().is_some_and(is_our_executable) {
-                fs::rename(file.path(), dest.join(&name)).map_err(|e| fail(&e))?;
+            if is_file && file.file_name().to_str().is_some_and(is_our_executable) {
+                return fs::rename(file.path(), new).map_err(|e| fail(&e));
             }
         }
     }
-    Ok(())
+    Err(missing())
 }
 
-/// Pairs every installed program with its replacement. A release missing one of them is
-/// refused as a whole, so the two programs never end up on different versions.
-fn plan(new_dir: &Path, running: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let install_dir = running.parent().ok_or("Ruta de instalación no válida")?;
-    let find = |dir: &Path, names: &[&str]| {
-        names
-            .iter()
-            .map(|n| dir.join(exe_name(n)))
-            .find(|p| p.is_file())
-    };
-    let mut swaps = Vec::new();
-    for names in [COMPANION, STUDIO] {
-        if let Some(installed) = find(install_dir, names) {
-            let new = find(new_dir, names).ok_or_else(|| {
-                format!("Esta versión no incluye {}. No se cambió nada.", names[0])
-            })?;
-            swaps.push((new, installed));
-        }
-    }
-    if !swaps.iter().any(|(_, installed)| installed == running) {
-        return Err("El programa cambió de nombre y no se puede actualizar solo.".to_string());
-    }
-    Ok(swaps)
+fn includes_studio(exe: &Path) -> std::io::Result<bool> {
+    let bytes = fs::read(exe)?;
+    Ok(bytes
+        .windows(STUDIO_MARK.len())
+        .any(|window| window == STUDIO_MARK))
 }
 
 fn old_path(exe: &Path) -> PathBuf {
@@ -325,21 +311,6 @@ fn swap(new: &Path, target: &Path) -> std::io::Result<()> {
     })
 }
 
-fn swap_all(swaps: &[(PathBuf, PathBuf)]) -> Result<(), String> {
-    for (i, (new, target)) in swaps.iter().enumerate() {
-        if let Err(e) = swap(new, target) {
-            for (_, done) in swaps[..i].iter().rev() {
-                let _ = fs::rename(old_path(done), done);
-            }
-            return Err(format!(
-                "No se pudo reemplazar {}: {e}. Se restauró la versión anterior.",
-                target.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn install(package: &Package, running: &Path, report: &dyn Fn(InstallState)) -> Result<(), String> {
     let install_dir = running.parent().ok_or("Ruta de instalación no válida")?;
     let staging = Staging::create(install_dir)?;
@@ -348,12 +319,8 @@ fn install(package: &Package, running: &Path, report: &dyn Fn(InstallState)) -> 
     let mut sums = Vec::new();
     download(&package.sums, MAX_SUMS_BYTES, &mut sums, &|_| {})?;
     let sums = String::from_utf8(sums).map_err(|_| format!("{SUMS_NAME} no es válido"))?;
-    let is_zip = package.archive.name.ends_with(".zip");
-    let archive = staging.0.join(if is_zip {
-        "update.zip"
-    } else {
-        "update.tar.gz"
-    });
+    let extension = package.archive.name.rsplit('.').next().unwrap_or("");
+    let archive = staging.0.join("update").with_extension(extension);
     let mut file = File::create(&archive).map_err(|e| e.to_string())?;
     let hash = download(&package.archive, MAX_ARCHIVE_BYTES, &mut file, &|percent| {
         report(InstallState::Downloading(percent))
@@ -369,9 +336,13 @@ fn install(package: &Package, running: &Path, report: &dyn Fn(InstallState)) -> 
 
 fn apply(archive: &Path, staging: &Path, running: &Path) -> Result<(), String> {
     let new = staging.join("new");
-    fs::create_dir(&new).map_err(|e| e.to_string())?;
     extract(archive, &new)?;
-    swap_all(&plan(&new, running)?)
+    if !includes_studio(&new).map_err(|e| e.to_string())? {
+        return Err("Esta versión no incluye Chibi Studio. No se cambió nada.".to_string());
+    }
+    swap(&new, running).map_err(|e| {
+        format!("No se pudo reemplazar el programa: {e}. Se conservó la versión anterior.")
+    })
 }
 
 /// Runs the update on a background thread.
@@ -485,6 +456,7 @@ mod tests {
         [
             "chibi-companion-4.0.0-1-arch-x86_64.pkg.tar.zst",
             "chibi-companion_4.0.0_ubuntu_amd64.deb",
+            "ChibiCompanion-Setup-v4.0.0-windows-x86_64.exe",
             "ChibiCompanion-v4.0.0-linux-arch-x86_64.tar.gz",
             "ChibiCompanion-v4.0.0-linux-fedora-x86_64.tar.gz",
             "ChibiCompanion-v4.0.0-linux-ubuntu-x86_64.tar.gz",
@@ -545,6 +517,11 @@ mod tests {
         };
         let fallback = package_for(&without("linux-arch"), Platform::Arch).unwrap();
         assert!(fallback.archive.name.contains("ubuntu"));
+        let bare = package_for(&without(".zip"), Platform::Windows).unwrap();
+        assert_eq!(
+            bare.archive.name,
+            "ChibiCompanion-v4.0.0-windows-x86_64.exe"
+        );
         assert_eq!(package_for(&without("SHA256"), Platform::Arch), None);
         assert_eq!(package_for(&without("macos"), Platform::MacOs), None);
     }
@@ -612,81 +589,79 @@ mod tests {
         assert_eq!(dir.read("app"), "v3");
     }
 
-    #[test]
-    fn a_failed_swap_restores_every_program() {
-        let dir = TempDir::new("rollback");
-        let (a, b) = (dir.write("a", "a1"), dir.write("b", "b1"));
-        let swaps = [
-            (dir.write("new/a", "a2"), a),
-            (dir.0.join("new/missing"), b),
-        ];
-        assert!(swap_all(&swaps).is_err());
-        assert_eq!((dir.read("a"), dir.read("b")), ("a1".into(), "b1".into()));
+    fn program(version: &str) -> String {
+        format!("{version} {}", std::str::from_utf8(STUDIO_MARK).unwrap())
+    }
+
+    /// Runs `apply` like a real update and checks that nothing is left behind.
+    fn update(dir: &TempDir, archive: &str, running: &Path) -> Result<(), String> {
+        let staging = Staging::create(&dir.0).unwrap();
+        let staged = staging.0.join(archive);
+        fs::copy(dir.0.join(archive), &staged).unwrap();
+        let result = apply(&staged, &staging.0, running);
+        drop(staging);
+        assert!(!staged.exists());
+        result
     }
 
     #[test]
-    fn refuses_releases_without_every_installed_program() {
+    fn updates_from_a_bare_exe_whatever_its_name() {
+        let dir = TempDir::new("exe");
+        let running = dir.write("ChibiCompanion-v3.9.0-windows-x86_64.exe", "1");
+        dir.write("update.exe", &program("2"));
+        update(&dir, "update.exe", &running).unwrap();
+        assert_eq!(fs::read_to_string(running).unwrap(), program("2"));
+    }
+
+    #[test]
+    fn refuses_releases_without_the_studio() {
         let dir = TempDir::new("plan");
-        let studio = dir.write(&exe_name("ChibiStudio"), "1");
-        dir.write(&exe_name("ChibiCompanion"), "1");
-        let new = dir.0.join("new");
-        dir.write(&format!("new/{}", exe_name("ChibiCompanion")), "2");
-        assert!(plan(&new, &studio).unwrap_err().contains("ChibiStudio"));
-        dir.write(&format!("new/{}", exe_name("ChibiStudio")), "2");
-        assert_eq!(plan(&new, &studio).unwrap().len(), 2);
-        assert!(plan(&new, &dir.write("renamed", "1")).is_err());
+        let running = dir.write("app", "1");
+        dir.write("update.exe", "2");
+        let error = update(&dir, "update.exe", &running).unwrap_err();
+        assert!(error.contains("Studio"));
+        assert_eq!(dir.read("app"), "1");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn installs_both_programs_from_a_linux_archive() {
+    fn updates_from_a_linux_archive() {
         let dir = TempDir::new("tar");
-        let studio = dir.write("ChibiStudio", "1");
-        dir.write("ChibiCompanion", "1");
+        let running = dir.write("ChibiCompanion", "1");
         let root = "ChibiCompanion-v4.0.0-linux-arch-x86_64";
         fs::create_dir_all(dir.0.join("src").join(root)).unwrap();
-        for name in ["ChibiStudio", "ChibiCompanion", "README.md"] {
-            dir.write(&format!("src/{root}/{name}"), "2");
+        for name in ["ChibiCompanion", "README.md"] {
+            dir.write(&format!("src/{root}/{name}"), &program("2"));
         }
-        let archive = dir.0.join("update.tar.gz");
         let status = Command::new("tar")
             .arg("-czf")
-            .arg(&archive)
+            .arg(dir.0.join("update.gz"))
             .arg("-C")
             .arg(dir.0.join("src"))
             .arg(root)
             .status()
             .unwrap();
         assert!(status.success());
-        let staging = Staging::create(&dir.0).unwrap();
-        apply(&archive, &staging.0, &studio).unwrap();
-        let staged = staging.0.clone();
-        drop(staging);
-        assert!(!staged.exists());
-        assert_eq!(
-            (dir.read("ChibiStudio"), dir.read("ChibiCompanion")),
-            ("2".into(), "2".into())
-        );
+        update(&dir, "update.gz", &running).unwrap();
+        assert_eq!(dir.read("ChibiCompanion"), program("2"));
+        assert_eq!(dir.read("ChibiCompanion.old"), "1");
         assert!(!dir.0.join("README.md").exists());
     }
 
     #[test]
-    fn extracts_only_executables_from_a_zip() {
+    fn updates_from_a_zip() {
         let dir = TempDir::new("zip");
-        let archive = dir.0.join("update.zip");
-        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
-        let studio = exe_name("ChibiStudio");
-        for name in [
-            format!("ChibiCompanion.app/Contents/MacOS/{studio}"),
-            "ChibiCompanion.app/Contents/Info.plist".to_string(),
-        ] {
+        let running = dir.write("app", "1");
+        let exe = format!("ChibiCompanion{}", std::env::consts::EXE_SUFFIX);
+        for (name, ok) in [(exe.as_str(), true), ("Info.plist", false)] {
+            let mut zip = zip::ZipWriter::new(File::create(dir.0.join("update.zip")).unwrap());
             let options = zip::write::SimpleFileOptions::default();
+            let name = format!("ChibiCompanion.app/Contents/MacOS/{name}");
             zip.start_file(name, options).unwrap();
-            zip.write_all(b"2").unwrap();
+            zip.write_all(program("2").as_bytes()).unwrap();
+            zip.finish().unwrap();
+            assert_eq!(update(&dir, "update.zip", &running).is_ok(), ok);
+            assert_eq!(dir.read("app"), program("2"));
         }
-        zip.finish().unwrap();
-        extract(&archive, &dir.0.join("new")).unwrap();
-        assert_eq!(dir.read(&format!("new/{studio}")), "2");
-        assert_eq!(fs::read_dir(dir.0.join("new")).unwrap().count(), 1);
     }
 }

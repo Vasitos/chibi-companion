@@ -23,6 +23,8 @@ const MAX_IMAGE_PX: u32 = 4096;
 const META: &str = "pack_meta.json";
 const MANIFEST: &str = "character.toml";
 const IDLE: &str = "sprites/idle.png";
+/// Official app icon. Optional: packs made before it existed do not have one.
+const ICON: &str = "icon.png";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackMeta {
@@ -49,6 +51,7 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
     let toml = fs::read(char_dir.join(MANIFEST))
         .map_err(|e| format!("No se pudo leer character.toml: {e}"))?;
     files.insert(MANIFEST.to_string(), toml);
+    files.insert(ICON.to_string(), crate::APP_ICON_PNG.to_vec());
 
     let dir = fs::read_dir(char_dir.join("sprites"))
         .map_err(|e| format!("No se pudo leer la carpeta sprites/: {e}"))?;
@@ -69,7 +72,7 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
         name: manifest.name,
         author: manifest.author,
         version: manifest.version,
-        sprite_count: files.len() - 1,
+        sprite_count: count_sprites(&files),
         sha256: digest(&files),
     };
     validate_id(&meta.id)?;
@@ -81,7 +84,9 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
 /// Installs a pack under `characters_dir`. An existing character is never replaced:
 /// the new one gets a numbered id, returned in [`PackMeta::id`].
 pub fn import_chibipack(pack_path: &Path, characters_dir: &Path) -> Result<PackMeta, String> {
-    let (mut meta, files) = read_pack(pack_path)?;
+    let (mut meta, mut files) = read_pack(pack_path)?;
+    // Only decorates the archive; the character does not use it.
+    files.remove(ICON);
 
     let staging = characters_dir.join(format!(".import-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
@@ -168,7 +173,7 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         if entry.is_dir() && name == "sprites/" {
             continue;
         }
-        if name != META && name != MANIFEST && !is_image_name(&name) {
+        if name != META && name != MANIFEST && name != ICON && !is_image_name(&name) {
             return Err(format!("Archivo no permitido en el pack: {name}"));
         }
         // Count real bytes: the size declared in the ZIP header cannot be trusted.
@@ -201,7 +206,7 @@ fn read_pack(pack_path: &Path) -> Result<(PackMeta, PackFiles), String> {
         return Err("El pack está dañado: la firma SHA-256 no coincide".to_string());
     }
     validate_files(&files)?;
-    if meta.sprite_count != files.len() - 1 {
+    if meta.sprite_count != count_sprites(&files) {
         return Err("El número de sprites no coincide con pack_meta.json".to_string());
     }
     Ok((meta, files))
@@ -275,6 +280,10 @@ fn is_image_name(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')'))
 }
 
+fn count_sprites(files: &PackFiles) -> usize {
+    files.keys().filter(|n| is_image_name(n)).count()
+}
+
 fn digest(files: &PackFiles) -> String {
     let mut hash = Sha256::new();
     for (name, bytes) in files {
@@ -338,7 +347,7 @@ mod tests {
             name: "Demo".into(),
             author: String::new(),
             version: "1".into(),
-            sprite_count: files.len().saturating_sub(1),
+            sprite_count: count_sprites(files),
             sha256: digest(files),
         };
         fs::write(dir.pack(), build_zip(&meta, files).unwrap()).unwrap();
@@ -368,6 +377,29 @@ mod tests {
                 fs::read(out.join(file)).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn packs_work_with_and_without_the_app_icon() {
+        let dir = TempDir::new("icon");
+        write_pack(&dir, &valid_files());
+        import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+
+        let demo = dir.characters().join("demo");
+        let exported = export_chibipack(&demo, &dir.pack()).unwrap();
+        assert_eq!(exported.sprite_count, 1);
+        let (_, files) = read_pack(&dir.pack()).unwrap();
+        assert_eq!(files[ICON], crate::APP_ICON_PNG);
+        let imported = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
+        assert_eq!(imported.id, "demo-2");
+        assert!(!dir.characters().join("demo-2").join(ICON).exists());
+
+        // The signature covers the icon too.
+        let mut tampered = files;
+        tampered.insert(ICON.to_string(), png(8, 8));
+        fs::write(dir.pack(), build_zip(&exported, &tampered).unwrap()).unwrap();
+        let err = import_chibipack(&dir.pack(), &dir.characters()).unwrap_err();
+        assert!(err.contains("SHA-256"));
     }
 
     #[test]
