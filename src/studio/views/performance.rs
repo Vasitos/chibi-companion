@@ -5,6 +5,7 @@ use std::path::Path;
 use chibi_companion::character::LoadedCharacter;
 use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
+use chibi_companion::process::usage::{Monitor, Usage};
 use chibi_companion::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use chibi_companion::theme::ThemeId;
 use chibi_companion::updater::{UpdateStatus, CURRENT_VERSION};
@@ -18,32 +19,32 @@ const PRESETS: &[(PerformancePreset, &str, &str)] = &[
     (
         PerformancePreset::UltraEco,
         "Ultra Eco",
-        "Menos memoria con sprites de hasta 192 px",
+        "Máximo ahorro de RAM con sprites de 192 px y 3 poses extra. Usa los mismos efectos que Eco.",
     ),
     (
         PerformancePreset::Eco,
         "Eco",
-        "Bajo consumo para equipos modestos",
+        "Reduce el consumo a 30 FPS y 256 px. Desactiva partículas y animaciones de varios cuadros.",
     ),
     (
         PerformancePreset::Optimized,
         "Optimizado",
-        "Ahorra memoria y conserva las animaciones hasta 224 px",
+        "Ahorra RAM con sprites de hasta 224 px. Mantiene 60 FPS, animaciones y partículas.",
     ),
     (
         PerformancePreset::Balanced,
         "Balanceado",
-        "Recomendado para la mayoría",
+        "Para el uso diario. Hasta 512 px, 60 FPS en movimiento y 20 en reposo.",
     ),
     (
         PerformancePreset::Smooth,
         "Fluido",
-        "Más cuadros y más caché",
+        "Sube a 30 FPS en reposo y guarda 12 poses extra. Puede usar más CPU y RAM.",
     ),
     (
         PerformancePreset::Custom,
         "Personalizado",
-        "Ajusta cada valor a tu gusto",
+        "Parte del modo elegido. Ajusta abajo los FPS, la resolución, la caché y los efectos por separado.",
     ),
 ];
 
@@ -51,6 +52,8 @@ pub struct Performance {
     draft: PerformanceConfig,
     /// Alarm volume while its slider moves; saved once it is released.
     volume: Option<u8>,
+    monitor: Monitor,
+    paused: bool,
 }
 
 impl Performance {
@@ -58,6 +61,8 @@ impl Performance {
         Self {
             draft: settings.performance.clone(),
             volume: None,
+            monitor: Monitor::default(),
+            paused: false,
         }
     }
 
@@ -74,8 +79,11 @@ impl Performance {
             title(
                 ui,
                 &p,
-                tr("Ajustes"),
-                tr("Los cambios se aplican también al chibi en ejecución"),
+                tr("Rendimiento"),
+                &trf(
+                    "Modo guardado: {0}",
+                    &[&preset_name(cx.settings.performance.preset)],
+                ),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dirty = self.draft != cx.settings.performance;
@@ -94,7 +102,141 @@ impl Performance {
         });
         ui.add_space(10.0);
 
+        if ui.input(|i| i.viewport().minimized == Some(true)) {
+            self.stop_monitoring();
+            return;
+        }
+        if !self.paused {
+            ui.ctx().request_repaint_after(self.monitor.refresh());
+        }
         egui::ScrollArea::vertical()
+            .id_salt("performance_scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(940.0) - 8.0);
+                card(&p).show(ui, |ui| self.resources(ui, cx));
+                ui.add_space(8.0);
+                card(&p).show(ui, |ui| self.modes(ui, cx));
+                ui.add_space(8.0);
+                card(&p).show(ui, |ui| self.limits(ui, cx));
+            });
+    }
+
+    pub fn stop_monitoring(&mut self) {
+        self.monitor = Monitor::default();
+        self.paused = false;
+    }
+
+    fn resources(&mut self, ui: &mut Ui, cx: &Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            section(ui, tr("Consumo de recursos"));
+            muted(
+                ui,
+                &p,
+                if self.paused {
+                    tr("En pausa")
+                } else {
+                    tr("Cada 2 segundos")
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(if self.paused {
+                        tr("Reanudar")
+                    } else {
+                        tr("Pausar")
+                    })
+                    .clicked()
+                {
+                    self.paused = !self.paused;
+                    if !self.paused {
+                        self.monitor = Monitor::default();
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let studio = self.monitor.studio;
+        let pets = self.monitor.companions;
+        let total = pets.map_or(studio, |pet| studio.total(pet));
+        let width = ui.available_width();
+        egui::Grid::new("resource_usage")
+            .min_col_width((width - 32.0) / 3.0)
+            .min_row_height(21.0)
+            .spacing([12.0, 5.0])
+            .show(ui, |ui| {
+                ui.label("");
+                muted(ui, &p, tr("RAM residente"));
+                muted(ui, &p, tr("CPU"));
+                ui.end_row();
+                for (name, usage, highlight) in [
+                    (tr("Mascota"), pets, false),
+                    ("Chibi Studio", Some(studio), false),
+                    (tr("Total de la app"), Some(total), true),
+                ] {
+                    let (ram, cpu) = display_usage(usage);
+                    for text in [name.to_owned(), ram, cpu] {
+                        let label = RichText::new(text);
+                        ui.label(if highlight {
+                            label.strong().color(color(p.accent))
+                        } else {
+                            label
+                        });
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.add_space(5.0);
+        muted(ui, &p, tr("CPU sobre la capacidad disponible. La suma de RAM residente puede contar memoria compartida dos veces."));
+    }
+
+    fn modes(&mut self, ui: &mut Ui, cx: &Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Modos de rendimiento"));
+        ui.add_space(5.0);
+        for &(preset, name, hint) in PRESETS {
+            let selected = self.draft.preset == preset;
+            ui.horizontal(|ui| {
+                let button = ui
+                    .allocate_ui(egui::vec2(126.0, 26.0), |ui| {
+                        ui.set_min_width(126.0);
+                        chip(ui, &p, tr(name), selected, false)
+                    })
+                    .inner;
+                let explanation = ui.add(
+                    egui::Label::new(RichText::new(tr(hint)).color(color(if selected {
+                        p.text
+                    } else {
+                        p.text_muted
+                    })))
+                    .wrap()
+                    .sense(egui::Sense::click()),
+                );
+                if button.clicked() || explanation.clicked() {
+                    self.draft = self.draft.with_preset(preset);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        muted(ui, &p, tr("Guarda para aplicar el modo a tu chibi."));
+    }
+
+    pub fn settings_ui(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
+        let p = cx.palette();
+        title(
+            ui,
+            &p,
+            tr("Ajustes"),
+            tr("Los cambios se aplican también al chibi en ejecución"),
+        );
+        let open = ui.link(tr("Ver consumo y modos de rendimiento")).clicked();
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
@@ -102,9 +244,9 @@ impl Performance {
                 card(&p).show(ui, |ui| theme_picker(ui, cx));
                 card(&p).show(ui, |ui| action_pace(ui, cx));
                 card(&p).show(ui, |ui| self.alarm(ui, cx));
-                card(&p).show(ui, |ui| self.limits(ui, cx));
                 card(&p).show(ui, |ui| updates(ui, cx));
             });
+        open
     }
 
     fn alarm(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -183,22 +325,8 @@ impl Performance {
     fn limits(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, tr("Rendimiento"));
-        ui.horizontal_wrapped(|ui| {
-            for &(preset, name, hint) in PRESETS {
-                let selected = self.draft.preset == preset;
-                if chip(ui, &p, tr(name), selected, false)
-                    .on_hover_text(tr(hint))
-                    .clicked()
-                {
-                    self.draft = self.draft.with_preset(preset);
-                }
-            }
-        });
-        let hint = PRESETS.iter().find(|x| x.0 == self.draft.preset);
-        muted(ui, &p, tr(hint.map(|x| x.2).unwrap_or_default()));
-        ui.add_space(4.0);
-
+        section(ui, tr("Opciones avanzadas"));
+        ui.add_space(5.0);
         let before = self.draft.clone();
         let d = &mut self.draft;
         egui::Grid::new("limits")
@@ -217,7 +345,7 @@ impl Performance {
                 ui.label(tr("Resolución máxima de sprites"));
                 ui.add(
                     Slider::new(&mut d.max_sprite_px, 128..=512)
-                        .step_by(64.0)
+                        .step_by(32.0)
                         .suffix(" px"),
                 );
                 ui.end_row();
@@ -245,6 +373,7 @@ impl Performance {
         }
 
         ui.separator();
+        section(ui, tr("Estimación del modo seleccionado"));
         let now = estimate(d, cx.settings.size);
         let base = estimate(&PerformanceConfig::default(), cx.settings.size);
         ui.horizontal_wrapped(|ui| {
@@ -275,6 +404,29 @@ impl Performance {
             tr("Estimación: 70 % del tiempo en reposo, 20 % en movimiento y 10 % durmiendo."),
         );
     }
+}
+
+fn preset_name(mode: PerformancePreset) -> &'static str {
+    let (_, name, _) = PRESETS
+        .iter()
+        .find(|p| p.0 == mode)
+        .expect("all modes listed");
+    tr(name)
+}
+
+fn display_usage(usage: Option<Usage>) -> (String, String) {
+    let Some(usage) = usage else {
+        return (tr("Sin iniciar").into(), "—".into());
+    };
+    let Some(bytes) = usage.resident_bytes else {
+        return (tr("No disponible").into(), "—".into());
+    };
+    let cpu = match usage.cpu_percent {
+        Some(value) if value > 0.0 && value < 0.01 => "< 0.01 %".into(),
+        Some(value) => format!("{value:.2} %"),
+        None => tr("Midiendo…").into(),
+    };
+    (format!("{:.1} MiB", bytes as f64 / 1048576.0), cpu)
 }
 
 pub fn alarm_picked(cx: &mut Cx, path: &Path) {
@@ -506,6 +658,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usage_distinguishes_missing_samples_from_zero_cpu() {
+        let mut v = Usage {
+            resident_bytes: Some(3 * 1024 * 1024),
+            cpu_percent: None,
+        };
+        assert_eq!(display_usage(None).0, "Sin iniciar");
+        assert_eq!(display_usage(Some(Usage::default())).0, "No disponible");
+        assert_eq!(display_usage(Some(v)).1, "Midiendo…");
+        v.cpu_percent = Some(0.0);
+        assert_eq!(display_usage(Some(v)), ("3.0 MiB".into(), "0.00 %".into()));
+    }
+
+    #[test]
     fn optimized_keeps_motion_and_bounds_memory() {
         let settings = PerformanceConfig::default();
         let optimized = settings.with_preset(PerformancePreset::Optimized);
@@ -534,6 +699,8 @@ mod tests {
         let mut view = Performance {
             draft: base.clone(),
             volume: None,
+            monitor: Monitor::default(),
+            paused: false,
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);

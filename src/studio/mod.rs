@@ -85,6 +85,7 @@ enum View {
     Creator,
     Link,
     Performance,
+    Settings,
 }
 
 /// Sends events to the window from any thread.
@@ -535,7 +536,8 @@ impl StudioApp {
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),
-                    (View::Performance, Icon::Performance, tr("Ajustes")),
+                    (View::Performance, Icon::Performance, tr("Rendimiento")),
+                    (View::Settings, Icon::Settings, tr("Ajustes")),
                 ] {
                     if nav_item(ui, &p, icon, text, self.view == view).clicked() {
                         self.view = view;
@@ -858,6 +860,9 @@ impl eframe::App for StudioApp {
         }
 
         self.sidebar(ctx);
+        if self.view != View::Performance {
+            self.performance.stop_monitoring();
+        }
         self.update_banner(ctx);
         let p = self.cx.palette();
         egui::CentralPanel::default()
@@ -873,6 +878,11 @@ impl eframe::App for StudioApp {
                 View::Creator => self.creator.ui(ui, &mut self.cx),
                 View::Link => self.link.ui(ui, &mut self.cx),
                 View::Performance => self.performance.ui(ui, &mut self.cx),
+                View::Settings => {
+                    if self.performance.settings_ui(ui, &mut self.cx) {
+                        self.view = View::Performance;
+                    }
+                }
             });
 
         match self.cx.request.take() {

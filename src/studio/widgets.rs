@@ -105,6 +105,7 @@ pub enum Icon {
     Editor,
     Creator,
     Link,
+    Settings,
     Performance,
 }
 
@@ -172,6 +173,20 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             painter.line_segment([at(-1.7, 1.3), at(1.7, -1.3)], line);
         }
         Icon::Performance => {
+            let points = [
+                (-8., 0.),
+                (-4., 0.),
+                (-1., -7.),
+                (2., 7.),
+                (5., 0.),
+                (8., 0.),
+            ];
+            painter.add(egui::Shape::line(
+                points.map(|(x, y)| at(x, y)).to_vec(),
+                line,
+            ));
+        }
+        Icon::Settings => {
             for (y, knob) in [(-5.5, 3.0), (0.0, -3.0), (5.5, 1.0)] {
                 painter.line_segment([at(-8.0, y), at(8.0, y)], line);
                 painter.circle_filled(at(knob, y), 2.6, tint);

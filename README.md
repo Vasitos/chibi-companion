@@ -49,7 +49,8 @@ Con `--character <id>` eliges el personaje activo en cualquiera de ellos.
 - **Galería**: **Activar** pone al personaje en pantalla al momento, en lugar del que hubiera. También edita, importa y exporta.
 - **Editor**: vista previa animada, datos, frases, imágenes por pose y animaciones de varios cuadros (`[animations]`).
 - **Creador**: convierte una carpeta de dibujos (`idle.png`, `wave.png`, `dance_1.png`…) en un personaje, con limpieza opcional de fondos blancos.
-- **Rendimiento y apariencia**: modo oscuro/claro, las 6 paletas y los límites de consumo.
+- **Rendimiento** muestra cada dos segundos la RAM residente y la CPU de la mascota, Studio y el total. Compara los seis modos, ajusta los límites y pulsa **Guardar configuración**.
+- **Ajustes** incluye los idiomas, las seis paletas de color, el ritmo de acciones, los sonidos y las actualizaciones.
 - **Bandeja del sistema**. Al cerrar Studio se libera la memoria de su ventana. La mascota conserva la bandeja en escritorios compatibles y permite reabrir Studio desde su menú. Usa **Salir completamente** para cerrar ambos.
 
 ### Compartir personajes (`.chibipack`)

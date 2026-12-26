@@ -6,6 +6,10 @@ Chibi Companion está diseñado para acompañarte todo el día en el escritorio 
 
 ## Memoria del proceso
 
+En la barra lateral de Studio, **Rendimiento** muestra el consumo de Studio y del conjunto de mascotas de esta instalación. La RAM residente incluye páginas compartidas, así que el total puede contarlas más de una vez. El porcentaje de CPU se calcula a partir de la diferencia de tiempo de procesador entre dos muestras, dividida por el tiempo transcurrido y el número de procesadores lógicos disponibles. La primera lectura tarda unos dos segundos. El monitor se detiene al pausar, minimizar o salir de la sección.
+
+Para comparar modos, selecciona uno y pulsa **Guardar configuración**. Espera unos segundos para que la mascota reciba los cambios y se complete el siguiente intervalo de medición.
+
 Para medir en Windows consulta [la guía y el script de PowerShell](WINDOWS_RAM.md). La estimación de Studio incluye solo los píxeles de sprites en caché. El proceso también necesita superficies, fuentes, código y bibliotecas.
 
 | Perfil a 190 px | Lado máximo en caché | Poses además de la inicial | Techo de píxeles RGBA |
