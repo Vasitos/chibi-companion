@@ -107,6 +107,8 @@ pub enum Icon {
     Link,
     Settings,
     Performance,
+    Info,
+    Minimize,
 }
 
 /// Sidebar entry: hand-drawn icon plus label.
@@ -144,6 +146,14 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
     let line = Stroke::new(1.7_f32, tint);
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     match icon {
+        Icon::Info => {
+            painter.circle_stroke(c, 8.0, line);
+            painter.circle_filled(at(0.0, -3.5), 1.2, tint);
+            painter.line_segment([at(0.0, -0.5), at(0.0, 4.0)], line);
+        }
+        Icon::Minimize => {
+            painter.line_segment([at(-7.0, 5.0), at(7.0, 5.0)], line);
+        }
         Icon::Gallery => {
             for (x, y) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5), (4.5, 4.5)] {
                 let r = egui::Rect::from_center_size(at(x, y), Vec2::splat(6.5));

@@ -6,6 +6,7 @@
 title = "Novedades en esta versión"
 highlights = [
   "En Rendimiento puedes comparar los modos y consultar el uso de CPU y RAM de tu mascota y de Studio.",
+  "En Rendimiento puedes activar la liberación de RAM al minimizar. Consulta la versión y los autores en Información.",
   "Optimizado conserva las animaciones a 224 px. Ultra Eco reduce los sprites a un máximo de 192 px para ahorrar más memoria.",
   "Tu chibi usa menos memoria al mostrar texto y libera los recursos de Chibi Link cuando tu amigo se va.",
   "Al cerrar Studio se libera la memoria de la ventana. Puedes volver a abrirlo desde la bandeja o el menú del chibi.",
@@ -16,6 +17,7 @@ highlights = [
 title = "What's New in this release"
 highlights = [
   "Compare modes in Performance and check how much CPU and RAM your companion and Studio use.",
+  "Enable memory saving on minimize in Performance. Find the version and authors under About.",
   "Optimized keeps animations at up to 224 px. Ultra Eco limits sprites to 192 px to save more memory.",
   "Your chibi uses less memory for text and frees Chibi Link resources when your friend leaves.",
   "Closing Studio frees the memory used by the window. Reopen it from the tray or your chibi’s menu.",
@@ -26,6 +28,7 @@ highlights = [
 title = "このバージョンの新機能"
 highlights = [
   "「パフォーマンス」で各モードを比較し、ちびキャラとStudioのCPU・メモリ使用量を確認できます。",
+  "「パフォーマンス」で最小化時のメモリ解放を有効にできます。バージョンと作者は「アプリ情報」で確認できます。",
   "「最適化」では最大224pxでアニメーションを維持します。「超エコ」では最大192pxに抑えてさらにメモリを節約します。",
   "文字表示のメモリ使用量が減り、友だちが退出するとChibi Linkのリソースを解放します。",
   "Studioを閉じるとウィンドウのメモリを解放します。トレイやちびキャラのメニューから再び開けます。",

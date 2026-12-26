@@ -77,7 +77,7 @@ pub enum Request {
     Edit(CharacterEntry),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum View {
     Gallery,
     Extensions,
@@ -87,6 +87,23 @@ enum View {
     Performance,
     Settings,
 }
+
+/// Store only navigation, never drafts, link credentials or arbitrary paths.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Resume {
+    view: View,
+    character: Option<String>,
+}
+
+impl Resume {
+    fn take(path: &std::path::Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        std::fs::remove_file(path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+const RESUME_FILE: &str = ".chibi-studio-resume.json";
 
 /// Sends events to the window from any thread.
 #[derive(Clone)]
@@ -309,6 +326,8 @@ struct StudioApp {
     japanese_font_checked: bool,
     force_quit: bool,
     was_focused: bool,
+    about_open: bool,
+    was_minimized: bool,
     welcome_open: bool,
     welcome_nickname: String,
 }
@@ -369,6 +388,22 @@ impl StudioApp {
             settings.chibi_link.nickname.clone()
         };
 
+        let mut view = View::Gallery;
+        let mut editor = views::editor::Editor::default();
+        if let Some(resume) = Resume::take(&process::runtime_file(RESUME_FILE))
+            .filter(|_| settings.release_studio_on_minimize)
+        {
+            view = resume.view;
+            if let Some(id) = resume.character {
+                let entry = chibi_companion::character::discover_characters(&characters_dir)
+                    .into_iter()
+                    .find(|e| e.id == id);
+                if !entry.is_some_and(|e| editor.open(e).is_ok()) {
+                    view = View::Gallery;
+                }
+            }
+        }
+
         Self {
             link: views::chibi_link::ChibiLink::new(&settings.chibi_link),
             performance: views::performance::Performance::new(&settings),
@@ -384,10 +419,12 @@ impl StudioApp {
                 busy: None,
             },
             events,
-            view: View::Gallery,
+            view,
+            about_open: false,
+            was_minimized: false,
             gallery: Default::default(),
             extensions: Default::default(),
-            editor: Default::default(),
+            editor,
             creator: Default::default(),
             installer: SelfUpdater::default(),
             japanese_font_checked,
@@ -415,6 +452,7 @@ impl StudioApp {
         }
         match event {
             Event::Show => {
+                self.was_minimized = true;
                 // Another launch may have just imported a pack.
                 cx.gallery_dirty = true;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -509,6 +547,38 @@ impl StudioApp {
         false
     }
 
+    fn release_on_minimize(&mut self, ctx: &egui::Context) -> bool {
+        if !self.cx.settings.release_studio_on_minimize
+            || !self.can_restart()
+            || self.installer.is_working()
+            || self.welcome_open
+            || self.extensions.has_pending_work()
+            || self.link.has_unsaved_changes(&self.cx.settings.chibi_link)
+            || self
+                .performance
+                .has_unsaved_changes(&self.cx.settings.performance)
+            || !process::is_companion_running()
+        {
+            return false;
+        }
+        let resume = Resume {
+            view: self.view,
+            character: if self.view == View::Editor {
+                self.editor.character_id().map(str::to_owned)
+            } else {
+                None
+            },
+        };
+        let Ok(bytes) = serde_json::to_vec(&resume) else {
+            return false;
+        };
+        if write_atomic(&process::runtime_file(RESUME_FILE), &bytes).is_err() {
+            return false;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        true
+    }
+
     fn sidebar(&mut self, ctx: &egui::Context) {
         let p = self.cx.palette();
         egui::SidePanel::left("sidebar")
@@ -544,12 +614,71 @@ impl StudioApp {
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    muted(ui, &p, format!("v{}", env!("CARGO_PKG_VERSION")));
+                    if nav_item(ui, &p, Icon::Info, tr("Información"), self.about_open).clicked() {
+                        self.about_open = true;
+                    }
+                    if self.cx.settings.release_studio_on_minimize
+                        && nav_item(ui, &p, Icon::Minimize, tr("Minimizar Studio"), false).clicked()
+                        && !self.release_on_minimize(ctx)
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
                     if let Some(label) = self.cx.busy {
                         muted(ui, &p, tr(label));
                     }
                 });
             });
+    }
+
+    fn about(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let p = self.cx.palette();
+        let modal = egui::Modal::new("about".into())
+            .frame(widgets::card(&p).inner_margin(egui::Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Chibi Companion");
+                ui.add_space(10.0);
+                egui::Grid::new("app_details")
+                    .spacing([22.0, 9.0])
+                    .show(ui, |ui| {
+                        for (label, value) in [
+                            (tr("Versión"), format!("v{CURRENT_VERSION}")),
+                            (tr("Autores"), "Daves2126 · AagneyJLenis".to_owned()),
+                            (tr("Licencia"), "MIT".to_owned()),
+                            (
+                                tr("Sistema"),
+                                format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
+                            ),
+                        ] {
+                            muted(ui, &p, label);
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(12.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.hyperlink_to(
+                        tr("Sitio web"),
+                        "https://vasitos.github.io/chibi-companion/",
+                    );
+                    ui.hyperlink_to(
+                        tr("Código fuente"),
+                        "https://github.com/Vasitos/chibi-companion",
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        primary(ui, &p, tr("Entendido")).clicked()
+                    })
+                    .inner
+                })
+                .inner
+            });
+        if modal.inner || modal.should_close() {
+            self.about_open = false;
+        }
     }
 
     fn update_banner(&mut self, ctx: &egui::Context) {
@@ -847,6 +976,7 @@ impl eframe::App for StudioApp {
         while let Ok(event) = self.events.try_recv() {
             self.handle_event(ctx, event);
         }
+        self.extensions.poll_bg(&mut self.cx);
         self.finish_update();
         self.handle_close(ctx);
 
@@ -854,7 +984,16 @@ impl eframe::App for StudioApp {
         if focused && !self.was_focused {
             self.reload_settings();
         }
+        // Some window managers report the minimized state just after focus loss.
+        if self.was_focused && !focused && self.cx.settings.release_studio_on_minimize {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
         self.was_focused = focused;
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if minimized && !self.was_minimized && self.release_on_minimize(ctx) {
+            return;
+        }
+        self.was_minimized = minimized;
         if std::mem::take(&mut self.cx.gallery_dirty) {
             self.gallery.refresh(&self.cx.characters_dir);
         }
@@ -894,6 +1033,7 @@ impl eframe::App for StudioApp {
             },
             None => {}
         }
+        self.about(ctx);
         self.whats_new(ctx);
         self.welcome_modal(ctx);
         self.show_toasts(ctx);
@@ -1084,6 +1224,24 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_is_consumed_once_even_when_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(RESUME_FILE);
+        let resume = Resume {
+            view: View::Editor,
+            character: Some("sunny".into()),
+        };
+        write_atomic(&path, &serde_json::to_vec(&resume).unwrap()).unwrap();
+        let restored = Resume::take(&path).unwrap();
+        assert_eq!(restored.view, View::Editor);
+        assert_eq!(restored.character, resume.character);
+        assert!(Resume::take(&path).is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(Resume::take(&path).is_none());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn every_pose_has_a_unique_label() {

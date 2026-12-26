@@ -28,6 +28,10 @@ impl ChibiLink {
         }
     }
 
+    pub fn has_unsaved_changes(&self, saved: &LinkConfig) -> bool {
+        !self.chat_input.is_empty() || !self.draft.same_connection(saved)
+    }
+
     /// Follows changes made by the companion unless there are unsaved edits.
     pub fn sync(&mut self, before: &LinkConfig, after: &LinkConfig) {
         if self.draft.same_connection(before) {
@@ -324,6 +328,19 @@ fn apply(saved: &mut LinkConfig, new: LinkConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_unsent_messages_and_connection_edits_on_minimize() {
+        let saved = link("ABC");
+        let mut view = ChibiLink::new(&saved);
+        assert!(!view.has_unsaved_changes(&saved));
+        view.chat_input.push('a');
+        assert!(view.has_unsaved_changes(&saved));
+        view.chat_input.clear();
+        view.draft.nickname.push('x');
+        assert!(view.has_unsaved_changes(&saved));
+    }
+
 
     fn link(code: &str) -> LinkConfig {
         LinkConfig {

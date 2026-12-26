@@ -124,6 +124,10 @@ impl Editor {
         Ok(())
     }
 
+    pub fn character_id(&self) -> Option<&str> {
+        self.doc.as_ref().map(|doc| doc.entry.id.as_str())
+    }
+
     pub fn has_unsaved_changes(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.manifest != d.saved)
     }

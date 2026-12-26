@@ -73,6 +73,10 @@ impl Performance {
         }
     }
 
+    pub fn has_unsaved_changes(&self, saved: &PerformanceConfig) -> bool {
+        self.draft != *saved || self.volume.is_some()
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.horizontal(|ui| {
@@ -115,6 +119,16 @@ impl Performance {
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                 card(&p).show(ui, |ui| self.resources(ui, cx));
+                ui.add_space(8.0);
+                card(&p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut enabled = cx.settings.release_studio_on_minimize;
+                    if ui.checkbox(&mut enabled, tr("Liberar memoria al minimizar")).changed() {
+                        cx.update_settings(|s| s.release_studio_on_minimize = enabled);
+                    }
+                    muted(ui, &p, tr("Al minimizar, Studio se cierra y libera su RAM. Tu chibi sigue activo. Vuelve a la misma sección desde la bandeja o el menú del chibi. Si hay cambios sin guardar o tareas pendientes, Studio permanece abierto."));
+                    muted(ui, &p, tr("Si tu escritorio no detecta la minimización, usa «Minimizar Studio» en el menú lateral."));
+                });
                 ui.add_space(8.0);
                 card(&p).show(ui, |ui| self.modes(ui, cx));
                 ui.add_space(8.0);
@@ -656,6 +670,16 @@ fn percent(value: f32, base: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_performance_draft_on_minimize() {
+        let settings = Settings::default();
+        let mut view = Performance::new(&settings);
+        assert!(!view.has_unsaved_changes(&settings.performance));
+        view.draft.preset = PerformancePreset::Custom;
+        assert!(view.has_unsaved_changes(&settings.performance));
+    }
+
 
     #[test]
     fn usage_distinguishes_missing_samples_from_zero_cpu() {
