@@ -304,6 +304,10 @@ pub struct Settings {
     pub onboarding_done: bool,
     /// Whether the user has completed or skipped the interactive Studio tour.
     pub tour_done: bool,
+    /// Launch the lightweight companion automatically when the OS starts (enabled by default).
+    pub start_with_os: bool,
+    /// Tracks whether the default autostart setting has been applied once to the OS.
+    pub autostart_initialized: bool,
 }
 
 impl Default for Settings {
@@ -349,6 +353,8 @@ impl Default for Settings {
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
             tour_done: false,
+            start_with_os: true,
+            autostart_initialized: false,
         }
     }
 }
@@ -455,6 +461,8 @@ impl Settings {
         self.extension_repos = fresh.extension_repos.clone();
         self.onboarding_done = fresh.onboarding_done;
         self.tour_done = fresh.tour_done;
+        self.start_with_os = fresh.start_with_os;
+        self.autostart_initialized = fresh.autostart_initialized;
     }
 
     /// True for new installs or users who just updated and still have the default nickname.

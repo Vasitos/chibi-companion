@@ -5,29 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Packs de temas independientes (.chibitheme): aplica temas como Cyberpunk Neon, Cozy Café, Midnight Starlight o Winter Frost a cualquier chibi, liberando de memoria el tema anterior al cambiar.",
-  "Packs de sonidos (.chibisound): 5 colecciones ligeras (Lo-Fi Cozy, Retro Arcade, Anime Sparkle, Sci-Fi HUD y Naturaleza Zen) con vista previa y cero consumo en reposo.",
-  "Módulo de Bienestar y Pausas Activas: recordatorios opcionales de hidratación, regla visual 20-20-20 y estiramiento sin interrumpir tus bloques de enfoque.",
-  "Clima y calidad del aire en el escritorio: partículas suaves y avisos inteligentes de tu chibi cuando hay mucho sol (UV alto), lluvia o contaminación (AQI).",
-  "Mini-interacciones y juguetes: lanza una pelotita o una galleta desde el menú de tu chibi para que corra a atraparla con física real."
+  "Inicio automático al encender el PC activado por defecto y configurable en cualquier momento desde Chibi Studio → Ajustes.",
+  "Tour guiado interactivo y saltable en Chibi Studio para conocer galería, extensiones, creador, Chibi Link y atajos en segundos.",
+  "Atajos de teclado personalizables en Windows, Linux y macOS (pelotita, galleta, cambio de personaje, baile, Pomodoro y Studio).",
+  "Juguetes sincronizados en Chibi Link y grupos: al lanzar una pelotita o galleta, todos los chibis conectados interactúan."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Standalone theme packs (.chibitheme): apply themes like Cyberpunk Neon, Cozy Café, Midnight Starlight, or Winter Frost to any chibi, freeing the previous theme from memory on switch.",
-  "Standalone sound packs (.chibisound): 5 lightweight chime collections (Lo-Fi Cozy, Retro Arcade, Anime Sparkle, Sci-Fi HUD, and Nature Zen) with live preview and zero idle RAM.",
-  "Wellness & Active Breaks module: optional hydration, 20-20-20 eye rest, and stretch reminders that politely wait during Pomodoro focus blocks.",
-  "Desktop Weather & Air Quality: gentle ambient particles and smart advisories from your chibi when there is strong sun (high UV), rain, or air pollution (AQI).",
-  "Mini-interactions & toys: toss a bouncing ball or cookie from your chibi's menu and watch them chase and catch it with real physics."
+  "Start on PC boot is now enabled by default and toggleable anytime from Chibi Studio → Settings.",
+  "Skippable interactive guided tour in Chibi Studio covering Gallery, Extensions, Creator, Chibi Link, and Shortcuts.",
+  "Customizable keyboard shortcuts across Windows, Linux, and macOS (ball, cookie, switch character, dance, Pomodoro, and Studio).",
+  "Shared toys in Chibi Link & groups: tossing a ball or cookie lets every connected chibi join in."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "独立テーマパック（.chibitheme）に対応：Cyberpunk Neon や Cozy Café などをどのちびにも適用でき、切替時に前のテーマはメモリから解放されます。",
-  "サウンドパック（.chibisound）に対応：Lo-Fi Cozy・Retro Arcade・Anime Sparkle など5種類の軽量パックを試聴・切替可能（待機時RAM消費ゼロ）。",
-  "ウェルネス＆アクティブ休憩モジュール：水分補給・20-20-20目の休憩・ストレッチを集中ブロックを邪魔せず通知します。",
-  "デスクトップ天気＆空気質：やさしい天気パーティクルに加え、強い日差し（高UV）・雨・大気汚染（AQI）をちびがお知らせします。",
-  "ミニ遊び＆おもちゃ：右クリックメニューからボールやクッキーを投げると、ちびが追いかけてキャッチします。"
+  "PC起動時の自動起動がデフォルトで有効になり、Chibi Studio → 設定からいつでも切り替えられるようになりました。",
+  "ギャラリー・拡張機能・作成・Chibi Link・ショートカットをすぐ学べるスキップ可能なガイドツアーを追加しました。",
+  "Windows・Linux・macOS対応のカスタムショートカット（ボール、クッキー、キャラ切替、ダンス、ポモドーロ、Studio）を追加。",
+  "Chibi Link・グループのおもちゃ同期：ボールやクッキーを投げるとつながっている全員のちびが一緒に反応します。"
 ]
