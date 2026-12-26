@@ -1,0 +1,97 @@
+/* Valores exactos de src/theme.rs. --cta-ink es propio del sitio: el texto más legible sobre el acento. */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: rgb(23 21 33);
+  --surface: rgb(35 31 49);
+  --hover: rgb(51 45 72);
+  --border: rgb(68 60 94);
+  --text: rgb(246 242 252);
+  --text-muted: rgb(176 168 196);
+  --accent: rgb(255 107 157);
+  --accent-hover: rgb(255 130 173);
+  --accent-text: rgb(255 255 255);
+  --bubble-bg: rgb(32 27 44);
+  --bubble-border: rgb(255 107 157);
+  --bubble-text: rgb(248 244 254);
+  --cta-ink: var(--bg);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: rgb(250 248 253);
+  --surface: rgb(239 235 246);
+  --hover: rgb(227 218 241);
+  --border: rgb(206 197 222);
+  --text: rgb(36 29 48);
+  --text-muted: rgb(108 97 128);
+  --accent: rgb(217 70 122);
+  --accent-hover: rgb(232 88 138);
+  --accent-text: rgb(255 255 255);
+  --bubble-bg: rgb(255 252 254);
+  --bubble-border: rgb(110 88 126);
+  --bubble-text: rgb(48 34 56);
+  --cta-ink: var(--accent-text);
+}
+[data-theme="sakura"] {
+  color-scheme: light;
+  --bg: rgb(255 244 248);
+  --surface: rgb(255 230 239);
+  --hover: rgb(255 212 227);
+  --border: rgb(242 184 206);
+  --text: rgb(62 30 44);
+  --text-muted: rgb(142 88 110);
+  --accent: rgb(230 73 128);
+  --accent-hover: rgb(242 96 147);
+  --accent-text: rgb(255 255 255);
+  --bubble-bg: rgb(255 248 251);
+  --bubble-border: rgb(230 73 128);
+  --bubble-text: rgb(64 30 46);
+  --cta-ink: var(--accent-text);
+}
+[data-theme="lavender"] {
+  color-scheme: dark;
+  --bg: rgb(24 18 38);
+  --surface: rgb(37 29 59);
+  --hover: rgb(54 42 86);
+  --border: rgb(82 66 122);
+  --text: rgb(244 239 255);
+  --text-muted: rgb(182 168 216);
+  --accent: rgb(167 139 250);
+  --accent-hover: rgb(187 164 255);
+  --accent-text: rgb(24 18 38);
+  --bubble-bg: rgb(34 26 54);
+  --bubble-border: rgb(167 139 250);
+  --bubble-text: rgb(246 241 255);
+  --cta-ink: var(--bg);
+}
+[data-theme="matcha"] {
+  color-scheme: dark;
+  --bg: rgb(18 29 27);
+  --surface: rgb(27 44 41);
+  --hover: rgb(38 62 57);
+  --border: rgb(58 92 84);
+  --text: rgb(236 251 247);
+  --text-muted: rgb(154 196 184);
+  --accent: rgb(52 211 153);
+  --accent-hover: rgb(82 224 172);
+  --accent-text: rgb(14 28 24);
+  --bubble-bg: rgb(24 40 37);
+  --bubble-border: rgb(52 211 153);
+  --bubble-text: rgb(238 252 248);
+  --cta-ink: var(--bg);
+}
+[data-theme="ocean"] {
+  color-scheme: dark;
+  --bg: rgb(15 24 36);
+  --surface: rgb(24 38 58);
+  --hover: rgb(35 55 84);
+  --border: rgb(54 82 118);
+  --text: rgb(238 246 255);
+  --text-muted: rgb(152 178 210);
+  --accent: rgb(56 189 248);
+  --accent-hover: rgb(92 206 255);
+  --accent-text: rgb(12 24 38);
+  --bubble-bg: rgb(22 35 52);
+  --bubble-border: rgb(56 189 248);
+  --bubble-text: rgb(240 248 255);
+  --cta-ink: var(--bg);
+}
