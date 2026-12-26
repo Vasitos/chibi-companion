@@ -26,7 +26,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
@@ -1069,11 +1069,49 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 if event.state != ElementState::Pressed || self.model.closing {
                     return;
                 }
-                if matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyN)) {
-                    self.cycle_character();
-                    return;
-                }
                 let area = self.current_work_area();
+                if let Key::Character(ref s) = event.logical_key {
+                    if let Some(ch) = s.chars().next() {
+                        let sc = self.model.settings.shortcuts.clone();
+                        if sc.enabled {
+                            if crate::config::ShortcutConfig::matches(&sc.toss_ball, ch) {
+                                self.execute_menu_action(MenuAction::SpawnToy(
+                                    crate::state::ToyKind::Ball,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.toss_cookie, ch) {
+                                self.execute_menu_action(MenuAction::SpawnToy(
+                                    crate::state::ToyKind::Cookie,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.next_character, ch) {
+                                self.cycle_character();
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.dance, ch) {
+                                self.execute_menu_action(MenuAction::TriggerGesture(
+                                    CompanionState::Dance,
+                                    true,
+                                ));
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.toggle_pomodoro, ch) {
+                                if self.model.study_mode == crate::state::StudyTimerMode::Off {
+                                    self.model.start_pomodoro(area);
+                                } else {
+                                    self.model.toggle_study_pause();
+                                }
+                                return;
+                            }
+                            if crate::config::ShortcutConfig::matches(&sc.open_studio, ch) {
+                                self.execute_menu_action(MenuAction::OpenStudio);
+                                return;
+                            }
+                        }
+                    }
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         if self.menu.is_open() {

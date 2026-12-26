@@ -27,9 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MSG,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::calendar::{
@@ -449,6 +449,46 @@ unsafe extern "system" fn wnd_proc(
         WM_RBUTTONUP => {
             show_context_menu(hwnd);
             LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if matches!(vk, 0x30..=0x39 | 0x41..=0x5A) {
+                let ch = (vk as u8) as char;
+                let cmd = APP.with(|cell| {
+                    let b = cell.borrow();
+                    let rt = b.as_ref()?;
+                    let sc = &rt.model.settings.shortcuts;
+                    if !sc.enabled {
+                        return None;
+                    }
+                    if crate::config::ShortcutConfig::matches(&sc.toss_ball, ch) {
+                        Some(CMD_TOY_BALL)
+                    } else if crate::config::ShortcutConfig::matches(&sc.toss_cookie, ch) {
+                        Some(CMD_TOY_COOKIE)
+                    } else if crate::config::ShortcutConfig::matches(&sc.dance, ch) {
+                        Some(CMD_DANCE)
+                    } else if crate::config::ShortcutConfig::matches(&sc.toggle_pomodoro, ch) {
+                        Some(CMD_STUDY_POMO_START)
+                    } else if crate::config::ShortcutConfig::matches(&sc.open_studio, ch) {
+                        Some(CMD_OPEN_STUDIO)
+                    } else if crate::config::ShortcutConfig::matches(&sc.next_character, ch) {
+                        let next_idx = rt
+                            .available_characters
+                            .iter()
+                            .position(|c| c.id == rt.character.id)
+                            .map(|i| (i + 1) % rt.available_characters.len().max(1))
+                            .unwrap_or(0);
+                        Some(CMD_CHAR_BASE + next_idx as u32)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(id) = cmd {
+                    handle_menu_command(id);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MEASUREITEM => {
             let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);

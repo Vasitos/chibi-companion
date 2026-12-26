@@ -207,6 +207,47 @@ impl ActionPace {
         }
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutConfig {
+    pub enabled: bool,
+    pub toss_ball: String,
+    pub toss_cookie: String,
+    pub next_character: String,
+    pub dance: String,
+    pub toggle_pomodoro: String,
+    pub open_studio: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            toss_ball: "B".to_string(),
+            toss_cookie: "G".to_string(),
+            next_character: "N".to_string(),
+            dance: "D".to_string(),
+            toggle_pomodoro: "P".to_string(),
+            open_studio: "O".to_string(),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    pub fn normalize_key(raw: &str) -> String {
+        raw.trim()
+            .chars()
+            .find(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn matches(binding: &str, pressed: char) -> bool {
+        let norm = Self::normalize_key(binding);
+        !norm.is_empty() && norm.eq_ignore_ascii_case(&pressed.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -257,6 +298,8 @@ pub struct Settings {
     pub toys_enabled: bool,
     /// Active `.chibiext` plugin IDs (Microkernel Extension Host).
     pub enabled_plugins: Vec<String>,
+    /// User-configurable single-key shortcuts when the companion window has focus.
+    pub shortcuts: ShortcutConfig,
     /// Whether the user has completed or dismissed the welcome nickname prompt for Chibi Peer.
     pub onboarding_done: bool,
 }
@@ -301,6 +344,7 @@ impl Default for Settings {
             weather: WeatherConfig::default(),
             toys_enabled: true,
             enabled_plugins: Vec::new(),
+            shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
         }
     }
@@ -393,6 +437,7 @@ impl Settings {
         self.weather = fresh.weather.clone();
         self.toys_enabled = fresh.toys_enabled;
         self.enabled_plugins = fresh.enabled_plugins.clone();
+        self.shortcuts = fresh.shortcuts.clone();
         self.action_pace = fresh.action_pace;
         self.alarm_sound = fresh.alarm_sound;
         self.custom_alarm_path = fresh.custom_alarm_path.clone();
