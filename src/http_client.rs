@@ -411,7 +411,11 @@ mod imp {
                 return Err("No se pudo crear la petición de descarga".to_string());
             }
             let disable = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
-            let _ = WinHttpSetOption(h_req.0, WINHTTP_OPTION_DISABLE_FEATURE, Some(&disable));
+            let _ = WinHttpSetOption(
+                Some(h_req.0 as *const c_void),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&disable),
+            );
 
             WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(fail)?;
             WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(fail)?;
@@ -424,7 +428,7 @@ mod imp {
                 PCWSTR::null(),
                 Some(&mut status as *mut u32 as *mut c_void),
                 &mut size,
-                None,
+                std::ptr::null_mut(),
             )
             .map_err(fail)?;
 
@@ -436,7 +440,7 @@ mod imp {
                     PCWSTR::null(),
                     None,
                     &mut bytes,
-                    None,
+                    std::ptr::null_mut(),
                 );
                 if bytes == 0 {
                     return Err("Redirección sin destino".to_string());
@@ -448,7 +452,7 @@ mod imp {
                     PCWSTR::null(),
                     Some(location.as_mut_ptr() as *mut c_void),
                     &mut bytes,
-                    None,
+                    std::ptr::null_mut(),
                 )
                 .map_err(|_| "El servidor no pudo entregar la descarga".to_string())?;
                 location.truncate(bytes as usize / 2);
