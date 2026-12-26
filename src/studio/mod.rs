@@ -1,12 +1,10 @@
-//! Chibi Studio: browse, create, edit and share characters. Closing the window hides
-//! it to the system tray, except on Windows: there the process ends to free its OpenGL
-//! memory and the companion's own tray icon reopens it. It only repaints on input or
-//! while a preview is playing.
+//! Studio exits on close. The resident companion owns the tray and can reopen it.
 
 mod file_icon;
 mod preview;
 mod theme_bridge;
-mod tray;
+#[cfg(not(windows))]
+pub(crate) mod tray;
 mod views;
 mod widgets;
 
@@ -19,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use chibi_companion::character::{resolve_characters_dir, CharacterEntry, SpriteKey};
 use chibi_companion::chibipack::{self, PackMeta};
-use chibi_companion::config::{write_atomic, PerformancePreset, Settings};
+use chibi_companion::config::{write_atomic, Settings};
 use chibi_companion::i18n::{self, tr, trf};
 use chibi_companion::process::{self, StudioInstance};
 use chibi_companion::release_notes::{is_news, release_notes};
@@ -35,7 +33,6 @@ use chibi_companion::APP_ICON_PNG;
 use eframe::egui::{self, RichText, ViewportCommand};
 
 use theme_bridge::color;
-use tray::{TrayCommand, TrayHandle};
 use widgets::{muted, nav_item, primary, Icon};
 
 const PORT_FILE: &str = ".chibi-studio.port";
@@ -47,7 +44,6 @@ const QUIT_MESSAGE: &[u8] = b"quit";
 pub enum Event {
     Show,
     Quit,
-    SettingsChanged,
     /// Repaint only; the state is read from the update monitor and installer.
     UpdateStatus,
     Picked(Purpose, Option<PathBuf>),
@@ -117,29 +113,6 @@ impl Remote {
         }
         self.send(Event::Show);
     }
-
-    fn run_tray_command(&self, command: TrayCommand) {
-        match command {
-            TrayCommand::OpenStudio => self.show(),
-            TrayCommand::LaunchChibi => {
-                std::thread::spawn(process::ensure_companion);
-            }
-            TrayCommand::SetPreset(preset) => {
-                let _ = set_preset(preset);
-                self.send(Event::SettingsChanged);
-            }
-            TrayCommand::Quit => {
-                if let Err(e) = process::stop_companions() {
-                    eprintln!("Chibi Studio: {e}");
-                }
-                tray::exit_process(|| self.send(Event::Quit));
-            }
-        }
-    }
-}
-
-fn set_preset(preset: PerformancePreset) -> Result<Settings, String> {
-    Settings::update(|s| s.performance = s.performance.with_preset(preset))
 }
 
 struct Toast {
@@ -159,8 +132,6 @@ pub struct Cx {
     /// Whether the What's New window is open.
     pub whats_new: bool,
     toasts: Vec<Toast>,
-    /// The language changed after the tray menu was built.
-    tray_outdated: bool,
     /// Label of the running background task or open dialog; one at a time.
     busy: Option<&'static str>,
 }
@@ -207,7 +178,6 @@ impl Cx {
     fn set_settings(&mut self, settings: Settings) {
         if settings.language != self.settings.language {
             i18n::set_language(settings.language);
-            self.tray_outdated = true;
         }
         if settings.theme != self.settings.theme {
             theme_bridge::apply(&self.remote.ctx, settings.theme);
@@ -335,9 +305,7 @@ struct StudioApp {
     link: views::chibi_link::ChibiLink,
     performance: views::performance::Performance,
     installer: SelfUpdater,
-    /// `None` when the desktop has no tray: closing the window then really quits.
-    tray: Option<TrayHandle>,
-    can_hide: bool,
+    japanese_font_checked: bool,
     force_quit: bool,
     was_focused: bool,
     welcome_open: bool,
@@ -345,15 +313,14 @@ struct StudioApp {
 }
 
 impl StudioApp {
-    fn new(
-        cc: &eframe::CreationContext<'_>,
-        listener: Option<TcpListener>,
-        can_hide: bool,
-    ) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, listener: Option<TcpListener>) -> Self {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
         theme_bridge::apply(&cc.egui_ctx, settings.theme);
-        theme_bridge::add_japanese_font(&cc.egui_ctx);
+        let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
+        if japanese_font_checked {
+            theme_bridge::add_japanese_font(&cc.egui_ctx);
+        }
 
         let (tx, events) = channel();
         let remote = Remote {
@@ -367,22 +334,13 @@ impl StudioApp {
             std::thread::spawn(move || {
                 for connection in listener.incoming().flatten() {
                     if asks_to_quit(connection) {
-                        let window = remote.clone();
-                        tray::exit_process(move || window.send(Event::Quit));
+                        remote.send(Event::Quit);
                     } else {
                         remote.show();
                     }
                 }
             });
         }
-        // On Windows the companion already has a tray icon that opens the Studio.
-        let tray = if cfg!(target_os = "windows") {
-            None
-        } else {
-            let remote = remote.clone();
-            let icon = app_icon(64);
-            TrayHandle::spawn(&icon, Box::new(move |c| remote.run_tray_command(c)))
-        };
         let updates = {
             let remote = remote.clone();
             UpdateMonitor::start((&settings).into(), move |_, fresh| {
@@ -399,7 +357,11 @@ impl StudioApp {
         };
 
         let welcome_open = settings.needs_nickname_welcome();
-        let welcome_nickname = if settings.chibi_link.nickname.trim().eq_ignore_ascii_case("Mi Chibi")
+        let welcome_nickname = if settings
+            .chibi_link
+            .nickname
+            .trim()
+            .eq_ignore_ascii_case("Mi Chibi")
         {
             String::new()
         } else {
@@ -418,7 +380,6 @@ impl StudioApp {
                 updates,
                 whats_new: false,
                 toasts: Vec::new(),
-                tray_outdated: false,
                 busy: None,
             },
             events,
@@ -428,8 +389,7 @@ impl StudioApp {
             editor: Default::default(),
             creator: Default::default(),
             installer: SelfUpdater::default(),
-            tray,
-            can_hide,
+            japanese_font_checked,
             force_quit: false,
             was_focused: true,
             welcome_open,
@@ -449,10 +409,7 @@ impl StudioApp {
 
     fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
         let cx = &mut self.cx;
-        if !matches!(
-            event,
-            Event::Show | Event::Quit | Event::SettingsChanged | Event::UpdateStatus
-        ) {
+        if !matches!(event, Event::Show | Event::Quit | Event::UpdateStatus) {
             cx.busy = None;
         }
         match event {
@@ -464,10 +421,8 @@ impl StudioApp {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             Event::Quit => {
-                self.force_quit = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Event::SettingsChanged => self.reload_settings(),
             Event::UpdateStatus | Event::Picked(_, None) => {}
             Event::Picked(purpose, Some(path)) => self.picked(purpose, path),
             Event::Imported(Ok(meta)) => {
@@ -527,28 +482,18 @@ impl StudioApp {
         if !close || self.force_quit {
             return;
         }
-        if self.tray.is_none() {
-            // The process is about to end, so nothing may be left half done.
-            let pending = self.cx.busy.filter(|label| *label != LAUNCHING);
-            if self.editor.has_unsaved_changes() {
-                self.view = View::Editor;
-                self.cx
-                    .error(tr("Guarda o descarta los cambios antes de cerrar"));
-            } else if let Some(label) = pending {
-                self.cx
-                    .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
-            } else {
-                return;
-            }
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        let pending = self.cx.busy.filter(|label| *label != LAUNCHING);
+        if self.editor.has_unsaved_changes() {
+            self.view = View::Editor;
+            self.cx
+                .error(tr("Guarda o descarta los cambios antes de cerrar"));
+        } else if let Some(label) = pending {
+            self.cx
+                .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
+        } else if !self.installer.is_working() {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        ctx.send_viewport_cmd(if self.can_hide {
-            ViewportCommand::Visible(false)
-        } else {
-            ViewportCommand::Minimized(true)
-        });
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -714,8 +659,7 @@ impl StudioApp {
         match self.installer.relaunch() {
             Ok(()) => {
                 self.force_quit = true;
-                let remote = self.cx.remote.clone();
-                tray::exit_process(move || remote.send(Event::Quit));
+                self.cx.remote.send(Event::Quit);
             }
             Err(e) => self.cx.error(e),
         }
@@ -929,10 +873,16 @@ impl eframe::App for StudioApp {
         self.whats_new(ctx);
         self.welcome_modal(ctx);
         self.show_toasts(ctx);
-        if std::mem::take(&mut self.cx.tray_outdated) {
-            if let Some(tray) = &self.tray {
-                tray::refresh_menu(tray);
-            }
+        if !self.japanese_font_checked && theme_bridge::needs_japanese_font(ctx) {
+            self.japanese_font_checked = true;
+            theme_bridge::add_japanese_font(ctx);
+            ctx.request_repaint();
+        }
+        if self.view != View::Editor {
+            self.editor.release_preview();
+        }
+        if self.view != View::Creator {
+            self.creator.release_preview();
         }
     }
 }
@@ -948,7 +898,7 @@ fn release_summary(title: &str, notes: &str, tag: &str) -> String {
 }
 
 /// Official app icon, the same whatever character is active.
-fn app_icon(size: u32) -> image::RgbaImage {
+pub(crate) fn app_icon(size: u32) -> image::RgbaImage {
     let icon = image::load_from_memory(APP_ICON_PNG).expect("the embedded icon is a valid PNG");
     icon.resize_exact(size, size, image::imageops::FilterType::Lanczos3)
         .to_rgba8()
@@ -1071,11 +1021,6 @@ pub fn run() -> Result<(), String> {
     });
     let icon = app_icon(256);
 
-    // Wayland has no way to hide a window, so XWayland is used whenever it exists.
-    // Without it, closing minimizes the window instead.
-    let x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
-    let can_hide = !cfg!(target_os = "linux") || x11;
-
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Chibi Studio")
@@ -1090,20 +1035,13 @@ pub fn run() -> Result<(), String> {
         depth_buffer: 0,
         stencil_buffer: 0,
         multisampling: 0,
-        #[cfg(target_os = "linux")]
-        event_loop_builder: x11.then(|| -> eframe::EventLoopBuilderHook {
-            Box::new(|builder| {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                builder.with_x11();
-            })
-        }),
         ..Default::default()
     };
     let result = eframe::run_native(
         "Chibi Studio",
         options,
         Box::new(move |cc| {
-            let mut app = StudioApp::new(cc, listener, can_hide);
+            let mut app = StudioApp::new(cc, listener);
             app.cx.whats_new = news;
             if let Some(path) = pack {
                 app.cx.import_pack(path);

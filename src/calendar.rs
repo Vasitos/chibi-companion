@@ -489,17 +489,16 @@ pub fn parse_ics(raw: &str) -> Vec<CalendarEvent> {
 }
 
 pub fn parse_ics_with_offset(raw: &str, tz_offset_secs: i64) -> Vec<CalendarEvent> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw_line in raw.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.starts_with(' ') || line.starts_with('\t') {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(&line[1..]);
-            }
-        } else {
-            lines.push(line.to_string());
+    // Unfold one logical line at a time. Most lines can borrow the input.
+    let mut input = raw.lines().peekable();
+    let lines = std::iter::from_fn(|| {
+        let first = input.find(|line| !line.starts_with([' ', '\t']))?;
+        let mut line = std::borrow::Cow::Borrowed(first);
+        while let Some(more) = input.next_if(|s| s.starts_with([' ', '\t'])) {
+            line.to_mut().push_str(&more[1..]);
         }
-    }
+        Some(line)
+    });
 
     let mut events = Vec::new();
     let mut in_event = false;
@@ -677,6 +676,13 @@ fn collect_due_reminders(events: &[CalendarEvent], fired: &mut HashSet<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfolds_multiline_titles_without_merging_events() {
+        let raw = "BEGIN:VEVENT\r\nSUMMARY:Una\r\n  reu\r\n\tnión\r\nDTSTART:20260101\r\nEND:VEVENT";
+        let events = parse_ics_with_offset(raw, 0);
+        assert_eq!(events[0].title, "Una reunión");
+    }
 
     #[test]
     fn parses_google_and_outlook_ics_events() {

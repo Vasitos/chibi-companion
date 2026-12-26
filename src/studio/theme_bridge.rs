@@ -22,6 +22,29 @@ pub fn apply(ctx: &egui::Context, theme: ThemeId) {
     ctx.all_styles_mut(|s| *s = style.clone());
 }
 
+/// Detect actual text, including pack names and user input in non-Japanese sessions.
+pub fn needs_japanese_font(ctx: &egui::Context) -> bool {
+    fn contains_cjk(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Text(t) => t
+                .galley
+                .text()
+                .chars()
+                .any(chibi_companion::renderer::is_cjk),
+            egui::Shape::Vec(shapes) => shapes.iter().any(contains_cjk),
+            _ => false,
+        }
+    }
+    let layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    ctx.graphics(|graphics| {
+        layers.into_iter().any(|id| {
+            graphics
+                .get(id)
+                .is_some_and(|list| list.all_entries().any(|entry| contains_cjk(&entry.shape)))
+        })
+    })
+}
+
 /// Lets every text show Japanese, such as a character's name, whatever the language is.
 pub fn add_japanese_font(ctx: &egui::Context) {
     let Some(font) = cjk_font() else { return };
@@ -140,6 +163,19 @@ pub fn success(p: &ThemePalette) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn japanese_pack_names_trigger_font_loading_in_any_locale() {
+        let ctx = egui::Context::default();
+        for (label, expected) in [("Mochi", false), ("猫", true)] {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label(label);
+                });
+                assert_eq!(needs_japanese_font(ctx), expected);
+            });
+        }
+    }
 
     #[test]
     fn every_theme_maps_its_palette() {

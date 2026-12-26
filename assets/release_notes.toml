@@ -5,32 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Extensiones y gestor de personajes: incluye los 5 personajes oficiales y ahora puedes descargar más chibis desde el catálogo oficial o repositorios externos (URL HTTPS o .json local) y quitar los que no uses.",
-  "Múltiples skins por personaje: un mismo .chibipack ahora puede incluir varias apariencias (skins) y cambiarlas al instante desde Chibi Studio.",
-  "Chibi Group (1 a 4 amigos): comparte tu código E2EE con hasta 4 personas a la vez, lee mensajes recientes y envía reacciones rápidas (Saludar, Corazón, Ánimos) desde Chibi Studio.",
-  "Anuncios de actividad en vivo: activa la opción para que el chibi de tus amigos avise cuando empiezan a escuchar música, ver un video o jugar.",
-  "Versión Windows Portable en un solo .exe autoactualizable: incluye todos los personajes oficiales integrados, guarda tus datos y personajes en la misma carpeta y se actualiza en 1 clic.",
-  "Bienvenida con apodo: los usuarios nuevos o recién actualizados pueden elegir su nombre/apodo al iniciar para identificarse fácilmente en sesiones de Chibi Peer.",
+  "Nuevo perfil Ultra Eco para reducir el uso de memoria con sprites de hasta 192 px.",
+  "Tu chibi usa menos memoria al mostrar texto y libera los recursos de Chibi Link cuando tu amigo se va.",
+  "Al cerrar Studio se libera la memoria de la ventana. Puedes volver a abrirlo desde la bandeja o el menú del chibi.",
+  "Preparar dibujos grandes y exportar personajes requiere menos memoria."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Extensions & character manager: ships with all 5 official characters built in, and lets you download more from official or external catalogs (HTTPS URL or local .json) in 1 click or uninstall characters you don't need.",
-  "Multi-skin .chibipack support: a single character pack can now bundle multiple visual skins and switch between them live from Chibi Studio.",
-  "Chibi Group (1–4 friends): pair up to 4 friends over E2EE at once, read recent messages, and send quick reactions (Wave, Heart, Cheer) right from Chibi Studio.",
-  "Live activity announcements: optionally let your friends' chibis announce when they start listening to music, watching a video, or gaming.",
-  "Single-file self-updating Windows Portable .exe: includes all official characters built right in, keeps settings and characters in the same folder, and updates in 1 click.",
-  "Nickname welcome prompt: new and freshly updated users can pick their display name on first launch so friends easily recognize them in Chibi Peer sessions.",
+  "The new Ultra Eco preset saves memory by limiting sprites to 192 px.",
+  "Your chibi uses less memory for text and frees Chibi Link resources when your friend leaves.",
+  "Closing Studio frees the memory used by the window. Reopen it from the tray or your chibi’s menu.",
+  "Preparing large drawings and exporting characters now uses less memory."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "拡張機能とキャラ管理：公式5キャラをすべて同梱しつつ、公式カタログや外部リポジトリ（HTTPS URL / ローカル .json）から1クリックで追加・不要なキャラの削除が可能になりました。",
-  "マルチスキン対応：1つの .chibipack 内に複数の見た目（スキン）を収録し、Chibi Studio から即座に切り替えられます。",
-  "Chibi Group（最大4人）：E2EE 暗号化のまま最大4人の友だちと同時連携でき、Studio から最近のメッセージ確認やクイックリアクション送信ができます。",
-  "ライブ行動お知らせ機能：友だちが音楽・動画・ゲームを始めたときに、ちびキャラの吹き出しでお知らせできます（設定でオン/オフ可能）。",
-  "1ファイル完結の Windows ポータブル版 .exe：公式キャラをすべて内蔵し、設定とキャラを同じフォルダーに保存したまま1クリックで自動更新できます。",
-  "ニックネーム設定ウェルカム画面：新規またはアップデート直後に自分の名前・ニックネームを登録でき、Chibi Peer セッションで友だちからすぐ見分けられるようになりました。",
+  "新しい「超エコ」設定ではスプライトを最大192pxに抑えてメモリを節約します。",
+  "文字表示のメモリ使用量が減り、友だちが退出するとChibi Linkのリソースを解放します。",
+  "Studioを閉じるとウィンドウのメモリを解放します。トレイやちびキャラのメニューから再び開けます。",
+  "大きな画像の加工やキャラクターの書き出しに必要なメモリが減りました。"
 ]

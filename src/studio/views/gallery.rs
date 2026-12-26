@@ -3,14 +3,12 @@
 use std::path::Path;
 
 use chibi_companion::character::{
-    discover_characters, load_character, load_manifest, CharacterEntry, CharacterManifest,
-    HighDropReaction, SpriteKey,
+    discover_characters, idle_thumbnail, load_manifest, CharacterEntry, CharacterManifest,
+    HighDropReaction,
 };
 use chibi_companion::chibipack;
 use chibi_companion::i18n::{tr, trf};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions, Ui};
-use image::{imageops::FilterType, DynamicImage, RgbaImage};
-use tiny_skia::Pixmap;
 
 use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, title};
@@ -134,7 +132,9 @@ impl Card {
                     .clicked();
             }
             if self.thumb.is_none() && ui.is_rect_visible(rect) {
-                self.thumb = load_thumb(ui.ctx(), &self.entry);
+                self.thumb = load_thumb(ui.ctx(), &self.entry, &self.manifest);
+            } else if !ui.is_rect_visible(rect.expand(THUMB)) {
+                self.thumb = None;
             }
             if let Some(t) = &self.thumb {
                 egui::Image::new((t.id(), t.size_vec2()))
@@ -233,7 +233,10 @@ impl Card {
                 cx.export_dialog(&self.entry);
             }
             if ui
-                .add_enabled(can_uninstall && !cx.is_busy(), egui::Button::new(tr("Quitar")))
+                .add_enabled(
+                    can_uninstall && !cx.is_busy(),
+                    egui::Button::new(tr("Quitar")),
+                )
                 .on_hover_text(tr("Desinstalar este personaje"))
                 .clicked()
             {
@@ -264,19 +267,15 @@ impl Card {
     }
 }
 
-fn load_thumb(ctx: &egui::Context, entry: &CharacterEntry) -> Option<TextureHandle> {
-    let image = load_character(entry)?.with_sprite(SpriteKey::Idle, THUMB as i32, thumbnail)?;
+fn load_thumb(
+    ctx: &egui::Context,
+    entry: &CharacterEntry,
+    manifest: &CharacterManifest,
+) -> Option<TextureHandle> {
+    let pm = idle_thumbnail(entry, manifest, THUMB_PX)?;
+    let image =
+        ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
     Some(ctx.load_texture(&entry.id, image, TextureOptions::LINEAR))
-}
-
-fn thumbnail(pm: &Pixmap) -> Option<ColorImage> {
-    let full = RgbaImage::from_raw(pm.width(), pm.height(), pm.data().to_vec())?;
-    let mut small = DynamicImage::from(full);
-    if pm.width().max(pm.height()) > THUMB_PX {
-        small = small.resize(THUMB_PX, THUMB_PX, FilterType::Triangle);
-    }
-    let size = [small.width() as usize, small.height() as usize];
-    Some(ColorImage::from_rgba_premultiplied(size, small.as_bytes()))
 }
 
 fn count_sprites(dir: &Path) -> usize {
@@ -297,7 +296,21 @@ mod tests {
 
     #[test]
     fn thumbnails_are_small_and_keep_their_proportions() {
-        let of = |w, h| thumbnail(&Pixmap::new(w, h).unwrap()).unwrap().size;
+        let dir = tempfile::tempdir().unwrap();
+        let entry = CharacterEntry {
+            id: "demo".into(),
+            name: "Demo".into(),
+            dir: dir.path().to_owned(),
+        };
+        let manifest = CharacterManifest::default();
+        std::fs::create_dir(dir.path().join("sprites")).unwrap();
+        let of = |w, h| {
+            image::RgbaImage::new(w, h)
+                .save(dir.path().join("sprites/idle.png"))
+                .unwrap();
+            let pm = idle_thumbnail(&entry, &manifest, THUMB_PX).unwrap();
+            [pm.width(), pm.height()]
+        };
         assert_eq!(of(512, 512), [160, 160]);
         assert_eq!(of(256, 512), [80, 160]);
         assert_eq!(of(100, 90), [100, 90]);

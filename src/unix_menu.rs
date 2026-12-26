@@ -1,6 +1,6 @@
 //! Cross-platform themed context menu for Linux & macOS (SRP/OCP).
 //!
-//! Drawn directly onto the existing `tiny-skia` scene pixmap using `fontdue` and
+//! Drawn directly onto the existing `tiny-skia` scene pixmap using `ab_glyph` and
 //! `ThemePalette` (all 6 built-in themes), requiring zero extra OS windows,
 //! zero extra dependencies, and zero changes to the Windows Win32 backend.
 

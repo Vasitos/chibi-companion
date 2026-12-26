@@ -16,9 +16,14 @@ use crate::studio::{Cx, Purpose};
 
 const PRESETS: &[(PerformancePreset, &str, &str)] = &[
     (
+        PerformancePreset::UltraEco,
+        "Ultra Eco",
+        "Menos memoria con sprites de hasta 192 px",
+    ),
+    (
         PerformancePreset::Eco,
         "Eco",
-        "Mínimo consumo para equipos modestos",
+        "Bajo consumo para equipos modestos",
     ),
     (
         PerformancePreset::Balanced,

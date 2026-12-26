@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, SetWindowPos, TrackPopupMenuEx, TranslateMessage,
     UpdateLayeredWindow, CS_DBLCLKS, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -36,7 +36,7 @@ use crate::calendar::{
     validate_safe_https_url, CalendarConfig, CalendarMonitor, CustomImportantDate,
 };
 use crate::character::{
-    discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
+    discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::{
@@ -209,7 +209,7 @@ impl Drop for DibBuffer {
 
 struct AppRuntime {
     hwnd: HWND,
-    peer_hwnd: HWND,
+    peer_hwnd: Option<HWND>,
     characters_dir: PathBuf,
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -218,10 +218,8 @@ struct AppRuntime {
     model: CompanionModel,
     peer_model: PeerChibiModel,
     renderer: Renderer,
-    peer_renderer: Renderer,
+    peer_frame: Option<(Renderer, DibBuffer)>,
     dib: DibBuffer,
-    peer_dib: DibBuffer,
-    peer_window_shown: bool,
     activity: WindowsActivityDetector,
     settings_watcher: SettingsWatcher,
     updates: UpdateMonitor,
@@ -287,7 +285,7 @@ pub fn run_app() {
             .iter()
             .find(|c| c.id == settings.active_character)
             .or_else(|| available_characters.first())
-            .and_then(load_character)
+            .and_then(|entry| load_for_settings(entry, &settings))
             .unwrap_or_else(fallback_builtin_character);
 
         if let Some(skin) = settings.active_skins.get(&character.id) {
@@ -328,28 +326,8 @@ pub fn run_app() {
         }
 
         let peer_model = PeerChibiModel::new(model.settings.size);
-        let pw = peer_model.window_width();
-        let ph = peer_model.window_height();
-        let peer_hwnd = CreateWindowExW(
-            ex_style,
-            peer_class_name,
-            w!("Chibi Link Friend"),
-            WS_POPUP,
-            model.pos_x.round() as i32 - pw,
-            model.pos_y.round() as i32,
-            pw,
-            ph,
-            None,
-            None,
-            hinstance,
-            None,
-        )
-        .expect("CreateWindowExW peer failed");
-
         let dib = DibBuffer::new(w, h);
         let renderer = Renderer::new(w as u32, h as u32);
-        let peer_dib = DibBuffer::new(pw, ph);
-        let peer_renderer = Renderer::new(pw as u32, ph as u32);
         let activity = WindowsActivityDetector::start(
             model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
@@ -365,7 +343,7 @@ pub fn run_app() {
 
         let runtime = AppRuntime {
             hwnd,
-            peer_hwnd,
+            peer_hwnd: None,
             characters_dir,
             available_characters,
             character,
@@ -374,10 +352,8 @@ pub fn run_app() {
             model,
             peer_model,
             renderer,
-            peer_renderer,
+            peer_frame: None,
             dib,
-            peer_dib,
-            peer_window_shown: false,
             activity,
             settings_watcher: SettingsWatcher::default(),
             updates,
@@ -419,7 +395,9 @@ pub fn run_app() {
 
         APP.with(|cell| {
             if let Some(mut rt) = cell.borrow_mut().take() {
-                let _ = DestroyWindow(rt.peer_hwnd);
+                if let Some(hwnd) = rt.peer_hwnd.take() {
+                    let _ = DestroyWindow(hwnd);
+                }
                 rt.dnd.disable();
                 rt.calendar.stop();
                 rt.activity.stop();
@@ -649,27 +627,29 @@ unsafe fn on_tick() {
             }
 
             if rt.peer_model.visible {
-                if !rt.peer_window_shown {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        rt.peer_hwnd,
-                        SW_SHOWNOACTIVATE,
-                    );
-                    rt.peer_window_shown = true;
+                if rt.peer_hwnd.is_none() {
+                    rt.peer_hwnd = create_peer_window(rt);
                 }
                 if rt.peer_model.char_id != rt.peer_loaded_char_id {
                     rt.peer_loaded_char_id = rt.peer_model.char_id.clone();
                     rt.peer_character = find_peer_character(
                         &rt.available_characters,
                         &rt.peer_loaded_char_id,
+                        &rt.model.settings,
                     );
                 }
                 let peer_area = peer_work_area(&rt.peer_model);
                 rt.peer_model
                     .tick(dt, peer_area, rt.model.settings.gravity);
                 present_peer_frame(rt);
-            } else if rt.peer_window_shown {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(rt.peer_hwnd, SW_HIDE);
-                rt.peer_window_shown = false;
+            } else if rt.peer_hwnd.is_some() || !rt.peer_loaded_char_id.is_empty() {
+                if let Some(hwnd) = rt.peer_hwnd.take() {
+                    let _ = DestroyWindow(hwnd);
+                }
+                rt.peer_dragging = false;
+                rt.peer_frame = None;
+                rt.peer_character = None;
+                rt.peer_loaded_char_id.clear();
             }
 
             if rt.model.timer_just_finished {
@@ -696,7 +676,7 @@ unsafe fn on_tick() {
 }
 
 unsafe fn switch_character(rt: &mut AppRuntime, entry: &CharacterEntry, area: WorkArea) {
-    let Some(mut loaded) = load_character(entry) else {
+    let Some(mut loaded) = load_for_settings(entry, &rt.model.settings) else {
         return;
     };
     if let Some(skin) = rt.model.settings.active_skins.get(&loaded.id) {
@@ -1809,7 +1789,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                         .or_else(|| rt.available_characters.first())
                         .cloned()
                     {
-                        if let Some(loaded) = load_character(&entry) {
+                        if let Some(loaded) = load_for_settings(&entry, &rt.model.settings) {
                             rt.character = loaded;
                             rt.model.settings.active_character = rt.character.id.clone();
                             rt.model.settings.save();
@@ -1869,15 +1849,12 @@ unsafe fn handle_menu_command(cmd: u32) {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
-                    let _ = SetWindowPos(
-                        rt.peer_hwnd,
-                        z,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
+                    if let Some(hwnd) = rt.peer_hwnd {
+                        let _ = SetWindowPos(
+                            hwnd, z, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
                 }
                 CMD_TOGGLE_GRAVITY => {
                     rt.model.settings.gravity = !rt.model.settings.gravity;
@@ -2016,6 +1993,7 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
 fn find_peer_character(
     available: &[CharacterEntry],
     char_id: &str,
+    settings: &Settings,
 ) -> Option<LoadedCharacter> {
     if char_id.is_empty() {
         return None;
@@ -2024,21 +2002,48 @@ fn find_peer_character(
     let entry = available
         .iter()
         .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)?;
-    load_character(entry)
+    load_for_settings(entry, settings)
+}
+
+unsafe fn create_peer_window(rt: &AppRuntime) -> Option<HWND> {
+    let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if rt.model.settings.always_on_top {
+        style |= WS_EX_TOPMOST;
+    }
+    let hwnd = CreateWindowExW(
+        style,
+        w!("ChibiCompanionPeerWnd"),
+        w!("Chibi Link Friend"),
+        WS_POPUP,
+        rt.peer_model.pos_x.round() as i32,
+        rt.peer_model.pos_y.round() as i32,
+        rt.peer_model.window_width(),
+        rt.peer_model.window_height(),
+        None,
+        None,
+        GetModuleHandleW(None).ok()?,
+        None,
+    ).ok()?;
+    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    Some(hwnd)
 }
 
 unsafe fn present_peer_frame(rt: &mut AppRuntime) {
+    let Some(hwnd) = rt.peer_hwnd else { return };
     let w = rt.peer_model.window_width();
     let h = rt.peer_model.window_height();
-    if rt.peer_dib.width != w || rt.peer_dib.height != h {
-        rt.peer_dib = DibBuffer::new(w, h);
-        rt.peer_renderer.resize(w as u32, h as u32);
+    let (renderer, dib) = rt.peer_frame.get_or_insert_with(|| {
+        (Renderer::new(w as u32, h as u32), DibBuffer::new(w, h))
+    });
+    if dib.width != w || dib.height != h {
+        *dib = DibBuffer::new(w, h);
+        renderer.resize(w as u32, h as u32);
     }
 
     let char_ref = rt.peer_character.as_ref().unwrap_or(&rt.character);
     let pal = rt.model.settings.theme.palette();
-    rt.peer_renderer
-        .render_peer(&rt.peer_model, char_ref, pal, rt.peer_dib.slice_mut());
+    renderer
+        .render_peer(&rt.peer_model, &rt.model.settings, char_ref, pal, dib.slice_mut());
 
     let dst_pt = POINT {
         x: rt.peer_model.pos_x.round() as i32,
@@ -2054,11 +2059,11 @@ unsafe fn present_peer_frame(rt: &mut AppRuntime) {
     };
 
     let _ = UpdateLayeredWindow(
-        rt.peer_hwnd,
+        hwnd,
         None,
         Some(&dst_pt),
         Some(&size),
-        rt.peer_dib.hdc,
+        dib.hdc,
         Some(&src_pt),
         windows::Win32::Foundation::COLORREF(0),
         Some(&blend),

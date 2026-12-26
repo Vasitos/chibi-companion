@@ -264,6 +264,10 @@ fn install(root: &Path, id: &str, manifest: &CharacterManifest) -> Result<Charac
 }
 
 impl Creator {
+    pub fn release_preview(&mut self) {
+        self.preview.release();
+    }
+
     fn manifest(&self) -> CharacterManifest {
         let or = |value: &str, default: &str| {
             let value = value.trim();

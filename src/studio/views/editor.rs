@@ -97,6 +97,10 @@ pub fn write_manifest(dir: &Path, manifest: &CharacterManifest) -> Result<(), St
 }
 
 impl Editor {
+    pub fn release_preview(&mut self) {
+        self.preview.release();
+    }
+
     pub fn open(&mut self, entry: CharacterEntry) -> Result<(), String> {
         if let Some(doc) = &self.doc {
             if doc.entry.id == entry.id && doc.manifest != doc.saved {

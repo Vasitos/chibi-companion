@@ -35,7 +35,7 @@ use crate::platform::{create_unix_backend, UnixDisplayBackend};
 
 use crate::calendar::{CalendarConfig, CalendarMonitor};
 use crate::character::{
-    discover_characters, fallback_builtin_character, load_character, resolve_characters_dir,
+    discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::{
@@ -51,6 +51,7 @@ use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
+use crate::studio::tray::{self, TrayCommand, TrayHandle};
 use crate::updater::UpdateMonitor;
 use crate::unix_menu::{MenuAction, MenuSnapshot, UnixContextMenu};
 
@@ -130,6 +131,8 @@ fn monitor_work_area(mon: &MonitorHandle) -> WorkArea {
 }
 
 struct UnixApp {
+    tray: Option<TrayHandle>,
+    proxy: winit::event_loop::EventLoopProxy<TrayCommand>,
     window: Option<Rc<Window>>,
     backend: Option<UnixDisplayBackend>,
 
@@ -138,7 +141,7 @@ struct UnixApp {
     peer_character: Option<LoadedCharacter>,
     peer_loaded_char_id: String,
     peer_model: PeerChibiModel,
-    peer_renderer: Renderer,
+    peer_renderer: Option<Renderer>,
     peer_last_outer_pos: (i32, i32),
     peer_cursor_local: (f32, f32),
     /// Where inside the window the left button went down; `None` while it is up.
@@ -172,7 +175,7 @@ struct UnixApp {
 }
 
 impl UnixApp {
-    fn new() -> Self {
+    fn new(proxy: winit::event_loop::EventLoopProxy<TrayCommand>) -> Self {
         let mut settings = Settings::load();
         let characters_dir = resolve_characters_dir();
         let available_characters = discover_characters(&characters_dir);
@@ -181,7 +184,7 @@ impl UnixApp {
             .iter()
             .find(|c| c.id == settings.active_character)
             .or_else(|| available_characters.first())
-            .and_then(load_character)
+            .and_then(|entry| load_for_settings(entry, &settings))
             .unwrap_or_else(fallback_builtin_character);
 
         if let Some(skin) = settings.active_skins.get(&character.id) {
@@ -201,9 +204,6 @@ impl UnixApp {
         let h = model.window_height().max(1) as u32;
         let renderer = Renderer::new(w, h);
         let peer_model = PeerChibiModel::new(model.settings.size);
-        let pw = peer_model.window_width().max(1) as u32;
-        let ph = peer_model.window_height().max(1) as u32;
-        let peer_renderer = Renderer::new(pw, ph);
         let activity = WindowsActivityDetector::start(
             model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
@@ -224,6 +224,8 @@ impl UnixApp {
         );
 
         Self {
+            tray: None,
+            proxy,
             window: None,
             backend: None,
             peer_window: None,
@@ -231,7 +233,7 @@ impl UnixApp {
             peer_character: None,
             peer_loaded_char_id: String::new(),
             peer_model,
-            peer_renderer,
+            peer_renderer: None,
             peer_last_outer_pos: (0, 0),
             peer_cursor_local: (0.0, 0.0),
             peer_press_local: None,
@@ -384,7 +386,7 @@ impl UnixApp {
         match action {
             MenuAction::SelectCharacter(id) => {
                 if let Some(entry) = self.available_characters.iter().find(|c| c.id == id) {
-                    if let Some(mut loaded) = load_character(entry) {
+                    if let Some(mut loaded) = load_for_settings(entry, &self.model.settings) {
                         if let Some(skin) = self.model.settings.active_skins.get(&loaded.id) {
                             loaded.set_skin(Some(skin));
                         }
@@ -591,8 +593,14 @@ impl UnixApp {
             self.activity.stop();
             self.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
         }
+        let translate = self.model.settings.language != fresh.language;
         if self.model.adopt_studio_settings(&fresh) {
             self.link.reconfigure(self.model.settings.chibi_link.clone());
+        }
+        if translate {
+            if let Some(tray) = &self.tray {
+                tray::refresh_menu(tray);
+            }
         }
         self.updates.set_config((&fresh).into());
         if fresh.active_character != self.character.id {
@@ -657,7 +665,8 @@ impl UnixApp {
         }
         let w = self.peer_model.window_width().max(1) as u32;
         let h = self.peer_model.window_height().max(1) as u32;
-        self.peer_renderer.resize(w, h);
+        let renderer = self.peer_renderer.get_or_insert_with(|| Renderer::new(w, h));
+        renderer.resize(w, h);
 
         let Some(backend) = self.peer_backend.as_mut() else {
             return;
@@ -673,9 +682,9 @@ impl UnixApp {
 
         let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
         let pal = self.model.settings.theme.palette();
-        let (model, renderer) = (&self.peer_model, &mut self.peer_renderer);
+        let model = &self.peer_model;
         backend.presenter.present(w, h, &mut |buf| {
-            renderer.render_peer_to_argb_u32(model, char_ref, pal, buf)
+            renderer.render_peer_to_argb_u32(model, &self.model.settings, char_ref, pal, buf)
         });
     }
 
@@ -721,7 +730,7 @@ impl UnixApp {
             .position(|c| c.id == self.character.id)
             .unwrap_or(0);
         let next_idx = (cur_idx + 1) % self.available_characters.len();
-        if let Some(loaded) = load_character(&self.available_characters[next_idx]) {
+        if let Some(loaded) = load_for_settings(&self.available_characters[next_idx], &self.model.settings) {
             self.character = loaded;
             self.model.settings.active_character = self.character.id.clone();
             self.model.settings.save();
@@ -736,11 +745,33 @@ impl UnixApp {
     }
 }
 
-impl ApplicationHandler for UnixApp {
+impl ApplicationHandler<TrayCommand> for UnixApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, command: TrayCommand) {
+        match command {
+            TrayCommand::OpenStudio => self.execute_menu_action(MenuAction::OpenStudio),
+            TrayCommand::LaunchChibi => self.execute_menu_action(MenuAction::GoHome),
+            TrayCommand::SetPreset(preset) => {
+                match Settings::update(|s| s.performance = s.performance.with_preset(preset)) {
+                    Ok(settings) => self.apply_studio_changes(settings),
+                    Err(e) => self.model.say_custom(&e, 4.0),
+                }
+            }
+            TrayCommand::Quit => {
+                crate::studio::quit_running_instance();
+                self.execute_menu_action(MenuAction::Quit);
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
+
+        let proxy = self.proxy.clone();
+        self.tray = TrayHandle::spawn(&crate::studio::app_icon(64), Box::new(move |cmd| {
+            let _ = proxy.send_event(cmd);
+        }));
 
         let w = self.model.window_width().max(1) as u32;
         let h = self.model.window_height().max(1) as u32;
@@ -1299,7 +1330,7 @@ impl ApplicationHandler for UnixApp {
                         .available_characters
                         .iter()
                         .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)
-                        .and_then(load_character);
+                        .and_then(|entry| load_for_settings(entry, &self.model.settings));
                 }
                 let peer_area = self.peer_work_area();
                 self.peer_model
@@ -1307,7 +1338,11 @@ impl ApplicationHandler for UnixApp {
                 if let Some(pw) = &self.peer_window {
                     pw.request_redraw();
                 }
-            } else if self.peer_window.is_some() {
+            } else if self.peer_window.is_some() || !self.peer_loaded_char_id.is_empty() {
+                self.peer_character = None;
+                self.peer_loaded_char_id.clear();
+                self.peer_renderer = None;
+                self.peer_last_outer_pos = (0, 0);
                 self.peer_backend = None;
                 self.peer_window = None;
                 self.peer_press_local = None;
@@ -1346,7 +1381,7 @@ impl ApplicationHandler for UnixApp {
 }
 
 pub fn run_app() {
-    let event_loop = EventLoop::new().expect("failed to create event loop");
-    let mut app = UnixApp::new();
+    let event_loop = EventLoop::<TrayCommand>::with_user_event().build().expect("failed to create event loop");
+    let mut app = UnixApp::new(event_loop.create_proxy());
     let _ = event_loop.run_app(&mut app);
 }

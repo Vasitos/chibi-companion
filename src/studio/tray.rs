@@ -44,7 +44,7 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
-    /// `None` when the desktop has no tray: the caller must not hide its window then.
+    /// Optional on desktops without a tray.
     /// Must be called on the main thread, once the event loop exists.
     pub fn spawn(icon: &RgbaImage, on_command: OnCommand) -> Option<Self> {
         match backend::spawn(icon, on_command) {
@@ -57,7 +57,7 @@ impl TrayHandle {
     }
 }
 
-pub use backend::{exit_process, refresh_menu};
+pub use backend::refresh_menu;
 
 /// StatusNotifierItem over D-Bus, served from ksni's own thread.
 #[cfg(target_os = "linux")]
@@ -130,16 +130,6 @@ mod backend {
     /// Shows the menu in the current language.
     pub fn refresh_menu(tray: &TrayHandle) {
         tray._backend.update(|_| {});
-    }
-
-    /// The window closes normally; this only covers a compositor that keeps a hidden
-    /// or minimized window from drawing, which would otherwise ignore the request.
-    pub fn exit_process(close_window: impl FnOnce()) {
-        close_window();
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            std::process::exit(0);
-        });
     }
 }
 
@@ -227,13 +217,6 @@ mod backend {
             }
         }));
         Ok(Backend)
-    }
-
-    /// Exits directly: a hidden window on Windows never runs its update function, so
-    /// asking it to close would do nothing.
-    pub fn exit_process(_close_window: impl FnOnce()) {
-        TRAY.with(|t| t.borrow_mut().take());
-        std::process::exit(0);
     }
 }
 
