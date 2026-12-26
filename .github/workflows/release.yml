@@ -220,7 +220,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows installer (.exe), single-file Portable .exe & portable .zip (Mochi + Sunny default)
+      - name: Package Windows installer (.exe), single-file Portable .exe & portable .zip (all public characters)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -230,14 +230,17 @@ jobs:
           $stage = "dist/ChibiCompanion"
           New-Item -ItemType Directory -Force -Path "$stage/characters" | Out-Null
           Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
-          Copy-Item -Recurse "characters/mochi-cat" "$stage/characters/mochi-cat"
-          Copy-Item -Recurse "characters/sunny-star" "$stage/characters/sunny-star"
+          Get-ChildItem "characters" -Directory | Where-Object {
+            $_.Name -notlike "_*" -and $_.Name -notlike ".*" -and $_.Name -notin @("lenis", "aura")
+          } | ForEach-Object {
+            Copy-Item -Recurse $_.FullName "$stage/characters/$($_.Name)"
+          }
           Copy-Item "README.md", "LICENSE" "$stage/"
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source ?? "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc "/DAppVersion=$env:PKG_VERSION" "/DStage=$PWD\dist\ChibiCompanion" "/O$PWD\dist" "/FChibiCompanion-Setup-$env:VERSION-windows-x86_64" "packaging\windows\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
-          # Single-file self-contained Portable .exe (Mochi + Sunny embedded inside!)
+          # Single-file self-contained Portable .exe (all public characters embedded inside!)
           $portableExe = "dist/ChibiCompanion-Portable-$env:VERSION-windows-x86_64.exe"
           Copy-Item "target/release/ChibiCompanion.exe" $portableExe
           # Portable ZIP kept for legacy auto-updater compatibility
@@ -405,17 +408,21 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          # 1. Portable tar.gz (lightweight default bundle: mochi-cat + sunny-star)
+          # 1. Portable tar.gz (all public characters, excluding lenis/aura/_template)
           STAGE="dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           mkdir -p "${STAGE}/characters"
           install -m 755 target/release/ChibiCompanion "${STAGE}/"
-          cp -r characters/mochi-cat characters/sunny-star "${STAGE}/characters/"
+          for d in characters/*/; do
+            name=$(basename "$d")
+            case "$name" in _*|.*|lenis|aura) continue ;; esac
+            cp -r "$d" "${STAGE}/characters/${name}"
+          done
           printf 'Chibi Companion Portable Mode' > "${STAGE}/portable.marker"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-ubuntu-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-ubuntu-x86_64"
           rm -rf "${STAGE}"
 
-          # 2. Native .deb package (lightweight default bundle: mochi-cat + sunny-star)
+          # 2. Native .deb package (all public characters, excluding lenis/aura/_template)
           DEB_ROOT="dist/deb-root"
           mkdir -p \
             "${DEB_ROOT}/DEBIAN" \
@@ -424,7 +431,11 @@ jobs:
             "${DEB_ROOT}/usr/share/doc/chibi-companion"
 
           install -m 755 target/release/ChibiCompanion "${DEB_ROOT}/usr/bin/chibi-companion"
-          cp -r characters/mochi-cat characters/sunny-star "${DEB_ROOT}/usr/share/chibi-companion/characters/"
+          for d in characters/*/; do
+            name=$(basename "$d")
+            case "$name" in _*|.*|lenis|aura) continue ;; esac
+            cp -r "$d" "${DEB_ROOT}/usr/share/chibi-companion/characters/${name}"
+          done
           cp LICENSE "${DEB_ROOT}/usr/share/doc/chibi-companion/copyright"
           install -Dm644 packaging/linux/chibi-companion.desktop "${DEB_ROOT}/usr/share/applications/chibi-companion.desktop"
           install -Dm644 packaging/linux/chibipack.xml "${DEB_ROOT}/usr/share/mime/packages/chibipack.xml"
@@ -654,11 +665,15 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          # 1. Portable tar.gz (lightweight default bundle: mochi-cat + sunny-star)
+          # 1. Portable tar.gz (all public characters, excluding lenis/aura/_template)
           STAGE="dist/ChibiCompanion-${VERSION}-linux-arch-x86_64"
           mkdir -p "${STAGE}/characters"
           install -m 755 target/release/ChibiCompanion "${STAGE}/"
-          cp -r characters/mochi-cat characters/sunny-star "${STAGE}/characters/"
+          for d in characters/*/; do
+            name=$(basename "$d")
+            case "$name" in _*|.*|lenis|aura) continue ;; esac
+            cp -r "$d" "${STAGE}/characters/${name}"
+          done
           printf 'Chibi Companion Portable Mode' > "${STAGE}/portable.marker"
           cp README.md LICENSE "${STAGE}/"
           tar -czf "dist/ChibiCompanion-${VERSION}-linux-arch-x86_64.tar.gz" -C dist "ChibiCompanion-${VERSION}-linux-arch-x86_64"
@@ -670,7 +685,11 @@ jobs:
           rm -rf "${ARCH_BUILD}"
           mkdir -p "${ARCH_BUILD}/stage/characters"
           install -m 755 target/release/ChibiCompanion "${ARCH_BUILD}/stage/"
-          cp -r characters/mochi-cat characters/sunny-star "${ARCH_BUILD}/stage/characters/"
+          for d in characters/*/; do
+            name=$(basename "$d")
+            case "$name" in _*|.*|lenis|aura) continue ;; esac
+            cp -r "$d" "${ARCH_BUILD}/stage/characters/${name}"
+          done
           cp LICENSE "${ARCH_BUILD}/stage/LICENSE"
           cp assets/app-icon.png packaging/linux/chibi-companion.desktop packaging/linux/chibipack.xml "${ARCH_BUILD}/stage/"
 
