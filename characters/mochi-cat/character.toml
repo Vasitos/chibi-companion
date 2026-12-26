@@ -24,6 +24,8 @@ peek = "sprites/peek.png"
 [theme]
 name = "Mochi Sakura"
 is_dark = true
+motif = "petals"
+particle_colors = ["#F48FB1", "#F8BBD0", "#FCE7F3"]
 bg = "#211924"
 surface = "#302435"
 hover = "#44344B"

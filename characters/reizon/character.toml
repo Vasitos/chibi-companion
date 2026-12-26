@@ -25,6 +25,8 @@ gaming = "sprites/gaming.png"
 [theme]
 name = "Moonlit Wolf"
 is_dark = true
+motif = "stars"
+particle_colors = ["#818CF8", "#A5B4FC", "#C7D2FE"]
 bg = "#141726"
 surface = "#1F243B"
 hover = "#2D3454"

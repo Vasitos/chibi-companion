@@ -153,6 +153,21 @@ pub struct ThemePalette {
     pub bubble_text: [u8; 3],
 }
 
+/// Optional decorative icon/particle motif declared in `[theme].motif`.
+/// Zero runtime overhead: rendered procedurally as lightweight vector geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMotif {
+    #[default]
+    Default,
+    Petals,
+    Flowers,
+    Leaves,
+    Stars,
+    Hearts,
+    Sparkles,
+}
+
 /// Optional character-specific visual theme declared under `[theme]` in `character.toml`.
 /// Every color field is an optional `#RRGGBB` hex string; omitted fields inherit from the
 /// matching built-in Dark or Light palette so partial or legacy packs never break.
@@ -162,6 +177,8 @@ pub struct ThemePalette {
 pub struct CharacterThemeManifest {
     pub name: String,
     pub is_dark: bool,
+    pub motif: ThemeMotif,
+    pub particle_colors: Vec<String>,
     pub bg: Option<String>,
     pub surface: Option<String>,
     pub hover: Option<String>,
@@ -181,6 +198,8 @@ impl Default for CharacterThemeManifest {
         Self {
             name: String::new(),
             is_dark: true,
+            motif: ThemeMotif::Default,
+            particle_colors: Vec::new(),
             bg: None,
             surface: None,
             hover: None,
@@ -209,6 +228,14 @@ pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
 }
 
 impl CharacterThemeManifest {
+    pub fn resolved_particle_color(&self, seed: usize) -> Option<[u8; 3]> {
+        if self.particle_colors.is_empty() {
+            return None;
+        }
+        let hex = &self.particle_colors[seed % self.particle_colors.len()];
+        parse_hex_rgb(hex)
+    }
+
     pub fn to_palette(&self) -> ThemePalette {
         let base = if self.is_dark {
             ThemeId::Dark.palette()

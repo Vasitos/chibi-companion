@@ -1161,22 +1161,34 @@ impl eframe::App for StudioApp {
         }
         self.update_banner(ctx);
         let p = self.cx.palette();
+        let active_motif = if self.cx.settings.use_character_theme {
+            self.cx
+                .active_character_theme
+                .as_ref()
+                .map(|t| t.motif)
+                .unwrap_or_default()
+        } else {
+            chibi_companion::theme::ThemeMotif::Default
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(color(p.bg))
                     .inner_margin(egui::Margin::same(22)),
             )
-            .show(ctx, |ui| match self.view {
-                View::Gallery => self.gallery.ui(ui, &mut self.cx),
-                View::Extensions => self.extensions.ui(ui, &mut self.cx),
-                View::Editor => self.editor.ui(ui, &mut self.cx),
-                View::Creator => self.creator.ui(ui, &mut self.cx),
-                View::Link => self.link.ui(ui, &mut self.cx),
-                View::Performance => self.performance.ui(ui, &mut self.cx),
-                View::Settings => {
-                    if self.performance.settings_ui(ui, &mut self.cx) {
-                        self.view = View::Performance;
+            .show(ctx, |ui| {
+                widgets::paint_theme_motif(ui.painter(), ui.max_rect(), active_motif, &p);
+                match self.view {
+                    View::Gallery => self.gallery.ui(ui, &mut self.cx),
+                    View::Extensions => self.extensions.ui(ui, &mut self.cx),
+                    View::Editor => self.editor.ui(ui, &mut self.cx),
+                    View::Creator => self.creator.ui(ui, &mut self.cx),
+                    View::Link => self.link.ui(ui, &mut self.cx),
+                    View::Performance => self.performance.ui(ui, &mut self.cx),
+                    View::Settings => {
+                        if self.performance.settings_ui(ui, &mut self.cx) {
+                            self.view = View::Performance;
+                        }
                     }
                 }
             });

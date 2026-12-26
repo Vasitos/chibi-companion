@@ -56,9 +56,99 @@ pub fn badge(ui: &mut Ui, text: &str, tint: Color32) -> Response {
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).size(11.5).strong().color(tint)).selectable(false));
+            ui.add(
+                egui::Label::new(RichText::new(text).size(11.5).strong().color(tint))
+                    .selectable(false)
+                    .extend(),
+            );
         })
         .response
+}
+
+/// Paints subtle, zero-allocation vector motif accents (petals, flowers, leaves, stars)
+/// inside a UI area when the active character theme declares a custom motif.
+pub fn paint_theme_motif(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    motif: chibi_companion::theme::ThemeMotif,
+    palette: &ThemePalette,
+) {
+    use chibi_companion::theme::ThemeMotif;
+    if motif == ThemeMotif::Default {
+        return;
+    }
+    let primary = color(palette.accent).gamma_multiply(0.14);
+    let secondary = color(palette.accent_hover).gamma_multiply(0.10);
+    let spots = [
+        (rect.right() - 28.0, rect.top() + 28.0, 14.0, -0.35_f32, primary),
+        (rect.right() - 62.0, rect.top() + 52.0, 9.5, 0.45_f32, secondary),
+        (rect.right() - 22.0, rect.top() + 74.0, 8.0, 0.9_f32, secondary),
+        (rect.left() + 26.0, rect.bottom() - 26.0, 12.0, 0.3_f32, primary),
+        (rect.left() + 56.0, rect.bottom() - 48.0, 8.5, -0.6_f32, secondary),
+    ];
+    for (cx, cy, size, rot, fill) in spots {
+        let center = egui::pos2(cx, cy);
+        match motif {
+            ThemeMotif::Petals | ThemeMotif::Leaves => {
+                // Stylized 2-lobe petal / leaf diamond rotated around `center`
+                let (sin, cos) = rot.sin_cos();
+                let pt = |x: f32, y: f32| {
+                    egui::pos2(center.x + x * cos - y * sin, center.y + x * sin + y * cos)
+                };
+                let pts = vec![
+                    pt(0.0, size),
+                    pt(size * 0.65, size * 0.25),
+                    pt(size * 0.52, -size * 0.65),
+                    pt(0.0, if motif == ThemeMotif::Petals { -size * 0.35 } else { -size * 0.95 }),
+                    pt(-size * 0.52, -size * 0.65),
+                    pt(-size * 0.65, size * 0.25),
+                ];
+                painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+            }
+            ThemeMotif::Flowers => {
+                for i in 0..5 {
+                    let a = rot + (i as f32) * std::f32::consts::TAU / 5.0;
+                    let p = egui::pos2(
+                        center.x + a.cos() * size * 0.55,
+                        center.y + a.sin() * size * 0.55,
+                    );
+                    painter.circle_filled(p, size * 0.42, fill);
+                }
+                painter.circle_filled(center, size * 0.24, color(palette.bg).gamma_multiply(0.55));
+            }
+            ThemeMotif::Stars | ThemeMotif::Sparkles => {
+                let mut pts = Vec::with_capacity(8);
+                for i in 0..8 {
+                    let a = rot + (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let r = if i % 2 == 0 { size } else { size * 0.32 };
+                    pts.push(egui::pos2(center.x + a.cos() * r, center.y + a.sin() * r));
+                }
+                painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+            }
+            ThemeMotif::Hearts => {
+                painter.circle_filled(
+                    egui::pos2(center.x - size * 0.32, center.y - size * 0.15),
+                    size * 0.38,
+                    fill,
+                );
+                painter.circle_filled(
+                    egui::pos2(center.x + size * 0.32, center.y - size * 0.15),
+                    size * 0.38,
+                    fill,
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(center.x - size * 0.68, center.y),
+                        egui::pos2(center.x + size * 0.68, center.y),
+                        egui::pos2(center.x, center.y + size * 0.78),
+                    ],
+                    fill,
+                    Stroke::NONE,
+                ));
+            }
+            ThemeMotif::Default => {}
+        }
+    }
 }
 
 /// Selectable pill; `marked` shows a dot before the text.
