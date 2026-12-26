@@ -634,7 +634,11 @@ impl UnixApp {
             &self.link,
             &self.peer_model.name,
         ));
-        let palette = self.model.settings.theme.palette();
+        let palette = crate::theme::resolve_palette(
+            self.model.settings.theme,
+            self.model.settings.use_character_theme,
+            self.character.manifest.theme.as_ref(),
+        );
 
         if let Some(backend) = self.backend.as_mut() {
             if !self.drag_active && target_pos != self.last_outer_pos {
@@ -682,7 +686,11 @@ impl UnixApp {
         }
 
         let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
-        let pal = self.model.settings.theme.palette();
+        let pal = crate::theme::resolve_palette(
+            self.model.settings.theme,
+            self.model.settings.use_character_theme,
+            self.character.manifest.theme.as_ref(),
+        );
         let model = &self.peer_model;
         backend.presenter.present(w, h, &mut |buf| {
             renderer.render_peer_to_argb_u32(model, &self.model.settings, char_ref, pal, buf)

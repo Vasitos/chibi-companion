@@ -771,13 +771,28 @@ jobs:
           app_icon = pathlib.Path("assets/app-icon.png").read_bytes()
           catalog_entries = []
 
-          # Build official .chibipack extensions for all repo characters except defaults
+          # Build official .chibipack extensions for all non-default characters and
+          # standalone extension-only packs in `extensions/` (not pre-installed).
+          pack_dirs = []
           for char_dir in sorted(pathlib.Path("characters").iterdir()):
               if not char_dir.is_dir():
                   continue
               cid = char_dir.name
               if cid.startswith("_") or cid.startswith(".") or cid in ("mochi-cat", "sunny-star"):
                   continue
+              pack_dirs.append(char_dir)
+          ext_root = pathlib.Path("extensions")
+          if ext_root.is_dir():
+              for ext_dir in sorted(ext_root.iterdir()):
+                  if not ext_dir.is_dir():
+                      continue
+                  cid = ext_dir.name
+                  if cid.startswith("_") or cid.startswith("."):
+                      continue
+                  pack_dirs.append(ext_dir)
+
+          for char_dir in pack_dirs:
+              cid = char_dir.name
               manifest_path = char_dir / "character.toml"
               if not manifest_path.is_file():
                   continue
@@ -797,6 +812,11 @@ jobs:
                           for p in sorted(skin.iterdir()):
                               if p.is_file() and p.suffix.lower() in (".png", ".webp"):
                                   files[f"skins/{skin.name}/{p.name}"] = p.read_bytes()
+              theme_dir = char_dir / "theme"
+              if theme_dir.is_dir():
+                  for p in sorted(theme_dir.iterdir()):
+                      if p.is_file() and p.suffix.lower() in (".ttf", ".otf"):
+                          files[f"theme/{p.name}"] = p.read_bytes()
 
               h = hashlib.sha256()
               for rel in sorted(files.keys()):
@@ -829,6 +849,8 @@ jobs:
               pack_bytes = pack_path.read_bytes()
               pack_sha = hashlib.sha256(pack_bytes).hexdigest()
               skins = [s.get("name", s.get("id", "")) for s in manifest.get("skins", []) if isinstance(s, dict)]
+              theme_cfg = manifest.get("theme") if isinstance(manifest.get("theme"), dict) else {}
+              license_cfg = manifest.get("license") if isinstance(manifest.get("license"), dict) else {}
               catalog_entries.append({
                   "id": cid,
                   "name": meta["name"],
@@ -837,6 +859,9 @@ jobs:
                   "description": manifest.get("description", ""),
                   "sprite_count": sprite_count,
                   "skins": skins,
+                  "theme_name": str(theme_cfg.get("name", "")),
+                  "license_name": str(license_cfg.get("name", "")),
+                  "license_summary": str(license_cfg.get("summary", "")),
                   "size_bytes": len(pack_bytes),
                   "sha256": pack_sha,
                   "download_url": f"https://github.com/{repo}/releases/download/{version}/{pack_name}",

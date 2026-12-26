@@ -21,6 +21,33 @@ study = "sprites/study.png"
 curious = "sprites/curious.png"
 peek = "sprites/peek.png"
 
+[theme]
+name = "Mochi Sakura"
+is_dark = true
+bg = "#211924"
+surface = "#302435"
+hover = "#44344B"
+border = "#695173"
+text = "#FDF2F8"
+text_muted = "#D1B5C9"
+accent = "#F48FB1"
+accent_hover = "#F8BBD0"
+accent_text = "#231420"
+bubble_bg = "#2C2131"
+bubble_border = "#F48FB1"
+bubble_text = "#FEF5FA"
+
+[license]
+id = "cc-by-4.0"
+name = "CC BY 4.0"
+holder = "Vasitos"
+allow_in_app = true
+allow_other_apps = true
+allow_derivatives = true
+allow_redistribution = true
+allow_commercial = true
+summary = "Personaje oficial de Chibi Companion bajo licencia CC BY 4.0 con atribución a Vasitos."
+
 [phrases]
 intro = ["¡Miau! ¡Ya llegué!", "¡Hola~! A acompañarte~", "¡Holi~!"]
 outro = ["¡Nos vemos pronto!", "¡Bye bye~!", "¡Hasta luego, miau!"]

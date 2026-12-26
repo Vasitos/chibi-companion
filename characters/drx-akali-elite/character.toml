@@ -41,6 +41,33 @@ hard_land = "sprites/hard_land.png"
 dance = { frames = ["sprites/dance_1.png", "sprites/dance_2.png", "sprites/jump.png", "sprites/wink.png"], fps = 4.5 }
 walk = { frames = ["sprites/walk.png", "sprites/run.png"], fps = 3.5 }
 
+[theme]
+name = "DRX Worlds Elite"
+is_dark = true
+bg = "#101726"
+surface = "#19243A"
+hover = "#243554"
+border = "#3B5580"
+text = "#EEF6FF"
+text_muted = "#A5BEDE"
+accent = "#38BDF8"
+accent_hover = "#7DD3FC"
+accent_text = "#0C1929"
+bubble_bg = "#172236"
+bubble_border = "#38BDF8"
+bubble_text = "#F0F8FF"
+
+[license]
+id = "community-fan-nc"
+name = "Fan Pack (No comercial)"
+holder = "Community Pack"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario de uso personal y no comercial dentro de Chibi Companion."
+
 [phrases]
 intro = [
     "Las reglas son para quien las necesita. A trabajar.",

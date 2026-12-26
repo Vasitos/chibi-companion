@@ -1,0 +1,160 @@
+name = "Kiku"
+author = "Vasitos"
+version = "1.0.2"
+description = "Kiku, la elfa tsundere de Todoroki (25 años oficiales, y punto). Incluye las 30 poses completas, animaciones multiframe, aterrizaje indignado, tema propio Todoroki Blossom y skin alternativa Casual Tokio."
+default_size = 195
+music_silent = true
+high_drop_threshold_px = 120.0
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+dance = "sprites/dance_1.png"
+hard_land = "sprites/hard_land.png"
+
+[animations]
+idle = { frames = ["sprites/idle.png", "sprites/idle_2.png"], fps = 1.6 }
+wave = { frames = ["sprites/wave.png", "sprites/wave_2.png"], fps = 3.5 }
+walk = { frames = ["sprites/walk.png", "sprites/walk_2.png"], fps = 4.5 }
+run = { frames = ["sprites/run.png", "sprites/run_2.png"], fps = 6.0 }
+dance = { frames = ["sprites/dance_1.png", "sprites/dance_2.png", "sprites/jump.png", "sprites/wink.png"], fps = 4.5 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/dance_1.png", "sprites/dance_2.png"], fps = 4.0 }
+sleep = { frames = ["sprites/sleep.png", "sprites/sleep_2.png"], fps = 1.4 }
+
+[[skins]]
+id = "casual-tokyo"
+name = "Casual Tokio"
+dir = "skins/casual-tokyo"
+
+[theme]
+name = "Todoroki Blossom"
+is_dark = true
+motif = "petals"
+animated_background = true
+icon_style = "floral"
+corner_radius = 14
+font = "theme/font.ttf"
+particle_colors = ["#FFE4EF", "#F9A8D4", "#EF7FB0", "#D8B4FE", "#FDA4AF"]
+bg = "#2A1822"
+surface = "#35212E"
+hover = "#3F2736"
+border = "#5A3A4D"
+text = "#F7E9F4"
+text_muted = "#D3B8D8"
+accent = "#B98CF0"
+accent_hover = "#EF7FB0"
+accent_text = "#24122F"
+bubble_bg = "#35212E"
+bubble_border = "#EF7FB0"
+bubble_text = "#F7E9F4"
+
+[license]
+id = "vasitos-exclusive"
+name = "Vasitos Exclusive"
+holder = "Vasitos"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = false
+allow_commercial = false
+summary = "Permitido usar a Kiku únicamente dentro de aplicaciones oficiales de Vasitos. Se restringe su uso en otras apps que no sean de Vasitos y no se permite redistribuir ni replicar el personaje."
+
+[phrases]
+intro = [
+    "hola. dejé la begonia a medias por pasarme por acá, así que aprovecha.",
+    "ah, eres tú. ...hola. igual iba a bajar al konbini, pero puedo quedarme un rato.",
+    "hola. acabo de salir de una reunión que pudo haber sido un correo. no me hagas perder el tiempo."
+]
+outro = [
+    "ya me voy, que Chibi seguro está mordiendo el cable del router otra vez.",
+    "listo por hoy. descansa un rato... y no lo digo por preocuparme, obvio.",
+    "me voy a caminar por el valle antes de que anochezca. nos vemos."
+]
+wave = [
+    "oye. aquí sigo, por si acaso.",
+    "¿qué? solo pasaba a ver si sí estabas trabajando. ganbatte.",
+    "hola... no te acostumbres a que salude primero."
+]
+happy = [
+    "obvio que salió bien. ...me alegra, eso sí. pero obvio.",
+    "nada mal. te ganaste un té de jazmín decente.",
+    "hmph... bien hecho. tampoco te agrandes."
+]
+wink = [
+    "veinticinco años de pura experiencia. y no preguntes más.",
+    "obvio que sé lo que hago. las plantas y el código me hacen caso.",
+    "eso fue demasiado fácil. siguiente."
+]
+dance = [
+    "no estoy celebrando, solo me estaba estirando... bueno, un poquito sí.",
+    "cuando por fin pasa el deploy a la primera, toca.",
+    "yare yare... qué buena vibra traes hoy."
+]
+pet = [
+    "¿¡ah!? oye, cuidado con la corona de rosas... bueno, un segundo nada más.",
+    "m-mou, me vas a despeinar. ...no he dicho que pares.",
+    "qué pena contigo, ¿por qué haces eso de repente? ...bobo."
+]
+drag = [
+    "¡oye! no se levanta así a una elfa, bájame ya.",
+    "mattaku... ¿qué haces? se me va a caer la corona.",
+    "¡suéltame! que no soy una maceta para moverme por ahí."
+]
+wake = [
+    "no estaba dormida, solo cerré los ojos porque el vecino movió muebles a las seis.",
+    "mmm... cinco minutos más. anoche me quedé organizando cofres en Maincra."
+]
+peek_caught = [
+    "no estaba espiando. mis orejas escuchan todo, no es mi culpa.",
+    "¿qué miras? solo revisaba que no estuvieras procrastinando. shikkari shite."
+]
+angry = [
+    "mou... un clic más y te mando a regar un cactus de más.",
+    "ya basta, baka. no estoy de humor para que me piques tanto.",
+    "oye, en serio para ya. pareces Chibi robándome los audífonos."
+]
+pout = [
+    "hmph. me da igual si me ignoras... tengo plantas que sí me ponen cuidado.",
+    "ah, qué bien. sigue en lo tuyo, no es que yo estuviera esperando ni nada.",
+    "qué seco. ni un hola decente."
+]
+snack = [
+    "estos dulces del konbini eran edición limitada, los compré para probarlos... y para Chibi.",
+    "no me mires así, es un mochi de temporada. de una te digo que no comparto."
+]
+tea = [
+    "té de jazmín de verdad, y sin azúcar, por favor, que me da algo.",
+    "pausa de té. si le echas azúcar a esto dejamos de ser amigos.",
+    "nada como un buen té de Jiyūgaoka después de depurar todo el día."
+]
+hard_land = [
+    "¡oye! ¿estás loco? casi arruinas mi vestido y la corona.",
+    "mattaku... caí de pie, obvio, pero no vuelvas a soltarme desde allá arriba.",
+    "¡mou! la próxima vez te dejo caer a ti en el valle de Todoroki."
+]

@@ -15,13 +15,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use chibi_companion::character::{resolve_characters_dir, CharacterEntry, SpriteKey};
+use chibi_companion::character::{
+    load_manifest, resolve_characters_dir, CharacterEntry, SpriteKey,
+};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::config::{write_atomic, Settings};
 use chibi_companion::i18n::{self, tr, trf};
 use chibi_companion::process::{self, StudioInstance};
 use chibi_companion::release_notes::{is_news, release_notes};
-use chibi_companion::theme::ThemePalette;
+use chibi_companion::theme::{resolve_palette, CharacterThemeManifest, ThemePalette};
 use chibi_companion::updater::install::{
     clean_abandoned_downloads, clean_old_version, InstallState, Package, SelfUpdater, UPDATED_FLAG,
 };
@@ -67,6 +69,7 @@ pub enum Purpose {
     EditorSprite { pose: SpriteKey, frame: bool },
     CreatorFolder,
     CreatorPose(SpriteKey),
+    CreatorThemeFont,
     AlarmSound,
 }
 
@@ -139,11 +142,55 @@ struct Toast {
     until: Instant,
 }
 
+fn load_character_theme(characters_dir: &std::path::Path, active_id: &str) -> Option<CharacterThemeManifest> {
+    let dir = characters_dir.join(active_id);
+    if !dir.is_dir() {
+        return None;
+    }
+    load_manifest(&dir, active_id).theme
+}
+
+fn load_character_theme_font(
+    characters_dir: &std::path::Path,
+    active_id: &str,
+    theme: Option<&CharacterThemeManifest>,
+) -> Option<Vec<u8>> {
+    let rel = theme?.font.as_deref()?.trim();
+    if rel.is_empty() || rel.contains("..") || rel.starts_with('/') || rel.contains('\\') {
+        return None;
+    }
+    let path = characters_dir.join(active_id).join(rel);
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    std::fs::read(&path).ok()
+}
+
+fn apply_active_theme(
+    ctx: &egui::Context,
+    characters_dir: &std::path::Path,
+    settings: &Settings,
+    theme: Option<&CharacterThemeManifest>,
+    include_japanese: bool,
+) {
+    let palette = resolve_palette(settings.theme, settings.use_character_theme, theme);
+    let (radius, font) = if settings.use_character_theme {
+        let r = theme.and_then(|t| t.corner_radius);
+        let f = load_character_theme_font(characters_dir, &settings.active_character, theme);
+        (r, f)
+    } else {
+        (None, None)
+    };
+    theme_bridge::apply_theme(ctx, palette, radius, font, include_japanese);
+}
+
 /// State and services shared by every view.
 pub struct Cx {
     remote: Remote,
     pub settings: Settings,
     pub characters_dir: PathBuf,
+    pub active_character_theme: Option<CharacterThemeManifest>,
     pub request: Option<Request>,
     pub gallery_dirty: bool,
     pub updates: UpdateMonitor,
@@ -156,7 +203,36 @@ pub struct Cx {
 
 impl Cx {
     pub fn palette(&self) -> ThemePalette {
-        self.settings.theme.palette()
+        resolve_palette(
+            self.settings.theme,
+            self.settings.use_character_theme,
+            self.active_character_theme.as_ref(),
+        )
+    }
+
+    pub fn refresh_character_theme(&mut self) {
+        let prev = self.palette();
+        let prev_font = self
+            .active_character_theme
+            .as_ref()
+            .and_then(|t| t.font.clone());
+        self.active_character_theme =
+            load_character_theme(&self.characters_dir, &self.settings.active_character);
+        let next = self.palette();
+        let next_font = self
+            .active_character_theme
+            .as_ref()
+            .and_then(|t| t.font.clone());
+        if next != prev || next_font != prev_font {
+            let jp = i18n::current() == i18n::Lang::Ja;
+            apply_active_theme(
+                &self.remote.ctx,
+                &self.characters_dir,
+                &self.settings,
+                self.active_character_theme.as_ref(),
+                jp,
+            );
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -194,14 +270,32 @@ impl Cx {
     }
 
     fn set_settings(&mut self, settings: Settings) {
+        let prev_palette = self.palette();
+        let prev_use_char = self.settings.use_character_theme;
+        let prev_char = self.settings.active_character.clone();
         if settings.language != self.settings.language {
             i18n::set_language(settings.language);
         }
-        if settings.theme != self.settings.theme {
-            theme_bridge::apply(&self.remote.ctx, settings.theme);
+        if settings.active_character != self.settings.active_character {
+            self.active_character_theme =
+                load_character_theme(&self.characters_dir, &settings.active_character);
         }
         self.updates.set_config((&settings).into());
         self.settings = settings;
+        let next_palette = self.palette();
+        if next_palette != prev_palette
+            || self.settings.use_character_theme != prev_use_char
+            || self.settings.active_character != prev_char
+        {
+            let jp = i18n::current() == i18n::Lang::Ja;
+            apply_active_theme(
+                &self.remote.ctx,
+                &self.characters_dir,
+                &self.settings,
+                self.active_character_theme.as_ref(),
+                jp,
+            );
+        }
     }
 
     pub fn launch_companion(&mut self) {
@@ -343,11 +437,16 @@ impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>, listener: Option<TcpListener>) -> Self {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
-        theme_bridge::apply(&cc.egui_ctx, settings.theme);
+        let active_character_theme =
+            load_character_theme(&characters_dir, &settings.active_character);
         let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
-        if japanese_font_checked {
-            theme_bridge::add_japanese_font(&cc.egui_ctx);
-        }
+        apply_active_theme(
+            &cc.egui_ctx,
+            &characters_dir,
+            &settings,
+            active_character_theme.as_ref(),
+            japanese_font_checked,
+        );
 
         let (tx, events) = channel();
         let remote = Remote {
@@ -418,6 +517,7 @@ impl StudioApp {
                 remote,
                 settings,
                 characters_dir,
+                active_character_theme,
                 request: None,
                 gallery_dirty: true,
                 updates,
@@ -518,6 +618,7 @@ impl StudioApp {
             }
             Purpose::CreatorFolder => self.creator.folder_picked(cx, &path),
             Purpose::CreatorPose(pose) => self.creator.image_picked(pose, path),
+            Purpose::CreatorThemeFont => self.creator.theme_font_picked(path),
             Purpose::AlarmSound => views::performance::alarm_picked(cx, &path),
         }
     }
@@ -704,25 +805,73 @@ impl StudioApp {
                     );
                 });
                 ui.add_space(14.0);
+                let icon_style = if self.cx.settings.use_character_theme {
+                    self.cx
+                        .active_character_theme
+                        .as_ref()
+                        .map(|t| t.icon_style)
+                        .unwrap_or_default()
+                } else {
+                    chibi_companion::theme::ThemeIconStyle::Default
+                };
+                let ext_updates = self.extensions.pending_updates().len();
                 for (view, icon, text) in [
                     (View::Gallery, Icon::Gallery, tr("Galería")),
-                    (View::Extensions, Icon::Creator, tr("Extensiones")),
+                    (View::Extensions, Icon::Extensions, tr("Extensiones")),
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),
                     (View::Performance, Icon::Performance, tr("Rendimiento")),
                     (View::Settings, Icon::Settings, tr("Ajustes")),
                 ] {
-                    if nav_item(ui, &p, icon, text, self.view == view).clicked() {
+                    let resp = nav_item(ui, &p, icon, icon_style, text, self.view == view);
+                    if view == View::Extensions && ext_updates > 0 {
+                        let r = resp.rect;
+                        let badge_rect = egui::Rect::from_center_size(
+                            egui::pos2(r.right() - 18.0, r.center().y),
+                            egui::vec2(22.0, 18.0),
+                        );
+                        let (bg_c, fg_c) = if self.view == view {
+                            (color(p.accent_text), color(p.accent))
+                        } else {
+                            (color(p.accent), color(p.accent_text))
+                        };
+                        ui.painter().rect_filled(badge_rect, 9.0, bg_c);
+                        ui.painter().text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            ext_updates.to_string(),
+                            egui::FontId::proportional(11.0),
+                            fg_c,
+                        );
+                    }
+                    if resp.clicked() {
                         self.view = view;
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    if nav_item(ui, &p, Icon::Info, tr("Información"), self.about_open).clicked() {
+                    if nav_item(
+                        ui,
+                        &p,
+                        Icon::Info,
+                        icon_style,
+                        tr("Información"),
+                        self.about_open,
+                    )
+                    .clicked()
+                    {
                         self.about_open = true;
                     }
                     if self.cx.settings.release_studio_on_minimize
-                        && nav_item(ui, &p, Icon::Minimize, tr("Minimizar Studio"), false).clicked()
+                        && nav_item(
+                            ui,
+                            &p,
+                            Icon::Minimize,
+                            icon_style,
+                            tr("Minimizar Studio"),
+                            false,
+                        )
+                        .clicked()
                     {
                         self.request_leave(ctx, Leave::Minimize);
                     }
@@ -782,6 +931,53 @@ impl StudioApp {
             });
         if modal.inner || modal.should_close() {
             self.about_open = false;
+        }
+    }
+
+    fn extension_update_banner(&mut self, ctx: &egui::Context) {
+        if self.view == View::Extensions || !self.extensions.banner_visible() {
+            return;
+        }
+        let updates = self.extensions.pending_updates();
+        let headline = if updates.len() == 1 {
+            let (name, cur, next) = &updates[0];
+            trf(
+                "Actualización disponible para «{0}» (v{1} → v{2})",
+                &[name, cur, next],
+            )
+        } else {
+            trf(
+                "Hay {0} actualizaciones de personajes disponibles",
+                &[&updates.len()],
+            )
+        };
+        let p = self.cx.palette();
+        let mut go_extensions = false;
+        let mut dismiss = false;
+        egui::TopBottomPanel::top("extension_update_banner")
+            .frame(
+                egui::Frame::new()
+                    .fill(color(p.surface))
+                    .stroke(egui::Stroke::new(1.0_f32, color(p.accent)))
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(headline).strong().color(color(p.text)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr("Cerrar")).clicked() {
+                            dismiss = true;
+                        }
+                        if primary(ui, &p, tr("Ir a Extensiones")).clicked() {
+                            go_extensions = true;
+                        }
+                    });
+                });
+            });
+        if go_extensions {
+            self.view = View::Extensions;
+        } else if dismiss {
+            self.extensions.dismiss_banner();
         }
     }
 
@@ -1081,6 +1277,7 @@ impl eframe::App for StudioApp {
         while let Ok(event) = self.events.try_recv() {
             self.handle_event(ctx, event);
         }
+        self.extensions.ensure_checked(&self.cx, ctx.clone());
         self.extensions.poll_bg(&mut self.cx);
         self.finish_update(ctx);
         if !self.force_quit && ctx.input(|i| i.viewport().close_requested()) {
@@ -1113,6 +1310,9 @@ impl eframe::App for StudioApp {
         self.was_minimized = minimized;
         if std::mem::take(&mut self.cx.gallery_dirty) {
             self.gallery.refresh(&self.cx.characters_dir);
+            self.cx.refresh_character_theme();
+            self.extensions
+                .refresh_pending_updates(&self.cx.characters_dir);
         }
 
         self.sidebar(ctx);
@@ -1120,23 +1320,57 @@ impl eframe::App for StudioApp {
             self.performance.stop_monitoring();
         }
         self.update_banner(ctx);
+        self.extension_update_banner(ctx);
         let p = self.cx.palette();
+        let active_theme = if self.cx.settings.use_character_theme {
+            self.cx.active_character_theme.as_ref()
+        } else {
+            None
+        };
+        let show_bg_motif = active_theme.is_some_and(|t| {
+            t.animated_background && t.motif != chibi_companion::theme::ThemeMotif::Default
+        });
+        let active_motif = if show_bg_motif {
+            active_theme.map(|t| t.motif).unwrap_or_default()
+        } else {
+            chibi_companion::theme::ThemeMotif::Default
+        };
+        let motif_colors: Vec<String> = if show_bg_motif {
+            active_theme
+                .map(|t| t.particle_colors.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let animate_motif =
+            show_bg_motif && self.was_focused && self.cx.settings.performance.particles_enabled;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(color(p.bg))
                     .inner_margin(egui::Margin::same(22)),
             )
-            .show(ctx, |ui| match self.view {
-                View::Gallery => self.gallery.ui(ui, &mut self.cx),
-                View::Extensions => self.extensions.ui(ui, &mut self.cx),
-                View::Editor => self.editor.ui(ui, &mut self.cx),
-                View::Creator => self.creator.ui(ui, &mut self.cx),
-                View::Link => self.link.ui(ui, &mut self.cx),
-                View::Performance => self.performance.ui(ui, &mut self.cx),
-                View::Settings => {
-                    if self.performance.settings_ui(ui, &mut self.cx) {
-                        self.view = View::Performance;
+            .show(ctx, |ui| {
+                widgets::paint_theme_motif(
+                    ctx,
+                    ui.painter(),
+                    ui.max_rect(),
+                    active_motif,
+                    &p,
+                    &motif_colors,
+                    animate_motif,
+                );
+                match self.view {
+                    View::Gallery => self.gallery.ui(ui, &mut self.cx),
+                    View::Extensions => self.extensions.ui(ui, &mut self.cx),
+                    View::Editor => self.editor.ui(ui, &mut self.cx),
+                    View::Creator => self.creator.ui(ui, &mut self.cx),
+                    View::Link => self.link.ui(ui, &mut self.cx),
+                    View::Performance => self.performance.ui(ui, &mut self.cx),
+                    View::Settings => {
+                        if self.performance.settings_ui(ui, &mut self.cx) {
+                            self.view = View::Performance;
+                        }
                     }
                 }
             });

@@ -5,9 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chibi_companion::character::{
-    CharacterEntry, CharacterManifest, CharacterPhrases, SpriteAnimationSpec, SpriteKey,
+    CharacterEntry, CharacterManifest, CharacterPhrases, LicensePreset, SpriteAnimationSpec,
+    SpriteKey,
 };
 use chibi_companion::i18n::{tr, trf};
+use chibi_companion::theme::{CharacterThemeManifest, ThemeIconStyle, ThemeMotif};
 use chibi_companion::{chibipack, sprite_prep};
 use eframe::egui::{self, Ui};
 
@@ -101,6 +103,17 @@ pub struct Creator {
     author: String,
     description: String,
     personality: PersonalityPreset,
+    license: Option<LicensePreset>,
+    custom_theme_enabled: bool,
+    theme_name: String,
+    theme_is_dark: bool,
+    theme_bg: [u8; 3],
+    theme_accent: [u8; 3],
+    theme_motif: ThemeMotif,
+    theme_animated_bg: bool,
+    theme_icon_style: ThemeIconStyle,
+    theme_corner_radius: u8,
+    theme_font_path: Option<PathBuf>,
     clean_white: bool,
     pose: SpriteKey,
     /// File stem (`idle`, `dance_1`…) -> source drawing.
@@ -120,6 +133,17 @@ impl Default for Creator {
             author: String::new(),
             description: String::new(),
             personality: PersonalityPreset::Cheerful,
+            license: None,
+            custom_theme_enabled: false,
+            theme_name: String::new(),
+            theme_is_dark: true,
+            theme_bg: [32, 24, 42],
+            theme_accent: [232, 121, 184],
+            theme_motif: ThemeMotif::Default,
+            theme_animated_bg: false,
+            theme_icon_style: ThemeIconStyle::Default,
+            theme_corner_radius: 12,
+            theme_font_path: None,
             clean_white: true,
             pose: SpriteKey::Idle,
             images: BTreeMap::new(),
@@ -233,7 +257,12 @@ fn animations<'a>(
         .collect()
 }
 
-fn prepare(draft: &Path, images: &BTreeMap<String, PathBuf>, clean: bool) -> Result<(), String> {
+fn prepare(
+    draft: &Path,
+    images: &BTreeMap<String, PathBuf>,
+    clean: bool,
+    theme_font: Option<&Path>,
+) -> Result<(), String> {
     let _ = fs::remove_dir_all(draft);
     let sprites = draft.join("sprites");
     fs::create_dir_all(&sprites)
@@ -242,6 +271,19 @@ fn prepare(draft: &Path, images: &BTreeMap<String, PathBuf>, clean: bool) -> Res
         sprite_prep::prepare_image(source, stem, clean)?
             .save(sprites.join(format!("{stem}.png")))
             .map_err(|e| trf("No se pudo guardar {0}.png: {1}", &[&stem, &e]))?;
+    }
+    if let Some(font_src) = theme_font {
+        let ext = font_src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| e == "ttf" || e == "otf")
+            .unwrap_or_else(|| "ttf".to_string());
+        let theme_dir = draft.join("theme");
+        fs::create_dir_all(&theme_dir)
+            .map_err(|e| trf("No se puede escribir en {0}: {1}", &[&theme_dir.display(), &e]))?;
+        fs::copy(font_src, theme_dir.join(format!("font.{ext}")))
+            .map_err(|e| trf("No se pudo copiar la fuente: {0}", &[&e]))?;
     }
     Ok(())
 }
@@ -282,12 +324,62 @@ impl Creator {
             let value = value.trim();
             if value.is_empty() { default } else { value }.to_string()
         };
+        let author = or(&self.author, tr("Anónimo"));
+        let theme = self.custom_theme_enabled.then(|| {
+            let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+            let shift = |c: [u8; 3], d: i16| -> [u8; 3] {
+                [
+                    (c[0] as i16 + d).clamp(0, 255) as u8,
+                    (c[1] as i16 + d).clamp(0, 255) as u8,
+                    (c[2] as i16 + d).clamp(0, 255) as u8,
+                ]
+            };
+            let step = if self.theme_is_dark { 14 } else { -12 };
+            let surface = shift(self.theme_bg, step);
+            let hover = shift(self.theme_bg, step * 2);
+            let border = shift(self.theme_bg, step * 3);
+            let accent_hover = shift(self.theme_accent, 20);
+            CharacterThemeManifest {
+                name: or(&self.theme_name, &or(&self.name, &self.id)),
+                is_dark: self.theme_is_dark,
+                motif: self.theme_motif,
+                animated_background: self.theme_animated_bg
+                    && self.theme_motif != ThemeMotif::Default,
+                icon_style: self.theme_icon_style,
+                corner_radius: Some(self.theme_corner_radius.clamp(6, 18)),
+                font: self.theme_font_path.as_deref().map(|p| {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .filter(|e| e == "ttf" || e == "otf")
+                        .unwrap_or_else(|| "ttf".to_string());
+                    format!("theme/font.{ext}")
+                }),
+                particle_colors: if self.theme_motif != ThemeMotif::Default {
+                    vec![hex(self.theme_accent), hex(accent_hover)]
+                } else {
+                    Vec::new()
+                },
+                bg: Some(hex(self.theme_bg)),
+                surface: Some(hex(surface)),
+                hover: Some(hex(hover)),
+                border: Some(hex(border)),
+                accent: Some(hex(self.theme_accent)),
+                accent_hover: Some(hex(accent_hover)),
+                bubble_bg: Some(hex(surface)),
+                bubble_border: Some(hex(self.theme_accent)),
+                ..Default::default()
+            }
+        });
         CharacterManifest {
             name: or(&self.name, &self.id),
-            author: or(&self.author, tr("Anónimo")),
+            author: author.clone(),
             description: self.description.trim().to_string(),
             animations: animations(self.images.keys()),
             phrases: self.personality.phrases(),
+            theme,
+            license: self.license.map(|l| l.build(&author)),
             ..Default::default()
         }
     }
@@ -312,6 +404,11 @@ impl Creator {
 
     pub fn image_picked(&mut self, pose: SpriteKey, path: PathBuf) {
         self.images.insert(pose_stem(pose).to_string(), path);
+        self.prepared = false;
+    }
+
+    pub fn theme_font_picked(&mut self, path: PathBuf) {
+        self.theme_font_path = Some(path);
         self.prepared = false;
     }
 
@@ -464,7 +561,7 @@ impl Creator {
         });
     }
 
-    fn step_identity(&mut self, ui: &mut Ui, cx: &Cx) {
+    fn step_identity(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
         section(ui, tr("Paso 1 · Dale identidad a tu chibi"));
@@ -494,6 +591,134 @@ impl Creator {
             }
         });
 
+        ui.add_space(8.0);
+        ui.label(tr("Licencia y permisos"));
+        let selected_license_text = self
+            .license
+            .map(LicensePreset::label)
+            .unwrap_or_else(|| tr("Selecciona una licencia…"));
+        egui::ComboBox::from_id_salt("creator_license")
+            .width((ui.available_width() - 12.0).min(420.0))
+            .selected_text(selected_license_text)
+            .show_ui(ui, |ui| {
+                for preset in LicensePreset::ALL {
+                    ui.selectable_value(&mut self.license, Some(preset), preset.label());
+                }
+            });
+        if let Some(preset) = self.license {
+            let preview = preset.build(if self.author.trim().is_empty() {
+                tr("Anónimo")
+            } else {
+                self.author.trim()
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let perm = |ui: &mut Ui, ok: bool, label: &str| {
+                    let tint = if ok { success(&p) } else { color(p.text_muted) };
+                    let mark = if ok { "✓" } else { "✕" };
+                    badge(ui, &format!("{mark} {label}"), tint);
+                };
+                perm(ui, preview.allow_in_app, tr("Uso en app"));
+                perm(ui, preview.allow_other_apps, tr("Otras apps"));
+                perm(ui, preview.allow_derivatives, tr("Derivados"));
+                perm(ui, preview.allow_redistribution, tr("Redistribución"));
+                perm(ui, preview.allow_commercial, tr("Comercial"));
+            });
+            if !preview.summary.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(preview.summary)
+                            .small()
+                            .color(color(p.text_muted)),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(tr("Tema personalizado (opcional)"))
+            .default_open(self.custom_theme_enabled)
+            .show(ui, |ui| {
+                ui.checkbox(
+                    &mut self.custom_theme_enabled,
+                    tr("Incluir tema propio en este .chibipack"),
+                );
+                if self.custom_theme_enabled {
+                    ui.add_space(4.0);
+                    text_field(ui, &p, tr("Nombre del tema"), &mut self.theme_name);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.theme_is_dark, true, tr("Modo oscuro"));
+                        ui.selectable_value(&mut self.theme_is_dark, false, tr("Modo claro"));
+                        ui.add_space(8.0);
+                        ui.label(tr("Fondo:"));
+                        ui.color_edit_button_srgb(&mut self.theme_bg);
+                        ui.label(tr("Acento:"));
+                        ui.color_edit_button_srgb(&mut self.theme_accent);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Motivo:"));
+                        for (m, label) in [
+                            (ThemeMotif::Default, tr("Ninguno")),
+                            (ThemeMotif::Petals, tr("Pétalos")),
+                            (ThemeMotif::Flowers, tr("Flores")),
+                            (ThemeMotif::Leaves, tr("Hojas")),
+                            (ThemeMotif::Stars, tr("Estrellas")),
+                            (ThemeMotif::Hearts, tr("Corazones")),
+                            (ThemeMotif::Sparkles, tr("Destellos")),
+                        ] {
+                            ui.selectable_value(&mut self.theme_motif, m, label);
+                        }
+                    });
+                    if self.theme_motif != ThemeMotif::Default {
+                        ui.checkbox(
+                            &mut self.theme_animated_bg,
+                            tr("Animar motivo en el fondo"),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Iconos:"));
+                        ui.selectable_value(
+                            &mut self.theme_icon_style,
+                            ThemeIconStyle::Default,
+                            tr("Estándar"),
+                        );
+                        ui.selectable_value(
+                            &mut self.theme_icon_style,
+                            ThemeIconStyle::Floral,
+                            tr("Floral"),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(tr("Bordes:"));
+                        ui.add(egui::Slider::new(&mut self.theme_corner_radius, 6..=18).suffix(" px"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Fuente (opcional):"));
+                        if ui
+                            .add_enabled(!cx.is_busy(), egui::Button::new(tr("Elegir fuente (.ttf/.otf)")))
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Elegir fuente (.ttf/.otf)"))
+                                .add_filter("Font", &["ttf", "otf"]);
+                            cx.pick(Purpose::CreatorThemeFont, dialog.pick_file());
+                        }
+                        if let Some(fp) = &self.theme_font_path {
+                            let fname = fp
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("font.ttf");
+                            muted(ui, &p, fname);
+                            if ui.small_button(tr("Quitar")).clicked() {
+                                self.theme_font_path = None;
+                                self.prepared = false;
+                            }
+                        }
+                    });
+                }
+            });
+
         ui.add_space(4.0);
         egui::CollapsingHeader::new(tr("Opciones avanzadas"))
             .default_open(false)
@@ -506,6 +731,8 @@ impl Creator {
         ui.add_space(10.0);
         let err = if self.name.trim().is_empty() {
             Some(tr("Escribe un nombre para continuar.").to_string())
+        } else if self.license.is_none() {
+            Some(tr("Selecciona una licencia para continuar.").to_string())
         } else {
             chibipack::validate_id(&self.id).err()
         };
@@ -632,8 +859,12 @@ impl Creator {
                     } else {
                         let draft = cx.characters_dir.join(DRAFT_DIR);
                         let (images, clean) = (self.images.clone(), self.clean_white);
+                        let font_path = self
+                            .custom_theme_enabled
+                            .then(|| self.theme_font_path.clone())
+                            .flatten();
                         cx.background(tr("Limpiando fondo y preparando sprites…"), move || {
-                            Event::DraftReady(prepare(&draft, &images, clean))
+                            Event::DraftReady(prepare(&draft, &images, clean, font_path.as_deref()))
                         });
                     }
                 }
@@ -774,7 +1005,7 @@ mod tests {
 
         let (images, unknown) = scan_folder(&raw).unwrap();
         assert_eq!((images.len(), unknown), (3, 1));
-        prepare(&root.join(DRAFT_DIR), &images, true).unwrap();
+        prepare(&root.join(DRAFT_DIR), &images, true, None).unwrap();
         let creator = Creator {
             id: "nuevo".into(),
             name: "Nuevo".into(),
@@ -796,7 +1027,7 @@ mod tests {
 
         chibipack::export_chibipack(&entry.dir, &root.join("n.chibipack")).unwrap();
         // The id is taken now, so a second character must not replace it.
-        prepare(&root.join(DRAFT_DIR), &creator.images, true).unwrap();
+        prepare(&root.join(DRAFT_DIR), &creator.images, true, None).unwrap();
         assert!(install(&root, "nuevo", &creator.manifest()).is_err());
         let _ = fs::remove_dir_all(&root);
     }

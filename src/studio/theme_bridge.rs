@@ -1,7 +1,7 @@
 //! Maps the app's `ThemePalette` to egui styles.
 
 use chibi_companion::renderer::cjk_font;
-use chibi_companion::theme::{ThemeId, ThemePalette};
+use chibi_companion::theme::ThemePalette;
 use eframe::egui::{
     self, style::WidgetVisuals, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
     FontId, Margin, Shadow, Stroke, Style, TextStyle, Theme, Visuals,
@@ -11,15 +11,51 @@ pub fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
-pub fn apply(ctx: &egui::Context, theme: ThemeId) {
-    let palette = theme.palette();
+/// Applies palette, optional custom corner roundness, and optional theme font.
+/// Passing `custom_font: None` resets fonts to defaults so previous theme fonts are freed from RAM.
+pub fn apply_theme(
+    ctx: &egui::Context,
+    palette: ThemePalette,
+    corner_radius: Option<u8>,
+    custom_font: Option<Vec<u8>>,
+    include_japanese: bool,
+) {
     ctx.set_theme(if palette.is_dark {
         Theme::Dark
     } else {
         Theme::Light
     });
-    let style = style(&palette);
+    let style = style(&palette, corner_radius);
     ctx.all_styles_mut(|s| *s = style.clone());
+    apply_fonts(ctx, custom_font, include_japanese);
+}
+
+fn apply_fonts(ctx: &egui::Context, custom_font: Option<Vec<u8>>, include_japanese: bool) {
+    let mut fonts = FontDefinitions::default();
+    if let Some(bytes) = custom_font {
+        fonts
+            .font_data
+            .insert("theme_custom".into(), FontData::from_owned(bytes).into());
+        if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+            prop.insert(0, "theme_custom".into());
+        }
+    }
+    if include_japanese {
+        if let Some(font) = cjk_font() {
+            fonts
+                .font_data
+                .insert("japanese".into(), FontData::from_static(font).into());
+            for names in fonts.families.values_mut() {
+                let pos = names.len().min(if names.first().is_some_and(|n| n == "theme_custom") {
+                    2
+                } else {
+                    1
+                });
+                names.insert(pos, "japanese".into());
+            }
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// Detect actual text, including pack names and user input in non-Japanese sessions.
@@ -58,10 +94,10 @@ pub fn add_japanese_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn style(p: &ThemePalette) -> Style {
+fn style(p: &ThemePalette, corner_radius: Option<u8>) -> Style {
     let font = |size| FontId::new(size, FontFamily::Proportional);
     let mut style = Style {
-        visuals: visuals(p),
+        visuals: visuals(p, corner_radius),
         text_styles: [
             (TextStyle::Heading, font(24.0)),
             (TextStyle::Body, font(14.5)),
@@ -89,13 +125,14 @@ fn style(p: &ThemePalette) -> Style {
     style
 }
 
-fn visuals(p: &ThemePalette) -> Visuals {
+fn visuals(p: &ThemePalette, corner_radius: Option<u8>) -> Visuals {
     let base = if p.is_dark {
         Visuals::dark()
     } else {
         Visuals::light()
     };
-    let radius = CornerRadius::same(9);
+    let widget_r = corner_radius.map(|r| r.clamp(6, 18)).unwrap_or(9);
+    let radius = CornerRadius::same(widget_r);
     let widget = |fill: [u8; 3], border: [u8; 3], text: [u8; 3]| WidgetVisuals {
         bg_fill: color(fill),
         weak_bg_fill: color(fill),
@@ -108,8 +145,8 @@ fn visuals(p: &ThemePalette) -> Visuals {
         dark_mode: p.is_dark,
         window_fill: color(p.surface),
         window_stroke: Stroke::new(1.0_f32, color(p.border)),
-        window_corner_radius: CornerRadius::same(14),
-        menu_corner_radius: CornerRadius::same(10),
+        window_corner_radius: CornerRadius::same(widget_r.saturating_add(4).min(20)),
+        menu_corner_radius: CornerRadius::same(widget_r.saturating_add(1).min(16)),
         panel_fill: color(p.bg),
         extreme_bg_color: color(p.bg),
         faint_bg_color: color(p.hover),
@@ -163,6 +200,7 @@ pub fn success(p: &ThemePalette) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chibi_companion::theme::ThemeId;
 
     #[test]
     fn japanese_pack_names_trigger_font_loading_in_any_locale() {
@@ -181,7 +219,7 @@ mod tests {
     fn every_theme_maps_its_palette() {
         for &theme in ThemeId::ALL {
             let p = theme.palette();
-            let v = visuals(&p);
+            let v = visuals(&p, None);
             assert_eq!(v.dark_mode, p.is_dark);
             assert_eq!(v.panel_fill, color(p.bg));
             assert_eq!(v.window_fill, color(p.surface));

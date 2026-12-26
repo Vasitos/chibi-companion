@@ -135,7 +135,7 @@ impl ThemeId {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub struct ThemePalette {
     pub is_dark: bool,
@@ -151,6 +151,153 @@ pub struct ThemePalette {
     pub bubble_bg: [u8; 3],
     pub bubble_border: [u8; 3],
     pub bubble_text: [u8; 3],
+}
+
+/// Optional decorative icon/particle motif declared in `[theme].motif`.
+/// Zero runtime overhead: rendered procedurally as lightweight vector geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMotif {
+    #[default]
+    Default,
+    Petals,
+    Flowers,
+    Leaves,
+    Stars,
+    Hearts,
+    Sparkles,
+}
+
+/// Optional custom icon style declared in `[theme].icon_style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeIconStyle {
+    #[default]
+    Default,
+    Floral,
+}
+
+/// Optional character-specific visual theme declared under `[theme]` in `character.toml`.
+/// Every color field is an optional `#RRGGBB` hex string; omitted fields inherit from the
+/// matching built-in Dark or Light palette so partial or legacy packs never break.
+/// Zero runtime overhead: resolves into a stack-allocated `Copy` `ThemePalette`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CharacterThemeManifest {
+    pub name: String,
+    pub is_dark: bool,
+    pub motif: ThemeMotif,
+    /// Opt-in animated floating motif in Studio background (false by default).
+    pub animated_background: bool,
+    /// Optional custom Studio icon style (e.g. `"floral"` for Kiku).
+    pub icon_style: ThemeIconStyle,
+    /// Optional card/widget corner roundness in logical px (clamped 6..=18).
+    pub corner_radius: Option<u8>,
+    /// Optional lightweight TTF/OTF font path inside the pack (e.g. `"theme/font.ttf"`).
+    pub font: Option<String>,
+    pub particle_colors: Vec<String>,
+    pub bg: Option<String>,
+    pub surface: Option<String>,
+    pub hover: Option<String>,
+    pub border: Option<String>,
+    pub text: Option<String>,
+    pub text_muted: Option<String>,
+    pub accent: Option<String>,
+    pub accent_hover: Option<String>,
+    pub accent_text: Option<String>,
+    pub bubble_bg: Option<String>,
+    pub bubble_border: Option<String>,
+    pub bubble_text: Option<String>,
+}
+
+impl Default for CharacterThemeManifest {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            is_dark: true,
+            motif: ThemeMotif::Default,
+            animated_background: false,
+            icon_style: ThemeIconStyle::Default,
+            corner_radius: None,
+            font: None,
+            particle_colors: Vec::new(),
+            bg: None,
+            surface: None,
+            hover: None,
+            border: None,
+            text: None,
+            text_muted: None,
+            accent: None,
+            accent_hover: None,
+            accent_text: None,
+            bubble_bg: None,
+            bubble_border: None,
+            bubble_text: None,
+        }
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+impl CharacterThemeManifest {
+    pub fn resolved_particle_color(&self, seed: usize) -> Option<[u8; 3]> {
+        if self.particle_colors.is_empty() {
+            return None;
+        }
+        let hex = &self.particle_colors[seed % self.particle_colors.len()];
+        parse_hex_rgb(hex)
+    }
+
+    pub fn to_palette(&self) -> ThemePalette {
+        let base = if self.is_dark {
+            ThemeId::Dark.palette()
+        } else {
+            ThemeId::Light.palette()
+        };
+        let pick = |opt: &Option<String>, fallback: [u8; 3]| {
+            opt.as_deref().and_then(parse_hex_rgb).unwrap_or(fallback)
+        };
+        let accent = pick(&self.accent, base.accent);
+        ThemePalette {
+            is_dark: self.is_dark,
+            bg: pick(&self.bg, base.bg),
+            surface: pick(&self.surface, base.surface),
+            hover: pick(&self.hover, base.hover),
+            border: pick(&self.border, base.border),
+            text: pick(&self.text, base.text),
+            text_muted: pick(&self.text_muted, base.text_muted),
+            accent,
+            accent_hover: pick(&self.accent_hover, accent),
+            accent_text: pick(&self.accent_text, base.accent_text),
+            bubble_bg: pick(&self.bubble_bg, pick(&self.surface, base.bubble_bg)),
+            bubble_border: pick(&self.bubble_border, accent),
+            bubble_text: pick(&self.bubble_text, pick(&self.text, base.bubble_text)),
+        }
+    }
+}
+
+/// Resolves the effective `ThemePalette`: when `use_character_theme` is enabled and the active
+/// character declares a `[theme]` manifest, returns its custom palette; otherwise returns `base`.
+pub fn resolve_palette(
+    base: ThemeId,
+    use_character_theme: bool,
+    character_theme: Option<&CharacterThemeManifest>,
+) -> ThemePalette {
+    if use_character_theme {
+        if let Some(custom) = character_theme {
+            return custom.to_palette();
+        }
+    }
+    base.palette()
 }
 
 #[cfg(target_os = "windows")]

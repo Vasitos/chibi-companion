@@ -13,6 +13,7 @@ use tiny_skia::Pixmap;
 
 use crate::config::PerformanceConfig;
 use crate::i18n::tr;
+use crate::theme::CharacterThemeManifest;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_defaults.rs"));
 #[cfg(target_os = "windows")]
@@ -388,6 +389,130 @@ impl SkinManifest {
     }
 }
 
+/// Optional license and usage permissions declared under `[license]` in `character.toml`.
+/// Legacy packs that omit `[license]` deserialize cleanly to `None` with full backward compatibility.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CharacterLicense {
+    pub id: String,
+    pub name: String,
+    pub holder: String,
+    pub allow_in_app: bool,
+    pub allow_other_apps: bool,
+    pub allow_derivatives: bool,
+    pub allow_redistribution: bool,
+    pub allow_commercial: bool,
+    pub summary: String,
+}
+
+impl Default for CharacterLicense {
+    fn default() -> Self {
+        Self {
+            id: "all-rights-reserved".to_string(),
+            name: "Solo uso en la app".to_string(),
+            holder: String::new(),
+            allow_in_app: true,
+            allow_other_apps: false,
+            allow_derivatives: false,
+            allow_redistribution: false,
+            allow_commercial: false,
+            summary: String::new(),
+        }
+    }
+}
+
+/// Built-in license presets selectable when creating a character pack in Chibi Studio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LicensePreset {
+    #[default]
+    CcByNc4,
+    CcBy4,
+    Mit,
+    InAppOnly,
+    VasitosExclusive,
+}
+
+impl LicensePreset {
+    pub const ALL: [Self; 5] = [
+        Self::CcByNc4,
+        Self::CcBy4,
+        Self::Mit,
+        Self::InAppOnly,
+        Self::VasitosExclusive,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CcByNc4 => tr("CC BY-NC 4.0 (Atribución, no comercial)"),
+            Self::CcBy4 => tr("CC BY 4.0 (Uso libre con atribución)"),
+            Self::Mit => tr("MIT (Libre y modificable)"),
+            Self::InAppOnly => tr("Solo uso en la app (Todos los derechos reservados)"),
+            Self::VasitosExclusive => tr("Exclusiva de Vasitos (Solo apps de Vasitos)"),
+        }
+    }
+
+    pub fn build(self, holder: &str) -> CharacterLicense {
+        let holder = holder.trim().to_string();
+        match self {
+            Self::CcByNc4 => CharacterLicense {
+                id: "cc-by-nc-4.0".into(),
+                name: "CC BY-NC 4.0".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: false,
+                summary: tr("Permitido usar, compartir y adaptar dando crédito al autor, sin fines comerciales.").into(),
+            },
+            Self::CcBy4 => CharacterLicense {
+                id: "cc-by-4.0".into(),
+                name: "CC BY 4.0".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: true,
+                summary: tr("Permitido usar, compartir y adaptar libremente dando crédito al autor.").into(),
+            },
+            Self::Mit => CharacterLicense {
+                id: "mit".into(),
+                name: "MIT".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: true,
+                allow_derivatives: true,
+                allow_redistribution: true,
+                allow_commercial: true,
+                summary: tr("Licencia MIT: uso, copia, modificación y distribución libres manteniendo el aviso de autoría.").into(),
+            },
+            Self::InAppOnly => CharacterLicense {
+                id: "all-rights-reserved".into(),
+                name: "All Rights Reserved".into(),
+                holder,
+                allow_in_app: true,
+                allow_other_apps: false,
+                allow_derivatives: false,
+                allow_redistribution: false,
+                allow_commercial: false,
+                summary: tr("Permitido usar únicamente dentro de Chibi Companion. Prohibido usar en otras apps, redistribuir o replicar el personaje.").into(),
+            },
+            Self::VasitosExclusive => CharacterLicense {
+                id: "vasitos-exclusive".into(),
+                name: "Vasitos Exclusive".into(),
+                holder: if holder.is_empty() { "Vasitos".into() } else { holder },
+                allow_in_app: true,
+                allow_other_apps: false,
+                allow_derivatives: false,
+                allow_redistribution: false,
+                allow_commercial: false,
+                summary: tr("Permitido usar únicamente dentro de aplicaciones oficiales de Vasitos. Prohibido usar en otras apps, redistribuir o replicar el personaje.").into(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
@@ -404,6 +529,10 @@ pub struct CharacterManifest {
     pub phrases: CharacterPhrases,
     #[serde(default)]
     pub skins: Vec<SkinManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<CharacterThemeManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<CharacterLicense>,
 }
 
 impl HighDropReaction for CharacterManifest {
@@ -434,6 +563,8 @@ impl Default for CharacterManifest {
             animations: HashMap::new(),
             phrases: CharacterPhrases::default(),
             skins: Vec::new(),
+            theme: None,
+            license: None,
         }
     }
 }
@@ -518,16 +649,26 @@ impl LoadedCharacter {
                 .map(|s| self.dir.join(s.resolved_dir()))
         });
         let mut new_paths = HashMap::new();
+        let mut skin_overridden = std::collections::HashSet::new();
         for &(key, stem) in SpriteKey::ALL {
             let from_skin = skin_dir
                 .as_deref()
                 .and_then(|sd| find_skin_sprite_file(sd, stem));
+            if from_skin.is_some() {
+                skin_overridden.insert(key);
+            }
             if let Some(full) =
                 from_skin.or_else(|| find_sprite_file(&self.dir, self.manifest.sprites.path(key), stem))
             {
                 new_paths.insert(key, full);
             }
         }
+        let new_animations = resolve_animations(
+            &self.dir,
+            &self.manifest,
+            skin_dir.as_deref(),
+            &skin_overridden,
+        );
         if let Some(idle_path) = new_paths.get(&SpriteKey::Idle) {
             let target_px = self.cache.borrow().target_px;
             if let Some(idle_pm) = decode_sprite_pixmap(idle_path, target_px) {
@@ -537,6 +678,7 @@ impl LoadedCharacter {
             }
         }
         self.sprite_paths = new_paths;
+        self.animations = new_animations;
         self.active_skin = normalized;
         true
     }
@@ -858,6 +1000,65 @@ pub fn idle_thumbnail(entry: &CharacterEntry, manifest: &CharacterManifest, px: 
     decode_sprite_pixmap(&path, px)
 }
 
+fn resolve_animations(
+    char_dir: &Path,
+    manifest: &CharacterManifest,
+    skin_dir: Option<&Path>,
+    skin_overridden: &std::collections::HashSet<SpriteKey>,
+) -> HashMap<SpriteKey, LoadedAnimation> {
+    let mut animations = HashMap::new();
+    for (name, spec) in &manifest.animations {
+        let Some(key) = SpriteKey::from_name(name) else {
+            continue;
+        };
+        if let Some(sd) = skin_dir {
+            let skin_frames: Vec<PathBuf> = spec
+                .frames
+                .iter()
+                .filter_map(|rel| {
+                    let fname = Path::new(rel).file_name()?;
+                    let candidate = sd.join(fname);
+                    candidate.is_file().then_some(candidate)
+                })
+                .collect();
+            if skin_frames.len() == spec.frames.len() && !skin_frames.is_empty() {
+                animations.insert(
+                    key,
+                    LoadedAnimation {
+                        frames: skin_frames,
+                        fps: spec.fps.clamp(0.5, 30.0),
+                    },
+                );
+                continue;
+            }
+            // If the active skin overrides this pose with a static sprite (without
+            // providing full skin animation frames), keep the skin's outfit rather than
+            // flashing back to base `sprites/` animation frames.
+            if skin_overridden.contains(&key) {
+                continue;
+            }
+        }
+        let frames: Vec<PathBuf> = spec
+            .frames
+            .iter()
+            .filter_map(|rel| {
+                let direct = char_dir.join(rel);
+                direct.is_file().then_some(direct)
+            })
+            .collect();
+        if !frames.is_empty() {
+            animations.insert(
+                key,
+                LoadedAnimation {
+                    frames,
+                    fps: spec.fps.clamp(0.5, 30.0),
+                },
+            );
+        }
+    }
+    animations
+}
+
 fn load_at_size(entry: &CharacterEntry, manifest: CharacterManifest, initial_target_px: u32) -> Option<LoadedCharacter> {
     let mut sprite_paths = HashMap::new();
     for &(key, stem) in SpriteKey::ALL {
@@ -866,32 +1067,12 @@ fn load_at_size(entry: &CharacterEntry, manifest: CharacterManifest, initial_tar
         }
     }
 
-    let mut animations = HashMap::new();
-    for (name, spec) in &manifest.animations {
-        if let Some(key) = SpriteKey::from_name(name) {
-            let frames: Vec<PathBuf> = spec
-                .frames
-                .iter()
-                .filter_map(|rel| {
-                    let direct = entry.dir.join(rel);
-                    if direct.is_file() {
-                        Some(direct)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if !frames.is_empty() {
-                animations.insert(
-                    key,
-                    LoadedAnimation {
-                        frames,
-                        fps: spec.fps.clamp(0.5, 30.0),
-                    },
-                );
-            }
-        }
-    }
+    let animations = resolve_animations(
+        &entry.dir,
+        &manifest,
+        None,
+        &std::collections::HashSet::new(),
+    );
 
     let idle_path = sprite_paths.get(&SpriteKey::Idle)?;
     let idle_pm = decode_sprite_pixmap(idle_path, initial_target_px)?;
@@ -1373,5 +1554,133 @@ intro = ["Hello!"]
         let legacy = CharacterManifest::default();
         assert!(!legacy.supports_high_drop_reaction());
         assert!(legacy.high_drop_phrases().is_empty());
+    }
+
+    #[test]
+    fn kiku_extension_pack_is_not_bundled_and_supports_all_features() {
+        // Kiku must stay an opt-in extension and never be embedded in default installs.
+        assert!(
+            !EMBEDDED_DEFAULT_FILES
+                .iter()
+                .any(|(rel, _)| rel.starts_with("kiku/")),
+            "kiku must not be embedded in default bundled characters"
+        );
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku");
+        let entry = CharacterEntry {
+            id: "kiku".to_string(),
+            name: "Kiku".to_string(),
+            dir: dir.clone(),
+        };
+        let mut ch = load_character(&entry).expect("kiku extension pack should load");
+        assert_eq!(ch.manifest.name, "Kiku");
+        assert_eq!(ch.manifest.author, "Vasitos");
+        assert!(ch.manifest.supports_high_drop_reaction());
+        assert!(!ch.manifest.high_drop_phrases().is_empty());
+
+        // Kiku must declare her specialized theme & Vasitos Exclusive license.
+        let theme = ch.manifest.theme.as_ref().expect("kiku should declare [theme]");
+        assert_eq!(theme.name, "Todoroki Blossom");
+        let kiku_pal = crate::theme::resolve_palette(
+            crate::theme::ThemeId::Dark,
+            true,
+            Some(theme),
+        );
+        assert_ne!(kiku_pal, crate::theme::ThemeId::Dark.palette());
+        let fallback_pal = crate::theme::resolve_palette(
+            crate::theme::ThemeId::Dark,
+            false,
+            Some(theme),
+        );
+        assert_eq!(fallback_pal, crate::theme::ThemeId::Dark.palette());
+
+        let lic = ch.manifest.license.as_ref().expect("kiku should declare [license]");
+        assert_eq!(lic.id, "vasitos-exclusive");
+        assert_eq!(lic.holder, "Vasitos");
+        assert!(lic.allow_in_app);
+        assert!(!lic.allow_other_apps);
+        assert!(!lic.allow_derivatives);
+        assert!(!lic.allow_redistribution);
+        assert!(!lic.allow_commercial);
+
+        // Legacy manifests omitting [theme] and [license] must deserialize cleanly.
+        let legacy: CharacterManifest =
+            toml::from_str("name = \"Legacy\"\nauthor = \"Old\"\n").unwrap();
+        assert!(legacy.theme.is_none());
+        assert!(legacy.license.is_none());
+
+        // Every single SpriteKey pose must have a dedicated 512x512 sprite.
+        for &(key, stem) in SpriteKey::ALL {
+            assert!(ch.has_sprite(key), "kiku is missing pose {stem}");
+        }
+        for sub in ["sprites", "skins/casual-tokyo"] {
+            let folder = dir.join(sub);
+            assert!(folder.is_dir(), "missing folder {}", folder.display());
+            let pngs: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
+                .collect();
+            assert!(!pngs.is_empty(), "{sub} should contain PNG sprites");
+            for p in pngs {
+                let (w, h) = image::image_dimensions(&p).expect("valid PNG dimensions");
+                assert_eq!((w, h), (512, 512), "sprite {} must be 512x512", p.display());
+            }
+        }
+
+        // Multi-frame animations must animate in base outfit.
+        for (anim_key, name) in [
+            (SpriteKey::Idle, "idle"),
+            (SpriteKey::Wave, "wave"),
+            (SpriteKey::Walk, "walk"),
+            (SpriteKey::Run, "run"),
+            (SpriteKey::Dance, "dance"),
+            (SpriteKey::MusicHype, "music_hype"),
+            (SpriteKey::Sleep, "sleep"),
+        ] {
+            let step = 1.05 / ch.manifest.animations[name].fps;
+            let f0 = ch.frame_index(anim_key, 0.0);
+            let f1 = ch.frame_index(anim_key, step);
+            assert_ne!(f0, f1, "kiku animation {anim_key:?} should advance frames");
+        }
+
+        // Switching to Casual Tokio skin must override idle without flashing base outfit animation.
+        assert_eq!(ch.available_skins().len(), 1);
+        assert_eq!(ch.available_skins()[0].id, "casual-tokyo");
+        let base_idle = ch.with_sprite_frame(SpriteKey::Idle, 0.0, 195, |pm| pm.data().to_vec());
+        assert!(ch.set_skin(Some("casual-tokyo")));
+        let casual_idle_0 =
+            ch.with_sprite_frame(SpriteKey::Idle, 0.0, 195, |pm| pm.data().to_vec());
+        let casual_idle_1 =
+            ch.with_sprite_frame(SpriteKey::Idle, 1.0, 195, |pm| pm.data().to_vec());
+        assert_ne!(base_idle, casual_idle_0, "casual skin should change idle appearance");
+        assert_eq!(
+            casual_idle_0, casual_idle_1,
+            "casual skin static idle must not flash back to base idle_2 animation"
+        );
+        assert!(ch.set_skin(None));
+        assert_ne!(
+            ch.frame_index(SpriteKey::Idle, 0.0),
+            ch.frame_index(SpriteKey::Idle, 1.0),
+            "restoring base outfit should restore idle animation"
+        );
+
+        // Exporting & importing as a .chibipack must round-trip cleanly with all 48 sprites.
+        let tmp_root = std::env::temp_dir().join(format!("chibi_kiku_pack_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        let pack_path = tmp_root.join("kiku.chibipack");
+        let exported = crate::chibipack::export_chibipack(&dir, &pack_path)
+            .expect("kiku should export to .chibipack");
+        assert_eq!(exported.id, "kiku");
+        assert_eq!(exported.sprite_count, 69);
+        let imported_dir = tmp_root.join("installed");
+        fs::create_dir_all(&imported_dir).unwrap();
+        let imported = crate::chibipack::import_chibipack(&pack_path, &imported_dir)
+            .expect("kiku .chibipack should import cleanly");
+        assert_eq!(imported.id, "kiku");
+        assert!(imported_dir.join("kiku/skins/casual-tokyo/idle.png").is_file());
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 }

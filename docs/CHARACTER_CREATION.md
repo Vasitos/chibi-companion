@@ -120,6 +120,70 @@ Al terminar, revisa `prepare_sprites_log.txt` dentro de la carpeta de salida par
 
 ---
 
+## Temas personalizados (`[theme]`), skins (`[[skins]]`) y licencias (`[license]`)
+
+Todos los campos avanzados son **100 % opcionales y retrocompatibles**: los packs antiguos que no los incluyan siguen funcionando sin cambios.
+
+### Estructura extendida de un `.chibipack`
+
+```text
+mi-chibi/
+├── character.toml
+├── sprites/                    # Sprites base 512×512 PNG/WebP
+├── skins/                      # Opcional: atuendos alternativos (ej. skins/casual/)
+└── theme/                      # Opcional: fuente ligera .ttf/.otf (máx. 2 MiB)
+    └── font.ttf
+```
+
+### `[theme]` — Tema propio del personaje (0 consumo extra de RAM)
+
+```toml
+[theme]
+name = "Todoroki Blossom"
+is_dark = true                  # true = oscuro, false = claro
+corner_radius = 14              # Redondeo de tarjetas/botones en px (6..=18)
+icon_style = "floral"           # "default" | "floral"
+font = "theme/font.ttf"         # Opcional: fuente .ttf/.otf (se libera al cambiar de tema)
+motif = "petals"                # "default" | "petals" | "flowers" | "leaves" | "stars" | "hearts" | "sparkles"
+animated_background = true      # false por defecto; activa el motivo animado en Studio
+particle_colors = ["#FFE4EF", "#F9A8D4", "#EF7FB0", "#D8B4FE", "#FDA4AF"]
+
+bg = "#2A1822"
+surface = "#35212E"
+hover = "#3F2736"
+border = "#5A3A4D"
+text = "#F7E9F4"
+text_muted = "#D3B8D8"
+accent = "#B98CF0"
+accent_hover = "#EF7FB0"
+accent_text = "#24122F"
+bubble_bg = "#35212E"
+bubble_border = "#EF7FB0"
+bubble_text = "#F7E9F4"
+```
+
+### `[license]` — Licencia y permisos
+
+```toml
+[license]
+id = "cc-by-nc-4.0"             # cc-by-4.0 | cc-by-nc-4.0 | mit | all-rights-reserved | vasitos-exclusive
+name = "CC BY-NC 4.0"
+holder = "Tu Nombre"
+allow_in_app = true
+allow_other_apps = true
+allow_derivatives = true
+allow_redistribution = true
+allow_commercial = false
+summary = "Permitido usar, compartir y adaptar dando crédito al autor, sin fines comerciales."
+```
+
+### Versionado y actualizaciones automáticas
+
+Incrementa `version = "1.0.0"` usando SemVer en `character.toml` cada vez que publiques una mejora de tu pack en un catálogo `extensions.json`. Chibi Studio detecta la nueva versión al iniciar y ofrece actualizarla en 1 clic con verificación SHA-256.
+
+
+---
+
 ## Consejos para packs consistentes y ligeros
 
 1. **Resolución y encuadre**: exporta en **`512×512` px RGBA** con fondo transparente. Mantén la misma altura de cabeza y proporciones chibi entre todas las poses para evitar saltos visuales al cambiar de estado.

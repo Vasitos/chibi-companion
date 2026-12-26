@@ -136,8 +136,13 @@ impl Renderer {
         });
 
         // 3. Vector particles
-        for p in &model.particles {
-            draw_particle(&mut self.pixmap, p, opacity);
+        let active_theme = if model.settings.use_character_theme {
+            character.manifest.theme.as_ref()
+        } else {
+            None
+        };
+        for (idx, p) in model.particles.iter().enumerate() {
+            draw_particle(&mut self.pixmap, p, opacity, active_theme, idx);
         }
 
         // 4. Sleek Glassmorphic Study Mode HUD Card
@@ -162,6 +167,7 @@ impl Renderer {
                 system_font(),
                 &mut self.glyph_cache,
                 model,
+                character,
                 hud_top_y,
                 opacity,
             );
@@ -265,8 +271,13 @@ impl Renderer {
         });
 
         // 3. Vector particles
-        for p in &peer.particles {
-            draw_particle(&mut self.pixmap, p, opacity);
+        let peer_theme = if settings.use_character_theme {
+            character.manifest.theme.as_ref()
+        } else {
+            None
+        };
+        for (idx, p) in peer.particles.iter().enumerate() {
+            draw_particle(&mut self.pixmap, p, opacity, peer_theme, idx);
         }
 
         // 4. Online friend nameplate pill below feet
@@ -716,7 +727,13 @@ fn layout_tracked_glyphs(
     (glyphs, pen_x.max(0.0))
 }
 
-fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
+fn draw_particle(
+    pixmap: &mut Pixmap,
+    p: &Particle,
+    global_opacity: f32,
+    theme: Option<&crate::theme::CharacterThemeManifest>,
+    seed: usize,
+) {
     let ratio = (p.life / p.max_life).clamp(0.0, 1.0);
     let fade = if ratio < 0.75 {
         ratio / 0.75
@@ -728,9 +745,22 @@ fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
         return;
     }
 
+    let custom_motif = theme
+        .map(|t| t.motif)
+        .unwrap_or(crate::theme::ThemeMotif::Default);
+    let rgb = if matches!(p.kind, ParticleKind::Sparkle | ParticleKind::Heart)
+        && custom_motif != crate::theme::ThemeMotif::Default
+    {
+        theme
+            .and_then(|t| t.resolved_particle_color(seed))
+            .unwrap_or([p.rgba[0], p.rgba[1], p.rgba[2]])
+    } else {
+        [p.rgba[0], p.rgba[1], p.rgba[2]]
+    };
+
     let mut fill_paint = Paint::default();
     fill_paint.anti_alias = true;
-    fill_paint.set_color(Color::from_rgba8(p.rgba[0], p.rgba[1], p.rgba[2], alpha));
+    fill_paint.set_color(Color::from_rgba8(rgb[0], rgb[1], rgb[2], alpha));
 
     let mut outline_paint = Paint::default();
     outline_paint.anti_alias = true;
@@ -743,6 +773,109 @@ fn draw_particle(pixmap: &mut Pixmap, p: &Particle, global_opacity: f32) {
 
     let s = p.size;
     let ts = Transform::from_translate(p.x, p.y);
+
+    // Character theme custom particle motif (petals, flowers, leaves, stars) for Sparkle bursts
+    if matches!(p.kind, ParticleKind::Sparkle)
+        && !matches!(
+            custom_motif,
+            crate::theme::ThemeMotif::Default
+                | crate::theme::ThemeMotif::Sparkles
+                | crate::theme::ThemeMotif::Hearts
+        )
+    {
+        let angle_deg = ((seed as f32) * 47.0 + (1.0 - ratio) * 140.0) % 360.0;
+        let rot_ts = Transform::from_rotate(angle_deg).post_translate(p.x, p.y);
+        match custom_motif {
+            crate::theme::ThemeMotif::Petals => {
+                // Exact notched sakura petal curve inspired by Vasitos-Kiku-Ui
+                let r = s * 0.56;
+                let mut pb = PathBuilder::new();
+                pb.move_to(0.0, r * 0.9);
+                pb.cubic_to(r * 0.95, r * 0.35, r * 0.8, -r * 0.55, r * 0.18, -r * 0.75);
+                pb.quad_to(0.0, -r * 0.5, -r * 0.18, -r * 0.75);
+                pb.cubic_to(-r * 0.8, -r * 0.55, -r * 0.95, r * 0.35, 0.0, r * 0.9);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke {
+                        width: 1.6,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pixmap.stroke_path(&path, &outline_paint, &stroke, rot_ts, None);
+                    pixmap.fill_path(&path, &fill_paint, FillRule::Winding, rot_ts, None);
+                }
+                return;
+            }
+            crate::theme::ThemeMotif::Flowers => {
+                let r = s * 0.24;
+                let dist = s * 0.30;
+                for i in 0..5 {
+                    let a = (i as f32) * std::f32::consts::TAU / 5.0;
+                    let cx = a.cos() * dist;
+                    let cy = a.sin() * dist;
+                    if let Some(rect) = Rect::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0) {
+                        if let Some(petal) = PathBuilder::from_oval(rect) {
+                            pixmap.fill_path(&petal, &fill_paint, FillRule::Winding, rot_ts, None);
+                        }
+                    }
+                }
+                if let Some(rect) = Rect::from_xywh(-r * 0.65, -r * 0.65, r * 1.3, r * 1.3) {
+                    if let Some(core) = PathBuilder::from_oval(rect) {
+                        let mut center_paint = Paint::default();
+                        center_paint.anti_alias = true;
+                        center_paint.set_color(Color::from_rgba8(255, 240, 170, alpha));
+                        pixmap.fill_path(&core, &center_paint, FillRule::Winding, rot_ts, None);
+                    }
+                }
+                return;
+            }
+            crate::theme::ThemeMotif::Leaves => {
+                let r = s * 0.58;
+                let mut pb = PathBuilder::new();
+                pb.move_to(0.0, -r);
+                pb.cubic_to(r * 0.85, -r * 0.3, r * 0.75, r * 0.5, 0.0, r);
+                pb.cubic_to(-r * 0.75, r * 0.5, -r * 0.85, -r * 0.3, 0.0, -r);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke {
+                        width: 1.6,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pixmap.stroke_path(&path, &outline_paint, &stroke, rot_ts, None);
+                    pixmap.fill_path(&path, &fill_paint, FillRule::Winding, rot_ts, None);
+                }
+                return;
+            }
+            crate::theme::ThemeMotif::Stars => {
+                let mut pb = PathBuilder::new();
+                let outer = s * 0.58;
+                let inner = s * 0.24;
+                for i in 0..10 {
+                    let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+                    let r = if i % 2 == 0 { outer } else { inner };
+                    let (x, y) = (a.cos() * r, a.sin() * r);
+                    if i == 0 {
+                        pb.move_to(x, y);
+                    } else {
+                        pb.line_to(x, y);
+                    }
+                }
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke {
+                        width: 1.8,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pixmap.stroke_path(&path, &outline_paint, &stroke, rot_ts, None);
+                    pixmap.fill_path(&path, &fill_paint, FillRule::Winding, rot_ts, None);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
 
     match p.kind {
         ParticleKind::Heart => {
@@ -883,6 +1016,7 @@ fn draw_speech_bubble(
     font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
     model: &CompanionModel,
+    character: &LoadedCharacter,
     anchor_bottom_y: f32,
     global_opacity: f32,
 ) {
@@ -895,7 +1029,11 @@ fn draw_speech_bubble(
         anchor_bottom_y,
         model.hop_offset_y,
         model.slide_offset_y,
-        model.settings.theme.palette(),
+        crate::theme::resolve_palette(
+            model.settings.theme,
+            model.settings.use_character_theme,
+            character.manifest.theme.as_ref(),
+        ),
         global_opacity,
     );
 }

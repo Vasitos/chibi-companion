@@ -14,8 +14,8 @@ use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, title};
 use crate::studio::{Cx, Purpose, Request};
 
-const CARD_WIDTH: f32 = 250.0;
-const THUMB: f32 = 150.0;
+const CARD_WIDTH: f32 = 260.0;
+const THUMB: f32 = 148.0;
 /// Largest side of a thumbnail texture; the decoded sprites are up to 512.
 const THUMB_PX: u32 = 160;
 
@@ -29,6 +29,7 @@ struct Card {
 #[derive(Default)]
 pub struct Gallery {
     cards: Vec<Card>,
+    details_id: Option<String>,
 }
 
 impl Gallery {
@@ -85,44 +86,216 @@ impl Gallery {
             return;
         }
 
+        let mut open_details: Option<String> = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
                 let gap = 14.0;
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                let available = ui.available_width() - 8.0;
+                let available = (ui.available_width() - 8.0).max(CARD_WIDTH);
                 let columns = (((available + gap) / (CARD_WIDTH + gap)) as usize).max(1);
-                let width = (available - gap * (columns - 1) as f32) / columns as f32;
+                let card_w = ((available - gap * (columns - 1) as f32) / columns as f32)
+                    .floor()
+                    .clamp(220.0, CARD_WIDTH * 1.35);
                 let can_uninstall = self.cards.len() > 1;
                 for row in self.cards.chunks_mut(columns) {
                     ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
                         for c in row {
-                            c.ui(ui, cx, width.min(CARD_WIDTH * 1.5), can_uninstall);
+                            if c.ui(ui, cx, card_w, can_uninstall) {
+                                open_details = Some(c.entry.id.clone());
+                            }
                         }
                     });
                 }
             });
+        if let Some(id) = open_details {
+            self.details_id = Some(id);
+        }
+        self.details_modal(ui.ctx(), cx);
+    }
+
+    fn details_modal(&mut self, ctx: &egui::Context, cx: &Cx) {
+        let Some(id) = self.details_id.clone() else {
+            return;
+        };
+        let Some(c) = self.cards.iter().find(|c| c.entry.id == id) else {
+            self.details_id = None;
+            return;
+        };
+        let p = cx.palette();
+        let mut close = false;
+        let modal = egui::Modal::new("character_details".into())
+            .frame(card(&p).inner_margin(egui::Margin::same(22)))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.horizontal(|ui| {
+                    ui.heading(&c.manifest.name);
+                    if cx.settings.active_character == c.entry.id {
+                        badge(ui, tr("Activo"), success(&p));
+                    }
+                });
+                let meta = format!(
+                    "{} · v{} · {} sprites",
+                    trf("por {0}", &[&c.manifest.author]),
+                    c.manifest.version,
+                    c.sprites
+                );
+                muted(ui, &p, meta);
+                if !c.manifest.description.trim().is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&c.manifest.description).color(color(p.text)),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    if !c.manifest.animations.is_empty() {
+                        badge(ui, tr("Animado"), color(p.accent));
+                    }
+                    if c.manifest.supports_high_drop_reaction() {
+                        badge(ui, tr("Caída alta"), warning(&p));
+                    }
+                    if !c.manifest.skins.is_empty() {
+                        badge(
+                            ui,
+                            &trf("{0} skins", &[&c.manifest.skins.len()]),
+                            color(p.accent),
+                        );
+                    }
+                    if let Some(theme) = &c.manifest.theme {
+                        let label = if theme.name.trim().is_empty() {
+                            tr("Tema propio").to_string()
+                        } else {
+                            trf("Tema: {0}", &[&theme.name])
+                        };
+                        badge(ui, &label, color(p.accent_hover));
+                    }
+                });
+
+                ui.separator();
+                ui.label(RichText::new(tr("Licencia y permisos")).strong());
+                if let Some(lic) = &c.manifest.license {
+                    let lic_title = if lic.holder.trim().is_empty() {
+                        lic.name.clone()
+                    } else {
+                        format!("{} · {}", lic.name, lic.holder)
+                    };
+                    muted(ui, &p, lic_title);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                        let perm = |ui: &mut Ui, ok: bool, label: &str| {
+                            let tint = if ok { success(&p) } else { color(p.text_muted) };
+                            let mark = if ok { "✓" } else { "✕" };
+                            badge(ui, &format!("{mark} {label}"), tint);
+                        };
+                        perm(ui, lic.allow_in_app, tr("Uso en app"));
+                        perm(ui, lic.allow_other_apps, tr("Otras apps"));
+                        perm(ui, lic.allow_derivatives, tr("Derivados"));
+                        perm(ui, lic.allow_redistribution, tr("Redistribución"));
+                        perm(ui, lic.allow_commercial, tr("Comercial"));
+                    });
+                    if !lic.summary.trim().is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&lic.summary)
+                                    .small()
+                                    .color(color(p.text_muted)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                } else {
+                    muted(ui, &p, tr("Sin licencia especificada"));
+                }
+
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary(ui, &p, tr("Cerrar")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || modal.should_close() {
+            self.details_id = None;
+        }
     }
 }
 
 impl Card {
-    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, can_uninstall: bool) {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, can_uninstall: bool) -> bool {
         let p = cx.palette();
         let active = cx.settings.active_character == self.entry.id;
         let mut frame = card(&p);
         if active {
             frame = frame.stroke(egui::Stroke::new(1.5_f32, color(p.accent)));
         }
-        frame.show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.set_width(width - 38.0);
-            ui.vertical(|ui| self.contents(ui, cx, active, can_uninstall));
-        });
+        let inner_w = (width - 38.0).max(160.0);
+        let mut clicked_card = false;
+        let mut open_details = false;
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                let prepared = frame.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(inner_w);
+                        self.contents(
+                            ui,
+                            cx,
+                            active,
+                            can_uninstall,
+                            inner_w,
+                            &mut open_details,
+                        )
+                    })
+                    .inner
+                });
+                let child_hovered = prepared.inner;
+                if !active && !cx.is_busy() && !child_hovered {
+                    let rect = prepared.response.rect;
+                    if ui.rect_contains_pointer(rect) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(14),
+                            egui::Stroke::new(1.5_f32, color(p.accent).gamma_multiply(0.65)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if ui.input(|i| i.pointer.primary_clicked()) {
+                            clicked_card = true;
+                        }
+                    }
+                }
+            },
+        );
+        if clicked_card {
+            cx.activate(&self.entry.id, &self.manifest.name);
+        }
+        open_details
     }
 
-    fn contents(&mut self, ui: &mut Ui, cx: &mut Cx, active: bool, can_uninstall: bool) {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        active: bool,
+        can_uninstall: bool,
+        inner_w: f32,
+        open_details: &mut bool,
+    ) -> bool {
         let p = cx.palette();
         let mut chosen = false;
+        let mut child_hovered = false;
         ui.vertical_centered(|ui| {
             let (rect, thumb) =
                 ui.allocate_exact_size(egui::Vec2::splat(THUMB), egui::Sense::click());
@@ -142,7 +315,12 @@ impl Card {
                     .paint_at(ui, rect);
             }
         });
-        ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5)).truncate());
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5).strong()).truncate());
+            if active {
+                badge(ui, tr("Activo"), success(&p));
+            }
+        });
         let author = trf(
             "por {0} · {1} sprites",
             &[&self.manifest.author, &self.sprites],
@@ -150,25 +328,6 @@ impl Card {
         ui.add(
             egui::Label::new(RichText::new(author).small().color(color(p.text_muted))).truncate(),
         );
-        ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
-            if active {
-                badge(ui, tr("Activo"), success(&p));
-            }
-            if !self.manifest.animations.is_empty() {
-                badge(ui, tr("Animado"), color(p.accent));
-            }
-            if self.manifest.supports_high_drop_reaction() {
-                badge(ui, tr("Caída alta"), warning(&p));
-            }
-            if !self.manifest.skins.is_empty() {
-                badge(
-                    ui,
-                    &trf("{0} skins", &[&self.manifest.skins.len()]),
-                    color(p.accent),
-                );
-            }
-        });
         if !self.manifest.skins.is_empty() {
             let current_skin = cx
                 .settings
@@ -183,7 +342,8 @@ impl Card {
                 .find(|s| s.id == current_skin)
                 .map(|s| s.name.as_str())
                 .unwrap_or_else(|| tr("Original"));
-            egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
+            let combo = egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
+                .width(inner_w.min(220.0))
                 .selected_text(format!("{}: {}", tr("Skin"), current_label))
                 .show_ui(ui, |ui| {
                     if ui
@@ -208,38 +368,49 @@ impl Card {
                         }
                     }
                 });
+            child_hovered |= combo.response.hovered() || combo.inner.is_some();
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 10.0;
             if active {
-                if ui.button(tr("Mostrar")).clicked() {
+                let btn = ui.button(tr("Mostrar"));
+                child_hovered |= btn.hovered();
+                if btn.clicked() {
                     cx.launch_companion();
                 }
             } else {
                 let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, tr("Activar")));
+                child_hovered |= button.inner.hovered();
                 chosen |= button.inner.clicked();
             }
             if chosen {
                 cx.activate(&self.entry.id, &self.manifest.name);
             }
-            if ui.button(tr("Editar")).clicked() {
+            let details_btn = ui.button(tr("Detalles"));
+            child_hovered |= details_btn.hovered();
+            if details_btn.clicked() {
+                *open_details = true;
+            }
+            let edit_btn = ui.button(tr("Editar"));
+            child_hovered |= edit_btn.hovered();
+            if edit_btn.clicked() {
                 cx.request = Some(Request::Edit(self.entry.clone()));
             }
-            let export = ui.add_enabled(!cx.is_busy(), egui::Button::new(tr("Exportar")));
-            if export
-                .on_hover_text(tr("Guardar como .chibipack para compartir"))
-                .clicked()
-            {
+            let export = ui
+                .add_enabled(!cx.is_busy(), egui::Button::new(tr("Exportar")))
+                .on_hover_text(tr("Guardar como .chibipack para compartir"));
+            child_hovered |= export.hovered();
+            if export.clicked() {
                 cx.export_dialog(&self.entry);
             }
-            if ui
+            let remove_btn = ui
                 .add_enabled(
                     can_uninstall && !cx.is_busy(),
                     egui::Button::new(tr("Quitar")),
                 )
-                .on_hover_text(tr("Desinstalar este personaje"))
-                .clicked()
-            {
+                .on_hover_text(tr("Desinstalar este personaje"));
+            child_hovered |= remove_btn.hovered();
+            if remove_btn.clicked() {
                 match chibipack::uninstall_character(&self.entry.id, &cx.characters_dir) {
                     Ok(()) => {
                         let removed_id = self.entry.id.clone();
@@ -264,6 +435,7 @@ impl Card {
                 }
             }
         });
+        child_hovered
     }
 }
 

@@ -28,6 +28,33 @@ drag = "sprites/drag.png"
 fall = "sprites/fall.png"
 climb = "sprites/climb.png"
 music = "sprites/music.png"
+
+[theme]
+name = "Crimson Gremory"
+is_dark = true
+bg = "#1F1219"
+surface = "#2E1A24"
+hover = "#422534"
+border = "#6B3B52"
+text = "#FFF1F4"
+text_muted = "#D6AAB8"
+accent = "#F43F5E"
+accent_hover = "#FB7185"
+accent_text = "#FFFFFF"
+bubble_bg = "#2A1720"
+bubble_border = "#F43F5E"
+bubble_text = "#FFF5F7"
+
+[license]
+id = "community-fan-nc"
+name = "Fan Pack (No comercial)"
+holder = "Community Pack"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario de uso personal y no comercial dentro de Chibi Companion."
 music_hype = "sprites/music.png"
 popcorn = "sprites/popcorn.png"
 study = "sprites/study.png"

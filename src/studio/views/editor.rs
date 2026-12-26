@@ -13,7 +13,10 @@ use chibi_companion::theme::ThemePalette;
 use eframe::egui::{self, Slider, Ui};
 
 use crate::studio::preview::Preview;
-use crate::studio::widgets::{card, chip, labeled, muted, primary, section, text_field, title};
+use crate::studio::theme_bridge::color;
+use crate::studio::widgets::{
+    badge, card, chip, labeled, muted, primary, section, text_field, title,
+};
 use crate::studio::{image_dialog, pose_label, pose_stem, Cx, Event, Purpose, Request};
 
 type Lines = fn(&mut CharacterPhrases) -> &mut Vec<String>;
@@ -313,6 +316,56 @@ impl Editor {
             p,
             tr("La reacción se activa al añadir frases de «Caída alta» o una animación para esa pose."),
         );
+        if let Some(theme) = &m.theme {
+            ui.add_space(8.0);
+            ui.separator();
+            let label = if theme.name.trim().is_empty() {
+                tr("Tema propio").to_string()
+            } else {
+                trf("Tema del personaje: {0}", &[&theme.name])
+            };
+            muted(ui, p, label);
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new(tr("Licencia y permisos")).strong());
+        if let Some(lic) = &m.license {
+            let lic_title = if lic.holder.trim().is_empty() {
+                lic.name.clone()
+            } else {
+                format!("{} · {}", lic.name, lic.holder)
+            };
+            muted(ui, p, lic_title);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let perm = |ui: &mut Ui, ok: bool, label: &str| {
+                    let tint = if ok {
+                        crate::studio::theme_bridge::success(p)
+                    } else {
+                        color(p.text_muted)
+                    };
+                    let mark = if ok { "✓" } else { "✕" };
+                    badge(ui, &format!("{mark} {label}"), tint);
+                };
+                perm(ui, lic.allow_in_app, tr("Uso en app"));
+                perm(ui, lic.allow_other_apps, tr("Otras apps"));
+                perm(ui, lic.allow_derivatives, tr("Derivados"));
+                perm(ui, lic.allow_redistribution, tr("Redistribución"));
+                perm(ui, lic.allow_commercial, tr("Comercial"));
+            });
+            if !lic.summary.trim().is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&lic.summary)
+                            .small()
+                            .color(color(p.text_muted)),
+                    )
+                    .wrap(),
+                );
+            }
+        } else {
+            muted(ui, p, tr("Sin licencia especificada"));
+        }
     }
 
     fn phrases(&mut self, ui: &mut Ui, p: &ThemePalette) {

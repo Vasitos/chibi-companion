@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Documentación y guía técnica — Chibi Companion</title>
+<meta name="description" content="Documentación técnica de Chibi Companion: instalación, controles, formato .chibipack, temas personalizados, licencias, generador de character.toml y benchmarks.">
+<meta name="theme-color" content="#171521">
+<link rel="icon" href="./assets/icon.png" type="image/png">
+<link rel="preload" href="./assets/fonts/dela.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./assets/fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./css/themes.css">
+<link rel="stylesheet" href="./css/site.css">
+<script>try { const t = localStorage.getItem('chibi-theme'); if (t) document.documentElement.dataset.theme = t; const l = localStorage.getItem('chibi-lang'); if (l) document.documentElement.lang = l; } catch {}</script>
+<script type="module" src="./js/docs.js"></script>
+</head>
+<body>
+<a class="skip" href="#contenido" data-i18n="skip">Saltar al contenido</a>
+
+<main id="contenido">
+<section class="hero" style="min-height:auto;padding-bottom:2rem">
+  <header class="hero-top">
+    <a class="logo" href="./index.html"><img src="./assets/icon.png" width="40" height="40" alt="">Chibi Companion</a>
+    <div style="display:flex;gap:.75rem;align-items:center;flex-wrap:wrap">
+      <a class="soft" href="./index.html" data-i18n="docsBackHome">← Volver al inicio</a>
+      <div class="lang-switch seg" id="lang-switch" role="group" data-i18n-aria="langLabel" aria-label="Idioma">
+        <button type="button" data-lang="es" aria-pressed="true">ES</button>
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+        <button type="button" data-lang="ja" aria-pressed="false">日本語</button>
+      </div>
+    </div>
+  </header>
+  <div class="wrap" style="padding-top:1.5rem">
+    <h1 data-i18n="docsPageTitle" style="font-size:clamp(2rem,4vw,3rem);margin:0 0 .6rem">Documentación y guía técnica</h1>
+    <p class="lead" data-i18n="docsPageLead">Referencia completa para creadores de packs (.chibipack), temas personalizados, licencias, instalación avanzada y mediciones de rendimiento.</p>
+    <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem">
+      <a class="soft" href="#docs" data-i18n="docsTitle">Documentación</a>
+      <a class="soft" href="#crear-pack" data-i18n="docsNavPack">Guía de .chibipack y temas</a>
+      <a class="soft" href="#generador" data-i18n="genTitle">Genera tu character.toml</a>
+      <a class="soft" href="#benchmarks" data-i18n="docsNavBench">Mediciones técnicas</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Documentación ============ -->
+<section id="docs" class="docs">
+  <div class="wrap">
+    <h2 data-i18n="docsTitle">Documentación</h2>
+    <div class="docs-grid">
+      <div class="tabs" role="tablist" aria-label="Temas" aria-orientation="vertical">
+        <button role="tab" id="t-instalacion" aria-controls="doc-instalacion" aria-selected="true" data-i18n="tabInstall">Instalación</button>
+        <button role="tab" id="t-controles" aria-controls="doc-controles" aria-selected="false" tabindex="-1" data-i18n="tabControls">Controles</button>
+        <button role="tab" id="t-studio" aria-controls="doc-studio" aria-selected="false" tabindex="-1" data-i18n="tabStudio">Chibi Studio y bandeja</button>
+        <button role="tab" id="t-chibipack" aria-controls="doc-chibipack" aria-selected="false" tabindex="-1" data-i18n="tabPack">Archivos .chibipack</button>
+        <button role="tab" id="t-actualizaciones" aria-controls="doc-actualizaciones" aria-selected="false" tabindex="-1" data-i18n="tabUpdates">Actualizaciones</button>
+        <button role="tab" id="t-link" aria-controls="doc-link" aria-selected="false" tabindex="-1" data-i18n="tabLink">Chibi Link</button>
+        <button role="tab" id="t-calendario" aria-controls="doc-calendario" aria-selected="false" tabindex="-1" data-i18n="tabCal">Calendario .ics</button>
+      </div>
+
+      <div class="panels">
+        <article role="tabpanel" id="doc-instalacion" aria-labelledby="t-instalacion" tabindex="0">
+          <h3>Instalación</h3>
+          <h4>Windows</h4>
+          <p>Descarga el instalador (<code>Setup.exe</code>) o el ejecutable <code>Portable.exe</code> (sin instalación) y ábrelo desde tu carpeta de descargas.</p>
+          <h4>Linux</h4>
+          <p>Ubuntu y Debian: instala el <code>.deb</code> con <code>sudo apt install ./chibi-companion_*.deb</code>. Arch Linux: instala el <code>.pkg.tar.zst</code> con <code>sudo pacman -U chibi-companion-*.pkg.tar.zst</code>.</p>
+        </article>
+
+        <article role="tabpanel" id="doc-controles" aria-labelledby="t-controles" tabindex="0" hidden>
+          <h3>Controles</h3>
+          <dl class="facts">
+            <div><dt>Clic</dt><dd>Reacciona con una pose y una frase. Varios clics seguidos pueden hacerla enfadar.</dd></div>
+            <div><dt>Arrastrar</dt><dd>La levantas por el aire; al soltarla cae con gravedad o rebota.</dd></div>
+            <div><dt>Clic derecho</dt><dd>Abre el menú completo (personajes, skins, temas, Pomodoro, Chibi Link y Studio).</dd></div>
+            <div><dt>Clic central o N</dt><dd>Cambia al siguiente personaje instalado.</dd></div>
+          </dl>
+        </article>
+
+        <article role="tabpanel" id="doc-studio" aria-labelledby="t-studio" tabindex="0" hidden>
+          <h3>Chibi Studio y bandeja</h3>
+          <p>Abrir <code>ChibiCompanion</code> lanza Chibi Studio, el ícono de bandeja y la mascota. Con <code>--companion</code> se inicia solo la mascota ultraligera (usado por el inicio automático del sistema).</p>
+          <p>Desde Studio puedes gestionar la galería, descargar extensiones oficiales o de repositorios externos, editar frases y poses, crear personajes con limpieza automática de fondo y revisar el consumo real de CPU y RAM.</p>
+        </article>
+
+        <article role="tabpanel" id="doc-chibipack" aria-labelledby="t-chibipack" tabindex="0" hidden>
+          <h3>Archivos .chibipack</h3>
+          <p>Un <code>.chibipack</code> es un archivo ZIP verificado en memoria con <code>pack_meta.json</code>, <code>character.toml</code>, <code>sprites/</code>, y opcionalmente <code>skins/&lt;id&gt;/</code> y <code>theme/font.ttf</code> (o <code>.otf</code>).</p>
+          <dl class="facts">
+            <div><dt>Seguridad</dt><dd>Valida rutas (anti zip-slip), dimensiones de imagen, encabezado TTF/OTF y firma SHA-256 antes de tocar el disco.</dd></div>
+            <div><dt>Versionado</dt><dd>Usa <code>version = "1.0.0"</code> en <code>character.toml</code>. Studio detecta versiones más nuevas en <code>extensions.json</code> y ofrece actualizar en 1 clic.</dd></div>
+            <div><dt>Retrocompatibilidad</dt><dd><code>[theme]</code>, <code>[license]</code>, <code>[[skins]]</code> y <code>[animations]</code> son 100 % opcionales; los packs antiguos cargan sin errores.</dd></div>
+          </dl>
+        </article>
+
+        <article role="tabpanel" id="doc-actualizaciones" aria-labelledby="t-actualizaciones" tabindex="0" hidden>
+          <h3>Actualizaciones</h3>
+          <p>Chibi Companion revisa GitHub Releases automáticamente y verifica el hash <code>SHA256SUMS.txt</code> antes de aplicar la actualización en 1 clic. Las extensiones se actualizan de forma independiente desde la pestaña <b>Extensiones</b>.</p>
+        </article>
+
+        <article role="tabpanel" id="doc-link" aria-labelledby="t-link" tabindex="0" hidden>
+          <h3>Chibi Link</h3>
+          <p>Comparte tu chibi en tiempo real con un amigo con cifrado de extremo a extremo (ChaCha20-Poly1305) derivado de un código aleatorio de 160 bits. Los mensajes cifrados pasan por <code>ntfy.sh</code> o tu propio servidor, que no puede leerlos. Nunca se envían títulos de ventanas, procesos ni capturas.</p>
+        </article>
+
+        <article role="tabpanel" id="doc-calendario" aria-labelledby="t-calendario" tabindex="0" hidden>
+          <h3>Calendario .ics</h3>
+          <p>Tu chibi te recuerda los próximos eventos con su burbuja desde cualquier enlace <code>.ics</code> (Google Calendar, Outlook, iCloud, Nextcloud o Proton). Solo lectura, con protección SSRF frente a direcciones locales.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Guía de .chibipack, temas y licencias ============ -->
+<section id="crear-pack" class="make">
+  <div class="wrap">
+    <div class="split-head">
+      <h2 data-i18n="docsPackTitle">Guía de .chibipack, temas y licencias</h2>
+      <p class="lead" data-i18n="docsPackLead">Todo se puede crear visualmente desde Chibi Studio, pero si prefieres editar archivos o publicar una extensión, aquí tienes la especificación completa.</p>
+    </div>
+
+    <ol class="steps">
+      <li>
+        <div class="step-text"><h3 data-i18n="docsStructTitle">Estructura de carpetas</h3>
+          <p data-i18n="docsStructBody">Solo <code>sprites/idle.png</code> y <code>character.toml</code> son obligatorios. Las skins, animaciones y fuente del tema son opcionales.</p></div>
+        <pre class="code tree"><code>mi-chibi/
+├── character.toml
+├── sprites/
+│   ├── <mark>idle.png</mark>        obligatorio (512×512 PNG/WebP)
+│   ├── dance_1.png
+│   └── dance_2.png
+├── skins/
+│   └── casual/         opcional: sobrescribe poses
+└── theme/
+    └── font.ttf        opcional: fuente ligera (.ttf/.otf)</code></pre>
+      </li>
+      <li>
+        <div class="step-text"><h3 data-i18n="docsThemeTitle">Temas especializados ([theme])</h3>
+          <p data-i18n="docsThemeBody">Define paleta, redondeo, iconos, motivo y fuente opcional. Al cambiar de personaje o tema, la fuente anterior se libera de RAM al instante.</p></div>
+        <pre class="code"><code>[theme]
+name = "Todoroki Blossom"
+is_dark = true
+corner_radius = 14
+icon_style = "floral"           # default | floral
+font = "theme/font.ttf"
+motif = "petals"                # default | petals | flowers | leaves | stars | hearts | sparkles
+animated_background = true      # false por defecto
+particle_colors = ["#FFE4EF", "#F9A8D4", "#EF7FB0", "#D8B4FE"]
+bg = "#2A1822"
+surface = "#35212E"
+accent = "#B98CF0"
+accent_hover = "#EF7FB0"</code></pre>
+      </li>
+      <li>
+        <div class="step-text"><h3 data-i18n="docsLicenseTitle">Licencia y permisos ([license])</h3>
+          <p data-i18n="docsLicenseBody">Declara permisos claros visibles en Galería → Detalles, Editor y Extensiones. Retrocompatible con packs antiguos.</p></div>
+        <pre class="code"><code>[license]
+id = "vasitos-exclusive"        # cc-by-4.0 | cc-by-nc-4.0 | mit | all-rights-reserved | vasitos-exclusive
+name = "Vasitos Exclusive"
+holder = "Vasitos"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = false
+allow_commercial = false
+summary = "Permitido usar únicamente dentro de aplicaciones oficiales de Vasitos."</code></pre>
+      </li>
+      <li>
+        <div class="step-text"><h3 data-i18n="docsAnimTitle">Animaciones y caída alta</h3>
+          <p data-i18n="docsAnimBody">Agrega ciclos multiframe en <code>[animations]</code> y frases en <code>hard_land</code> para activar la reacción a caídas desde más de 120 px.</p></div>
+        <pre class="code"><code>high_drop_threshold_px = 120.0
+
+[animations]
+dance = { frames = ["sprites/dance_1.png", "sprites/dance_2.png"], fps = 4.5 }
+walk = { frames = ["sprites/walk.png", "sprites/walk_2.png"], fps = 4.5 }
+
+[phrases]
+hard_land = ["¡Tsk! Aterrizaje limpio... pero no vuelvas a soltarme tan alto."]</code></pre>
+      </li>
+    </ol>
+
+    <h3 class="sub" id="generador" data-i18n="genTitle">Genera tu character.toml</h3>
+    <p class="sub-text" data-i18n="genSub">Llena lo que quieras; el archivo se escribe a la derecha y nada sale de tu navegador.</p>
+    <div class="maker">
+      <form id="maker" autocomplete="off">
+        <div class="row"><label><span data-i18n="genName">Nombre</span><input name="name" maxlength="60" value="Mi Chibi"></label><label><span data-i18n="genAuthor">Autor</span><input name="author" maxlength="60" data-i18n-ph="genAuthorPh" placeholder="Tu nombre"></label></div>
+        <label><span data-i18n="genDesc">Descripción</span><input name="description" maxlength="160" data-i18n-ph="genDescPh" placeholder="Una línea sobre su personalidad"></label>
+        <label class="range"><span data-i18n="genSize">Tamaño inicial:</span> <output id="size-out">195</output> px<input type="range" name="size" min="150" max="280" step="5" value="195"></label>
+        <fieldset class="lines"><legend data-i18n="genPhrasesLegend">Frases, una por línea</legend>
+          <label><span data-i18n="genPIntro">Al llegar</span><textarea name="intro" rows="2">¡Hola! Lista para acompañarte.</textarea></label>
+          <label><span data-i18n="genPHappy">Al hacerle clic</span><textarea name="happy" rows="2">¡Yaaay!</textarea></label>
+          <label><span data-i18n="genPPet">Al acariciarla</span><textarea name="pet" rows="2">Jeje, gracias~</textarea></label>
+          <label><span data-i18n="genPDrag">Al arrastrarla</span><textarea name="drag" rows="2">¡Ey, cuidado!</textarea></label>
+          <label><span data-i18n="genPDance">Al bailar</span><textarea name="dance" rows="2">¡A bailar!</textarea></label>
+          <label><span data-i18n="genPHard">Al caer desde lo alto</span><textarea name="hard_land" rows="2" data-i18n-ph="genPHardPh" placeholder="Vacío: aterrizaje normal"></textarea></label>
+        </fieldset>
+        <details class="pose-pick"><summary><span data-i18n="genPoses">Poses incluidas:</span> <span id="pose-count">8</span></summary><div id="pose-list"></div></details>
+        <label class="check"><input type="checkbox" name="danceAnim"><span data-i18n="genDanceAnim">Baile animado con dance_1.png y dance_2.png</span></label>
+        <label class="check"><input type="checkbox" name="musicSilent" checked><span data-i18n="genMusicSilent">Escuchar música sin mostrar burbujas</span></label>
+      </form>
+      <div class="output">
+        <div class="bar"><i></i><i></i><i></i><span id="toml-path">characters/mi-chibi/character.toml</span></div>
+        <pre tabindex="0" aria-label="character.toml generado"><code id="toml"></code></pre>
+        <div class="output-actions"><button type="button" class="cta small" id="copy-toml" data-i18n="genCopy">Copiar character.toml</button><button type="button" class="soft" id="save-toml" data-i18n="genSave">Guardar archivo</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Arquitectura y benchmarks ============ -->
+<section id="benchmarks" class="perf">
+  <div class="wrap">
+    <div class="wakes">
+      <div>
+        <h3 data-i18n="wakesTitle">Hilos que duermen de verdad</h3>
+        <p data-i18n-html="wakesBody">Los monitores de música, calendario y Chibi Link se despertaban cada 120 a 400 ms solo para mirar si debían parar. Ahora esperan sobre un <code>Condvar</code>: cero despertares intermedios y cierre en menos de 200 ms.</p>
+      </div>
+      <div class="strips" role="img" aria-label="Antes: despertares continuos. Ahora: ninguno hasta que ocurre un evento.">
+        <p data-i18n-html="wakesBefore">Antes, <code>thread::sleep</code></p><span class="strip busy"></span>
+        <p data-i18n-html="wakesAfter">Ahora, <code>Condvar</code></p><span class="strip calm"></span>
+      </div>
+    </div>
+
+    <details class="all" open>
+      <summary data-i18n="metricsSummary">Ver todas las mediciones</summary>
+      <div class="table"><table>
+        <thead><tr><th scope="col" data-i18n="thMetric">Métrica</th><th scope="col" data-i18n="thBefore">Antes</th><th scope="col" data-i18n="thNow">Ahora</th><th scope="col" data-i18n="thChange">Cambio</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" data-i18n="m1">RAM de sprites al inicio</th><td data-i18n="mCalc">54,00 MiB (calculado)</td><td>0,33 MiB</td><td>−99,4 %</td></tr>
+          <tr><th scope="row" data-i18n="m2">RAM de sprites tras 12 poses</th><td data-i18n="mCalc">54,00 MiB (calculado)</td><td>2,93 MiB</td><td>−94,6 %</td></tr>
+          <tr><th scope="row" data-i18n="m3">Dibujar un cuadro con burbuja y reloj</th><td>740,2 µs</td><td>645,0 µs</td><td data-i18n="mFaster">1,15× más rápido</td></tr>
+          <tr><th scope="row" data-i18n="m4">Redibujos en reposo o estudio</th><td>60 FPS</td><td>20 FPS</td><td>−66,7 %</td></tr>
+          <tr><th scope="row" data-i18n="m5">Redibujos en la siesta</th><td>60 FPS</td><td>15 FPS</td><td>−75 %</td></tr>
+          <tr><th scope="row" data-i18n="m6">Redibujos estando oculta</th><td>60 FPS</td><td>0 FPS</td><td>−100 %</td></tr>
+        </tbody>
+      </table></div>
+      <p data-i18n-html="metricsFoot">Medido en <code>--release</code> sobre Linux x86_64 con el perfil Balanceado. Repítelo en tu equipo con <code>cargo run --release --example render_demos</code>. <a href="https://github.com/Vasitos/chibi-companion/blob/main/docs/PERFORMANCE.md">Metodología completa</a>.</p>
+    </details>
+  </div>
+  <footer class="wrap foot">
+    <p class="foot-credit" data-i18n-html="footMade">Hecho con <span class="foot-heart" aria-hidden="true">♥</span> por <a class="foot-pill" href="https://vasitos.dev/" target="_blank" rel="noopener noreferrer">Vasitos</a></p>
+    <p data-i18n-html="footLicense">Chibi Companion es software libre con licencia <a href="https://github.com/Vasitos/chibi-companion/blob/main/LICENSE">MIT</a>. Se aceptan <a href="https://github.com/Vasitos/chibi-companion/blob/main/CONTRIBUTING.md">contribuciones</a> y personajes nuevos. <a href="https://github.com/Vasitos/chibi-companion">Código fuente</a>.</p>
+  </footer>
+</section>
+</main>
+</body>
+</html>
