@@ -1170,6 +1170,16 @@ impl eframe::App for StudioApp {
         } else {
             chibi_companion::theme::ThemeMotif::Default
         };
+        let motif_colors: Vec<String> = if self.cx.settings.use_character_theme {
+            self.cx
+                .active_character_theme
+                .as_ref()
+                .map(|t| t.particle_colors.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let animate_motif = self.was_focused && self.cx.settings.performance.particles_enabled;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1177,7 +1187,15 @@ impl eframe::App for StudioApp {
                     .inner_margin(egui::Margin::same(22)),
             )
             .show(ctx, |ui| {
-                widgets::paint_theme_motif(ui.painter(), ui.max_rect(), active_motif, &p);
+                widgets::paint_theme_motif(
+                    ctx,
+                    ui.painter(),
+                    ui.max_rect(),
+                    active_motif,
+                    &p,
+                    &motif_colors,
+                    animate_motif,
+                );
                 match self.view {
                     View::Gallery => self.gallery.ui(ui, &mut self.cx),
                     View::Extensions => self.extensions.ui(ui, &mut self.cx),

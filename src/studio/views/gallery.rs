@@ -120,23 +120,44 @@ impl Card {
             frame = frame.stroke(egui::Stroke::new(1.5_f32, color(p.accent)));
         }
         let inner_w = (width - 38.0).max(160.0);
+        let mut clicked_card = false;
         ui.allocate_ui_with_layout(
             egui::vec2(width, 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 ui.set_min_width(width);
                 ui.set_max_width(width);
-                frame.show(ui, |ui| {
+                let prepared = frame.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                     ui.set_min_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.vertical(|ui| {
                         ui.set_max_width(inner_w);
-                        self.contents(ui, cx, active, can_uninstall, inner_w);
-                    });
+                        self.contents(ui, cx, active, can_uninstall, inner_w)
+                    })
+                    .inner
                 });
+                let child_hovered = prepared.inner;
+                if !active && !cx.is_busy() && !child_hovered {
+                    let rect = prepared.response.rect;
+                    if ui.rect_contains_pointer(rect) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(14),
+                            egui::Stroke::new(1.5, color(p.accent).gamma_multiply(0.65)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if ui.input(|i| i.pointer.primary_clicked()) {
+                            clicked_card = true;
+                        }
+                    }
+                }
             },
         );
+        if clicked_card {
+            cx.activate(&self.entry.id, &self.manifest.name);
+        }
     }
 
     fn contents(
@@ -146,9 +167,10 @@ impl Card {
         active: bool,
         can_uninstall: bool,
         inner_w: f32,
-    ) {
+    ) -> bool {
         let p = cx.palette();
         let mut chosen = false;
+        let mut child_hovered = false;
         ui.vertical_centered(|ui| {
             let (rect, thumb) =
                 ui.allocate_exact_size(egui::Vec2::splat(THUMB), egui::Sense::click());
@@ -245,6 +267,7 @@ impl Card {
                     )
                     .on_hover_text(hidden_tip)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                child_hovered |= btn.hovered();
                 if btn.clicked() {
                     self.tags_expanded = true;
                 }
@@ -260,6 +283,7 @@ impl Card {
                         .corner_radius(egui::CornerRadius::same(10)),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                child_hovered |= btn.hovered();
                 if btn.clicked() {
                     self.tags_expanded = false;
                 }
@@ -279,7 +303,7 @@ impl Card {
                 .find(|s| s.id == current_skin)
                 .map(|s| s.name.as_str())
                 .unwrap_or_else(|| tr("Original"));
-            egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
+            let combo = egui::ComboBox::from_id_salt(format!("skin_{}", self.entry.id))
                 .width(inner_w.min(220.0))
                 .selected_text(format!("{}: {}", tr("Skin"), current_label))
                 .show_ui(ui, |ui| {
@@ -305,38 +329,44 @@ impl Card {
                         }
                     }
                 });
+            child_hovered |= combo.response.hovered() || combo.inner.is_some();
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 10.0;
             if active {
-                if ui.button(tr("Mostrar")).clicked() {
+                let btn = ui.button(tr("Mostrar"));
+                child_hovered |= btn.hovered();
+                if btn.clicked() {
                     cx.launch_companion();
                 }
             } else {
                 let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, tr("Activar")));
+                child_hovered |= button.inner.hovered();
                 chosen |= button.inner.clicked();
             }
             if chosen {
                 cx.activate(&self.entry.id, &self.manifest.name);
             }
-            if ui.button(tr("Editar")).clicked() {
+            let edit_btn = ui.button(tr("Editar"));
+            child_hovered |= edit_btn.hovered();
+            if edit_btn.clicked() {
                 cx.request = Some(Request::Edit(self.entry.clone()));
             }
-            let export = ui.add_enabled(!cx.is_busy(), egui::Button::new(tr("Exportar")));
-            if export
-                .on_hover_text(tr("Guardar como .chibipack para compartir"))
-                .clicked()
-            {
+            let export = ui
+                .add_enabled(!cx.is_busy(), egui::Button::new(tr("Exportar")))
+                .on_hover_text(tr("Guardar como .chibipack para compartir"));
+            child_hovered |= export.hovered();
+            if export.clicked() {
                 cx.export_dialog(&self.entry);
             }
-            if ui
+            let remove_btn = ui
                 .add_enabled(
                     can_uninstall && !cx.is_busy(),
                     egui::Button::new(tr("Quitar")),
                 )
-                .on_hover_text(tr("Desinstalar este personaje"))
-                .clicked()
-            {
+                .on_hover_text(tr("Desinstalar este personaje"));
+            child_hovered |= remove_btn.hovered();
+            if remove_btn.clicked() {
                 match chibipack::uninstall_character(&self.entry.id, &cx.characters_dir) {
                     Ok(()) => {
                         let removed_id = self.entry.id.clone();
@@ -361,6 +391,7 @@ impl Card {
                 }
             }
         });
+        child_hovered
     }
 }
 

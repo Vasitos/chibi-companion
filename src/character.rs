@@ -1674,7 +1674,7 @@ intro = ["Hello!"]
         let exported = crate::chibipack::export_chibipack(&dir, &pack_path)
             .expect("kiku should export to .chibipack");
         assert_eq!(exported.id, "kiku");
-        assert_eq!(exported.sprite_count, 48);
+        assert_eq!(exported.sprite_count, 69);
         let imported_dir = tmp_root.join("installed");
         fs::create_dir_all(&imported_dir).unwrap();
         let imported = crate::chibipack::import_chibipack(&pack_path, &imported_dir)

@@ -65,82 +65,133 @@ pub fn badge(ui: &mut Ui, text: &str, tint: Color32) -> Response {
         .response
 }
 
-/// Paints subtle, zero-allocation vector motif accents (petals, flowers, leaves, stars)
-/// inside a UI area when the active character theme declares a custom motif.
+/// Paints lightweight, zero-allocation vector motif accents (notched sakura petals,
+/// flowers, leaves, stars, hearts) across the Studio canvas inspired by Vasitos-Kiku-Ui.
+/// Uses zero cached textures/images; when `animate` is true and the window is focused,
+/// petals drift gently across the panel.
 pub fn paint_theme_motif(
+    ctx: &egui::Context,
     painter: &egui::Painter,
     rect: egui::Rect,
     motif: chibi_companion::theme::ThemeMotif,
     palette: &ThemePalette,
+    particle_colors: &[String],
+    animate: bool,
 ) {
-    use chibi_companion::theme::ThemeMotif;
-    if motif == ThemeMotif::Default {
+    use chibi_companion::theme::{parse_hex_rgb, ThemeMotif};
+    if motif == ThemeMotif::Default || rect.width() < 120.0 || rect.height() < 120.0 {
         return;
     }
-    let primary = color(palette.accent).gamma_multiply(0.14);
-    let secondary = color(palette.accent_hover).gamma_multiply(0.10);
-    let spots = [
-        (rect.right() - 28.0, rect.top() + 28.0, 14.0, -0.35_f32, primary),
-        (rect.right() - 62.0, rect.top() + 52.0, 9.5, 0.45_f32, secondary),
-        (rect.right() - 22.0, rect.top() + 74.0, 8.0, 0.9_f32, secondary),
-        (rect.left() + 26.0, rect.bottom() - 26.0, 12.0, 0.3_f32, primary),
-        (rect.left() + 56.0, rect.bottom() - 48.0, 8.5, -0.6_f32, secondary),
-    ];
-    for (cx, cy, size, rot, fill) in spots {
-        let center = egui::pos2(cx, cy);
+
+    let t = if animate {
+        ctx.input(|i| i.time) as f32
+    } else {
+        0.0
+    };
+    if animate {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+
+    let mut palette_rgb: Vec<[u8; 3]> = particle_colors
+        .iter()
+        .filter_map(|hex| parse_hex_rgb(hex))
+        .collect();
+    if palette_rgb.is_empty() {
+        palette_rgb.push(palette.accent);
+        palette_rgb.push(palette.accent_hover);
+    }
+
+    let w = rect.width();
+    let h = rect.height();
+    let count = 18usize;
+    for idx in 0..count {
+        let seed = (idx as f32) * 1.618_034;
+        let frac_x = (seed * 0.731).fract();
+        let frac_y = ((idx as f32 + 0.37) / count as f32 + (seed * 0.29).fract() * 0.15).fract();
+        let speed_y = 14.0 + (idx % 5) as f32 * 5.0;
+        let sway_amp = 14.0 + (idx % 4) as f32 * 6.0;
+        let sway_freq = 0.45 + (idx % 3) as f32 * 0.2;
+        let phase = seed * std::f32::consts::TAU;
+
+        let y = rect.top() + ((frac_y * (h + 40.0) + t * speed_y) % (h + 40.0)) - 20.0;
+        let x = rect.left() + frac_x * w + (phase + t * sway_freq).sin() * sway_amp;
+        let size = 9.0 + (idx % 5) as f32 * 2.6;
+        let rot = phase + t * (0.45 * if idx % 2 == 0 { 1.0 } else { -1.0 });
+        let flip = 0.62 + 0.38 * (phase + t * 1.1).sin().abs();
+
+        let base_rgb = palette_rgb[idx % palette_rgb.len()];
+        let alpha = 0.34 + (idx % 3) as f32 * 0.08;
+        let fill = color(base_rgb).gamma_multiply(alpha);
+        let stroke = Stroke::new(
+            0.9,
+            color(base_rgb).gamma_multiply((alpha * 0.75).min(0.45)),
+        );
+        let center = egui::pos2(x, y);
+
         match motif {
             ThemeMotif::Petals | ThemeMotif::Leaves => {
-                // Stylized 2-lobe petal / leaf diamond rotated around `center`
                 let (sin, cos) = rot.sin_cos();
-                let pt = |x: f32, y: f32| {
-                    egui::pos2(center.x + x * cos - y * sin, center.y + x * sin + y * cos)
+                let pt = |px: f32, py: f32| {
+                    let sy = py * flip;
+                    egui::pos2(center.x + px * cos - sy * sin, center.y + px * sin + sy * cos)
+                };
+                let notch = if motif == ThemeMotif::Petals {
+                    -size * 0.42
+                } else {
+                    -size * 0.98
                 };
                 let pts = vec![
-                    pt(0.0, size),
-                    pt(size * 0.65, size * 0.25),
-                    pt(size * 0.52, -size * 0.65),
-                    pt(0.0, if motif == ThemeMotif::Petals { -size * 0.35 } else { -size * 0.95 }),
-                    pt(-size * 0.52, -size * 0.65),
-                    pt(-size * 0.65, size * 0.25),
+                    pt(0.0, size * 0.92),
+                    pt(size * 0.56, size * 0.42),
+                    pt(size * 0.66, -size * 0.28),
+                    pt(size * 0.24, -size * 0.78),
+                    pt(0.0, notch),
+                    pt(-size * 0.24, -size * 0.78),
+                    pt(-size * 0.66, -size * 0.28),
+                    pt(-size * 0.56, size * 0.42),
                 ];
-                painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
             }
             ThemeMotif::Flowers => {
                 for i in 0..5 {
                     let a = rot + (i as f32) * std::f32::consts::TAU / 5.0;
                     let p = egui::pos2(
-                        center.x + a.cos() * size * 0.55,
-                        center.y + a.sin() * size * 0.55,
+                        center.x + a.cos() * size * 0.52,
+                        center.y + a.sin() * size * 0.52,
                     );
-                    painter.circle_filled(p, size * 0.42, fill);
+                    painter.circle_filled(p, size * 0.40, fill);
                 }
-                painter.circle_filled(center, size * 0.24, color(palette.bg).gamma_multiply(0.55));
+                painter.circle_filled(
+                    center,
+                    size * 0.24,
+                    Color32::from_rgba_unmultiplied(255, 240, 175, 110),
+                );
             }
             ThemeMotif::Stars | ThemeMotif::Sparkles => {
                 let mut pts = Vec::with_capacity(8);
                 for i in 0..8 {
                     let a = rot + (i as f32) * std::f32::consts::FRAC_PI_4;
-                    let r = if i % 2 == 0 { size } else { size * 0.32 };
+                    let r = if i % 2 == 0 { size } else { size * 0.34 };
                     pts.push(egui::pos2(center.x + a.cos() * r, center.y + a.sin() * r));
                 }
                 painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
             }
             ThemeMotif::Hearts => {
                 painter.circle_filled(
-                    egui::pos2(center.x - size * 0.32, center.y - size * 0.15),
-                    size * 0.38,
+                    egui::pos2(center.x - size * 0.30, center.y - size * 0.14),
+                    size * 0.36,
                     fill,
                 );
                 painter.circle_filled(
-                    egui::pos2(center.x + size * 0.32, center.y - size * 0.15),
-                    size * 0.38,
+                    egui::pos2(center.x + size * 0.30, center.y - size * 0.14),
+                    size * 0.36,
                     fill,
                 );
                 painter.add(egui::Shape::convex_polygon(
                     vec![
-                        egui::pos2(center.x - size * 0.68, center.y),
-                        egui::pos2(center.x + size * 0.68, center.y),
-                        egui::pos2(center.x, center.y + size * 0.78),
+                        egui::pos2(center.x - size * 0.64, center.y),
+                        egui::pos2(center.x + size * 0.64, center.y),
+                        egui::pos2(center.x, center.y + size * 0.74),
                     ],
                     fill,
                     Stroke::NONE,
