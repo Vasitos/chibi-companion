@@ -3,6 +3,7 @@ import { STATES } from './states.js';
 import { Chibi, PRESETS } from './chibi.js';
 import { buildToml, slug } from './toml.js';
 import { detectPlatform, downloadFor, latestRelease, PLATFORMS } from './release.js';
+import { LANGS, STRINGS, STATE_EVENTS, detectLang } from './i18n.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -22,8 +23,12 @@ const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* modo privado: no se recuerda */ } },
 };
+let lang = LANGS.includes(store.get('chibi-lang')) ? store.get('chibi-lang') : detectLang(navigator);
+const t = () => STRINGS[lang];
+const onLangChange = [];
+const ES_DOCS_PANELS = Object.fromEntries($$('[role=tabpanel]').map((p) => [p.id, p.innerHTML]));
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const comma = (n, digits) => n.toLocaleString('es', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const comma = (n, digits) => n.toLocaleString(lang, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const sprite = (id, file) => `./assets/characters/${id}/${file}.webp`;
 /** Marca con aria-pressed el botón elegido de un grupo. */
 const press = (buttons, active) => buttons.forEach((b) => b.setAttribute('aria-pressed', b === active));
@@ -172,8 +177,8 @@ function fitName() {
 
 function updateLandNote(id) {
   $('#land-note').textContent = CHARACTERS[id].phrases.hard_land
-    ? 'A partir de 120 px, aterriza en cuclillas y se queja.'
-    : `${CHARACTERS[id].name} cae con rebote normal. Prueba con Akali para ver el aterrizaje ninja.`;
+    ? t().landHard
+    : t().landSoft(CHARACTERS[id].name);
 }
 
 async function setCharacter(id) {
@@ -271,10 +276,10 @@ $('#eq').append(...Array.from({ length: 22 }, (_, i) => {
 
 const done = (key) => $(`[data-try="${key}"]`).classList.add('is-done');
 const readout = $('#readout');
-chibi.addEventListener('height', (e) => { if (section?.id === 'fisica') readout.textContent = `Altura: ${e.detail} px`; });
+chibi.addEventListener('height', (e) => { if (section?.id === 'fisica') readout.textContent = t().readoutHeight(e.detail); });
 chibi.addEventListener('land', (e) => {
   if (e.detail >= 120) done('land');
-  readout.textContent = `Cayó desde ${e.detail} px${e.detail >= 120 ? ', caída alta.' : '. Súbela un poco más: hacen falta 120.'}`;
+  readout.textContent = e.detail >= 120 ? t().readoutLandHigh(e.detail) : t().readoutLandLow(e.detail);
 });
 chibi.addEventListener('dance', () => done('dance'));
 chibi.addEventListener('pet', () => done('pet'));
@@ -349,19 +354,20 @@ function toggleClock() {
   renderClock();
 }
 function renderClock() {
+  const s = t();
   const watch = clock.mode === 'stopwatch';
   const text = mmss(watch ? Math.floor(clock.up) : clock.left);
-  const name = watch ? 'Cronómetro' : clock.mode === 'timer' ? 'Temporizador' : clock.phase === 'focus' ? 'Enfoque' : 'Descanso';
+  const name = watch ? s.modeStopwatch : clock.mode === 'timer' ? s.modeTimer : clock.phase === 'focus' ? s.phaseFocus : s.phaseRest;
   const idle = watch ? clock.up === 0 : clock.left === clock.total;
   const progress = watch ? ((clock.up % 60) / 60) * 100 : (clock.left / clock.total) * 100;
   $('#time').textContent = text;
-  $('#phase').textContent = clock.running || idle ? name : `${name}, en pausa`;
-  $('#toggle').textContent = clock.running ? 'Pausar' : idle ? 'Iniciar' : 'Reanudar';
+  $('#phase').textContent = clock.running || idle ? name : s.phaseSuffixPaused(name);
+  $('#toggle').textContent = clock.running ? s.btnPause : idle ? s.btnStart : s.btnResume;
   $('#clock').classList.toggle('is-stopwatch', watch);
   for (const n of [$('#clock'), $('#hud')]) n.style.setProperty('--p', progress);
   $('#clock').style.setProperty('--a', `${progress * 3.6}deg`);
   $('#hud-time').textContent = text;
-  $('#hud-phase').textContent = (clock.running || idle ? name : 'En pausa').toUpperCase();
+  $('#hud-phase').textContent = (clock.running || idle ? name : s.phasePaused).toUpperCase();
   renderHud();
 }
 function renderHud() { $('#hud').hidden = !(clock.running || (section?.id === 'estudio' && innerWidth > 820)); }
@@ -398,7 +404,7 @@ $('#custom').addEventListener('submit', (e) => {
   const m = input.value.trim().match(/^(\d{1,3})(?::([0-5]\d))?$/);
   const secs = m ? Number(m[1]) * 60 + Number(m[2] ?? 0) : 0;
   const ok = secs > 0 && secs <= 180 * 60;
-  $('#custom-error').textContent = ok ? '' : 'Escribe minutos (7) o MM:SS (7:30), hasta 180 minutos.';
+  $('#custom-error').textContent = ok ? '' : t().customError;
   input.setAttribute('aria-invalid', !ok);
   if (!ok) return input.focus();
   clock.timer = secs;
@@ -452,7 +458,7 @@ for (const [id, name] of Object.entries(THEMES)) {
   }
   const card = el('label', {},
     el('input', { type: 'radio', name: 'theme', value: id }),
-    el('span', { className: 'mini', textContent: '¡Hola!' }), dots, el('b', {}, name, icon('check')));
+    el('span', { className: 'mini', textContent: t().paletteMini }), dots, el('b', {}, el('span', { textContent: name }), icon('check')));
   card.dataset.theme = id;
   palettes.append(card);
   const quick = el('button', { type: 'button', title: name });
@@ -461,6 +467,19 @@ for (const [id, name] of Object.entries(THEMES)) {
   quick.addEventListener('click', () => setTheme(id, quick));
   $('#start-themes').append(quick);
 }
+onLangChange.push(() => {
+  for (const card of $$('#palettes label')) {
+    const id = card.dataset.theme;
+    const name = t().themes[id] ?? THEMES[id];
+    $('.mini', card).textContent = t().paletteMini;
+    $('b span', card).textContent = name;
+  }
+  for (const b of $$('#start-themes button')) {
+    const name = t().themes[b.dataset.theme] ?? THEMES[b.dataset.theme];
+    b.title = name;
+    b.setAttribute('aria-label', name);
+  }
+});
 palettes.addEventListener('change', (e) => setTheme(e.target.value, e.target.closest('label')));
 setTheme(root.dataset.theme in THEMES ? root.dataset.theme : 'dark');
 
@@ -477,15 +496,13 @@ setTheme(root.dataset.theme in THEMES ? root.dataset.theme : 'dark');
     else if (n >= 4 && n < 12) cell.className = 'in-lru'; // las 8 últimas de 12 poses
     cells.append(cell);
   }
-  const RAM = {
-    before: [54, 'Línea base: 54 imágenes de 512×512', 'Cada casilla es una imagen decodificada en RAM, a 1 MiB por imagen.'],
-    start: [0.33, '−99,4 % frente a la línea base', 'Solo queda la pose de reposo, decodificada a 292×292 porque se muestra a 195 px. El resto se lee cuando hace falta.'],
-    lru: [2.93, '−94,6 % frente a la línea base', 'La pose de reposo más las 8 últimas usadas. Al pedir otra, sale la que lleva más tiempo sin usarse. El volteo ya no ocupa memoria.'],
-  };
+  const RAM_VALUES = { before: 54, start: 0.33, lru: 2.93 };
   const buttons = $$('#ram-modes button');
-  let shown = 54, frame;
+  let shown = 54, frame, ramMode = 'before';
   const show = (mode) => {
-    const [value, delta, note] = RAM[mode];
+    ramMode = mode;
+    const value = RAM_VALUES[mode];
+    const [delta, note] = t().ramInfo[mode];
     cells.dataset.ram = mode;
     press(buttons, buttons.find((b) => b.dataset.ram === mode));
     $('#ram-delta').textContent = delta;
@@ -493,10 +510,10 @@ setTheme(root.dataset.theme in THEMES ? root.dataset.theme : 'dark');
     cancelAnimationFrame(frame);
     const from = shown, t0 = performance.now();
     const count = (now) => {
-      const t = reduced.matches ? 1 : Math.min(1, Math.max(0, now - t0) / 700);
-      shown = t === 1 ? value : from + (value - from) * (1 - (1 - t) ** 4);
+      const p = reduced.matches ? 1 : Math.min(1, Math.max(0, now - t0) / 700);
+      shown = p === 1 ? value : from + (value - from) * (1 - (1 - p) ** 4);
       $('#ram-value').textContent = comma(shown, 2);
-      if (t < 1) frame = requestAnimationFrame(count);
+      if (p < 1) frame = requestAnimationFrame(count);
     };
     count(t0);
   };
@@ -509,16 +526,13 @@ setTheme(root.dataset.theme in THEMES ? root.dataset.theme : 'dark');
   }, { threshold: 0.6 });
   io.observe(cells);
 
-  const FACTS = {
-    eco: 'Eco: sprites de hasta 256 px, 4 en caché, sin partículas ni animaciones de varios cuadros. Mira tu actividad cada 3 s.',
-    balanceado: 'Balanceado: sprites de hasta 512 px, 8 en caché, con partículas y animaciones. Mira tu actividad cada 1,2 s. Es el perfil de fábrica.',
-    fluido: 'Fluido: sprites de hasta 512 px, 12 en caché, con partículas y animaciones. Mira tu actividad cada 0,8 s.',
-  };
   const presetButtons = $$('#perf-presets button');
+  let activePreset = 'balanceado';
   const setPreset = (name) => {
+    activePreset = name;
     chibi.preset = name;
     press(presetButtons, presetButtons.find((b) => b.dataset.preset === name));
-    $('#preset-facts').textContent = FACTS[name];
+    $('#preset-facts').textContent = t().presetFacts[name];
     for (const b of $$('[data-fps]')) {
       const fps = PRESETS[name][b.dataset.fps] ?? 0;
       const lane = b.previousElementSibling;
@@ -529,6 +543,13 @@ setTheme(root.dataset.theme in THEMES ? root.dataset.theme : 'dark');
   };
   for (const b of presetButtons) b.addEventListener('click', () => setPreset(b.dataset.preset));
   setPreset('balanceado');
+  onLangChange.push(() => {
+    const [delta, note] = t().ramInfo[ramMode];
+    $('#ram-delta').textContent = delta;
+    $('#ram-note').textContent = note;
+    $('#ram-value').textContent = comma(RAM_VALUES[ramMode], 2);
+    $('#preset-facts').textContent = t().presetFacts[activePreset];
+  });
   let lastPaint = 0;
   chibi.addEventListener('fps', (e) => {
     const now = performance.now();
@@ -547,12 +568,13 @@ function renderStates() {
   const cardFor = (s) => {
     const own = c.own.includes(s.key);
     const file = c.sprites[s.key];
+    const eventText = STATE_EVENTS[lang]?.[s.key] ?? s.event;
     $('#state-card').replaceChildren(
-      el('img', { src: sprite(chibi.id, file), alt: `${c.name}, pose ${file}`, width: 210, height: 210 }),
+      el('img', { src: sprite(chibi.id, file), alt: `${c.name}, ${file}`, width: 210, height: 210 }),
       el('b', { textContent: s.key }),
-      el('p', { textContent: `${s.event}.` }),
-      el('p', { textContent: s.fallback.length ? `Si falta, usa ${s.fallback.join(' y luego ')}.` : 'Obligatoria.' }),
-      el('p', { textContent: own ? '' : `${c.name} no la tiene: se ve ${file}.` }),
+      el('p', { textContent: `${eventText}.` }),
+      el('p', { textContent: s.fallback.length ? t().stateFallback(s.fallback) : t().stateRequired }),
+      el('p', { textContent: own ? '' : t().stateMissing(c.name, file) }),
     );
   };
   stateGrid.replaceChildren(...STATES.map((s) => {
@@ -595,14 +617,17 @@ async function copy(text, button) {
   const label = button.dataset.label ??= button.textContent;
   try {
     await navigator.clipboard.writeText(text);
-    button.textContent = 'Copiado';
+    button.textContent = t().copied;
   } catch {
-    button.textContent = 'No se pudo copiar: selecciona el texto';
+    button.textContent = t().copyFailed;
   }
   clearTimeout(button.timer);
   button.timer = setTimeout(() => { button.textContent = label; }, 2200);
 }
-for (const b of $$('[data-copy]')) b.addEventListener('click', () => copy($(`#${b.dataset.copy}`).textContent, b));
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-copy]');
+  if (b) copy($(`#${b.dataset.copy}`).textContent, b);
+});
 
 {
   const form = $('#maker');
@@ -694,7 +719,6 @@ for (const b of $$('[data-copy]')) b.addEventListener('click', () => copy($(`#${
   const fileName = (url) => decodeURIComponent(url.split('/').pop());
   const ext = (url) => url.match(/\.(pkg\.tar\.zst|\w+)$/)[0];
 
-  const FAILED = 'No pudimos preparar la descarga. Revisa tu conexión y recarga la página.';
   let release = null;
   let chosen = Boolean(detected);
   let distro = 'ubuntu';
@@ -704,23 +728,44 @@ for (const b of $$('[data-copy]')) b.addEventListener('click', () => copy($(`#${
   function paintChoice() {
     $('#distro').hidden = picker.value !== 'linux';
     for (const b of distros) b.setAttribute('aria-pressed', String(b.dataset.distro === distro));
-    if (!release || !chosen) return; // al llegar la versión se aplica la elección
+    if (!release || !chosen) {
+      if (!chosen) {
+        label.textContent = t().ctaMobile;
+        note.textContent = t().ctaNoteMobile;
+      }
+      return;
+    }
     const url = downloadFor(platform(), release.assets);
-    label.textContent = `Descargar última versión (${release.version})`;
+    label.textContent = t().ctaVersion(release.version);
     cta.href = url ?? '#descargar';
-    note.textContent = url ? fileName(url) : 'Esta versión aún no incluye un instalador para ese sistema.';
+    note.textContent = url ? fileName(url) : t().ctaNoteUnavailable;
+  }
+
+  function renderReleaseGrid() {
+    if (!release) return;
+    paintChoice();
+    for (const name of Object.keys(PLATFORMS)) {
+      const list = $(`.dl [data-platform="${name}"]`);
+      const url = downloadFor(name, release.assets);
+      const text = url && (list.closest('[data-os=linux]') ? ext(url) : t().dlBtn(ext(url)));
+      list.replaceChildren(el('li', {}, url
+        ? el('a', { href: url, title: fileName(url) }, el('span', { textContent: text }))
+        : el('p', { textContent: t().dlUnavailable })));
+    }
+    if (release.assets.sha256sums) {
+      $('#sums').href = release.assets.sha256sums;
+      $('#sums-line').hidden = false;
+    }
+    $('#dl-status').textContent = t().dlStatusReady(release.version);
   }
 
   if (detected) {
     if (detected in { windows: 1, macos: 1 }) picker.value = detected;
     else { picker.value = 'linux'; distro = detected; }
     $(`.dl [data-platform="${detected}"]`).closest('article').classList.add('is-yours');
-  } else {
-    // Un teléfono no puede instalarla: se le enseñan las opciones para su computadora.
-    label.textContent = 'Ver descargas para tu computadora';
-    note.textContent = 'Funciona en Windows, macOS y Linux.';
   }
   paintChoice();
+  onLangChange.push(() => (release ? renderReleaseGrid() : paintChoice()));
 
   picker.addEventListener('change', () => { chosen = true; paintChoice(); });
   for (const b of distros) b.addEventListener('click', () => { distro = b.dataset.distro; paintChoice(); });
@@ -729,67 +774,103 @@ for (const b of $$('[data-copy]')) b.addEventListener('click', () => copy($(`#${
   document.addEventListener('click', async (e) => {
     const link = e.target.closest('#cta, .dl a');
     if (!link) return;
-    const started = (url) => say(`Descargando ${fileName(url)}. Al terminar, ${url.endsWith('.zip') ? 'descomprímelo y abre ChibiCompanion' : 'ábrelo desde tu carpeta de descargas'}.`);
+    const started = (url) => say(url.endsWith('.zip') ? t().dlStatusStartedZip(fileName(url)) : t().dlStatusStartedBin(fileName(url)));
     if (!link.hash) return started(link.href);
     if (link === cta && (release || !chosen)) return; // sin archivo que bajar, lleva a la sección
     e.preventDefault();
     const wanted = link.closest('[data-platform]')?.dataset.platform ?? platform();
-    say('Preparando tu descarga…');
-    try { await ready; } catch { return say(FAILED); }
+    say(t().dlStatusPrep);
+    try { await ready; } catch { return say(t().dlStatusFail); }
     const url = downloadFor(wanted, release.assets);
-    if (!url) return say('Esta versión aún no incluye un instalador para ese sistema.');
+    if (!url) return say(t().ctaNoteUnavailable);
     started(url);
     location.href = url;
   });
 
   const ready = latestRelease().then((latest) => {
     release = latest;
-    paintChoice();
-    for (const name of Object.keys(PLATFORMS)) {
-      const list = $(`.dl [data-platform="${name}"]`);
-      const url = downloadFor(name, release.assets);
-      const text = url && (list.closest('[data-os=linux]') ? ext(url) : `Descargar ${ext(url)}`);
-      list.replaceChildren(el('li', {}, url
-        ? el('a', { href: url, title: `Descargar ${fileName(url)}` }, el('span', { textContent: text }))
-        : el('p', { textContent: 'Aún no disponible en esta versión.' })));
-    }
-    if (release.assets.sha256sums) {
-      $('#sums').href = release.assets.sha256sums;
-      $('#sums-line').hidden = false;
-    }
-    $('#dl-status').textContent = `Versión ${release.version}. Elige tu sistema y se descarga al momento.`;
+    renderReleaseGrid();
   });
-  ready.catch(() => say(FAILED));
+  ready.catch(() => say(t().dlStatusFail));
 }
 
-/* ================= Barra de tareas ================= */
+/* ================= Barra de tareas e idioma ================= */
 
-$('.start-links').append(...$$('#apps a, .bar-get').map((a) => a.cloneNode(true)));
+function syncStartLinks() {
+  $('.start-links').replaceChildren(...$$('#apps a, .bar-get').map((a) => a.cloneNode(true)));
+}
+syncStartLinks();
 $('.start-links').addEventListener('click', () => $('#start').hidePopover());
 
 function setDocked(docked) {
   chibi.setHidden(docked);
   const dock = $('#dock');
-  const action = docked ? 'Mostrar' : 'Ocultar';
+  const action = docked ? t().dockShow : t().dockHide;
   dock.classList.toggle('is-docked', docked);
-  dock.setAttribute('aria-label', `${action} la chibi`);
+  dock.setAttribute('aria-label', action);
   $('#dock-label').textContent = action;
   store.set('chibi-docked', docked ? '1' : '');
 }
 function showChibi() { if (chibi.hidden) setDocked(false); }
 $('#dock').addEventListener('click', () => setDocked(!chibi.hidden));
 
-const tellTime = () => { $('#now').textContent = new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }); };
+const tellTime = () => { $('#now').textContent = new Date().toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' }); };
 tellTime();
 setInterval(tellTime, 10000);
+
+function setLang(next, persist = true) {
+  if (!LANGS.includes(next)) return;
+  lang = next;
+  if (persist) store.set('chibi-lang', next);
+  const s = t();
+  document.documentElement.lang = next;
+  document.title = s.metaTitle;
+  const desc = $('meta[name="description"]');
+  if (desc) desc.content = s.metaDesc;
+  for (const n of $$('[data-i18n]')) {
+    const val = s[n.dataset.i18n];
+    if (typeof val === 'string') {
+      n.textContent = val;
+      if (n.dataset.label) delete n.dataset.label;
+    }
+  }
+  for (const n of $$('[data-i18n-html]')) {
+    const val = s[n.dataset.i18nHtml];
+    if (typeof val === 'string') n.innerHTML = val;
+  }
+  for (const n of $$('[data-i18n-ph]')) {
+    const val = s[n.dataset.i18nPh];
+    if (typeof val === 'string') n.placeholder = val;
+  }
+  for (const n of $$('[data-i18n-aria]')) {
+    const val = s[n.dataset.i18nAria];
+    if (typeof val === 'string') n.setAttribute('aria-label', val);
+  }
+  const panels = s.docsPanels ?? ES_DOCS_PANELS;
+  for (const [id, html] of Object.entries(panels)) {
+    const panel = $(`#${id}`);
+    if (panel) panel.innerHTML = html;
+  }
+  for (const b of $$('[data-lang]')) b.setAttribute('aria-pressed', String(b.dataset.lang === next));
+  syncStartLinks();
+  renderClock();
+  updateLandNote(chibi.id);
+  renderStates();
+  setDocked(chibi.hidden);
+  tellTime();
+  for (const fn of onLangChange) fn();
+}
+
+for (const b of $$('[data-lang]')) {
+  b.addEventListener('click', () => setLang(b.dataset.lang, true));
+}
 
 /* ================= Arranque ================= */
 
 setClockMode('pomodoro');
 paintName(chibi.id);
 $('#dock img').src = sprite(chibi.id, 'idle');
-updateLandNote(chibi.id);
-renderStates();
+setLang(lang, false);
 if (store.get('chibi-docked')) setDocked(true);
 await chibi.setCharacter(chibi.id);
 await document.fonts.ready;

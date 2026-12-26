@@ -480,5 +480,9 @@ kbd { display: inline-block; min-width: 28px; padding: 1px 8px; text-align: cent
 .foot-heart { color: var(--accent); font-size: 1.05em; line-height: 1; }
 .foot-pill { display: inline-flex; align-items: center; padding: .24rem .82rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--accent); font-weight: 600; text-decoration: none; transition: border-color .18s ease, background-color .18s ease, transform .18s ease; }
 .foot-pill:hover, .foot-pill:focus-visible { border-color: var(--accent); background: var(--hover); transform: translateY(-1px); text-decoration: none; }
+.lang-switch { flex-wrap: nowrap; gap: 2px; padding: 3px; border: 1px solid var(--border); }
+.lang-switch button, .start-langs button { min-height: 36px; padding: 4px 11px; font-size: .88rem; }
+.start-langs { margin-top: 6px; width: 100%; justify-content: space-between; }
+.start-langs button { flex: 1; }
 
 @media (forced-colors: active) { .palettes i, .start-themes button { forced-color-adjust: none; } }

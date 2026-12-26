@@ -17,11 +17,11 @@
 <link rel="preload" href="./assets/fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="./css/themes.css">
 <link rel="stylesheet" href="./css/site.css">
-<script>try { const t = localStorage.getItem('chibi-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
+<script>try { const t = localStorage.getItem('chibi-theme'); if (t) document.documentElement.dataset.theme = t; const l = localStorage.getItem('chibi-lang'); if (l) document.documentElement.lang = l; } catch {}</script>
 <script type="module" src="./js/app.js"></script>
 </head>
 <body>
-<a class="skip" href="#contenido">Saltar al contenido</a>
+<a class="skip" href="#contenido" data-i18n="skip">Saltar al contenido</a>
 
 <svg width="0" height="0" class="defs" aria-hidden="true" focusable="false">
   <symbol id="i-heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21S3 14.6 3 8.4A4.9 4.9 0 0 1 12 6a4.9 4.9 0 0 1 9 2.4C21 14.6 12 21 12 21Z"/></symbol>
@@ -48,13 +48,18 @@
   <p class="hero-name" id="hero-name" aria-hidden="true">CHIBI</p>
   <header class="hero-top">
     <a class="logo" href="#inicio"><img src="./assets/icon.png" width="40" height="40" alt="">Chibi Companion</a>
+    <div class="lang-switch seg" id="lang-switch" role="group" data-i18n-aria="langLabel" aria-label="Idioma">
+      <button type="button" data-lang="es" aria-pressed="true">ES</button>
+      <button type="button" data-lang="en" aria-pressed="false">EN</button>
+      <button type="button" data-lang="ja" aria-pressed="false">日本語</button>
+    </div>
   </header>
   <div class="hero-copy">
-    <h1>Una chibi que vive en tu barra de tareas</h1>
-    <p class="lead">Se pone audífonos cuando suena tu música, estudia mientras programas y se queja si la sueltas desde muy alto. Es gratis, está escrita en Rust y corre en Windows, macOS y Linux.</p>
+    <h1 data-i18n="heroTitle">Una chibi que vive en tu barra de tareas</h1>
+    <p class="lead" data-i18n="heroLead">Se pone audífonos cuando suena tu música, estudia mientras programas y se queja si la sueltas desde muy alto. Es gratis, está escrita en Rust y corre en Windows, macOS y Linux.</p>
     <div class="get">
-      <a class="cta" id="cta" href="#descargar"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="cta-label">Descargar última versión</span></a>
-      <label class="picker"><span class="vh">Sistema operativo</span>
+      <a class="cta" id="cta" href="#descargar"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="cta-label" data-i18n="ctaDefault">Descargar última versión</span></a>
+      <label class="picker"><span class="vh" data-i18n="osLabel">Sistema operativo</span>
         <select id="platform">
           <option value="windows">Windows</option>
           <option value="macos">macOS</option>
@@ -62,15 +67,15 @@
         </select>
       </label>
     </div>
-    <div class="seg" id="distro" role="group" aria-label="Distribución de Linux" hidden>
+    <div class="seg" id="distro" role="group" data-i18n-aria="distroLabel" aria-label="Distribución de Linux" hidden>
       <button type="button" data-distro="ubuntu" aria-pressed="true">Ubuntu / Debian</button>
       <button type="button" data-distro="fedora" aria-pressed="false">Fedora</button>
       <button type="button" data-distro="arch" aria-pressed="false">Arch</button>
     </div>
-    <p class="get-note" id="cta-note" role="status">Se descarga directo, sin cuentas ni formularios.</p>
+    <p class="get-note" id="cta-note" role="status" data-i18n="ctaNoteDefault">Se descarga directo, sin cuentas ni formularios.</p>
   </div>
   <fieldset class="cast" id="cast">
-    <legend>Elige quién te acompaña</legend>
+    <legend data-i18n="castLegend">Elige quién te acompaña</legend>
   </fieldset>
   <div class="hero-stage" data-anchor aria-hidden="true"></div>
 </section>
@@ -80,33 +85,33 @@
   <div class="scene-pin">
     <div class="wrap scene-grid">
       <div class="scene-text">
-        <h2>Nota lo que haces y se suma</h2>
-        <div class="acts" id="acts" role="group" aria-label="Probar una actividad">
-          <button type="button" data-act="gaming" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-game"/></svg>Jugar</button>
-          <button type="button" data-act="music" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>Música</button>
-          <button type="button" data-act="study" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Estudiar</button>
-          <button type="button" data-act="popcorn" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Ver series</button>
-          <button type="button" data-act="peek" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Chatear</button>
+        <h2 data-i18n="actTitle">Nota lo que haces y se suma</h2>
+        <div class="acts" id="acts" role="group" data-i18n-aria="actGroup" aria-label="Probar una actividad">
+          <button type="button" data-act="gaming" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-game"/></svg><span data-i18n="actGaming">Jugar</span></button>
+          <button type="button" data-act="music" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="actMusic">Música</span></button>
+          <button type="button" data-act="study" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span data-i18n="actStudy">Estudiar</span></button>
+          <button type="button" data-act="popcorn" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span data-i18n="actPopcorn">Ver series</span></button>
+          <button type="button" data-act="peek" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><span data-i18n="actPeek">Chatear</span></button>
         </div>
         <div class="act-notes">
-          <p data-act-note="gaming">Reconoce juegos conocidos y sesiones a pantalla completa. Solo mira qué ventana está activa: no inyecta código ni lee la memoria del juego, así que convive con los anti-cheat.</p>
-          <p data-act-note="music" hidden>Detecta Spotify, YouTube Music, Apple Music, Tidal o Deezer y se pone los audífonos en silencio. Sin burbujas de texto que te distraigan.</p>
-          <p data-act-note="study" hidden>Con un editor de código, un PDF o un documento abierto, saca su cuaderno y alterna entre concentrarse y curiosear.</p>
-          <p data-act-note="popcorn" hidden>Si estás viendo una serie, anime o un video en el navegador, no lo confunde con música: se sienta a comer palomitas contigo.</p>
-          <p data-act-note="peek" hidden>Cuando escribes en WhatsApp, Discord o Telegram, se asoma a espiar. Hazle clic mientras espía y verás el susto.</p>
+          <p data-act-note="gaming" data-i18n="actNoteGaming">Reconoce juegos conocidos y sesiones a pantalla completa. Solo mira qué ventana está activa: no inyecta código ni lee la memoria del juego, así que convive con los anti-cheat.</p>
+          <p data-act-note="music" data-i18n="actNoteMusic" hidden>Detecta Spotify, YouTube Music, Apple Music, Tidal o Deezer y se pone los audífonos en silencio. Sin burbujas de texto que te distraigan.</p>
+          <p data-act-note="study" data-i18n="actNoteStudy" hidden>Con un editor de código, un PDF o un documento abierto, saca su cuaderno y alterna entre concentrarse y curiosear.</p>
+          <p data-act-note="popcorn" data-i18n="actNotePopcorn" hidden>Si estás viendo una serie, anime o un video en el navegador, no lo confunde con música: se sienta a comer palomitas contigo.</p>
+          <p data-act-note="peek" data-i18n="actNotePeek" hidden>Cuando escribes en WhatsApp, Discord o Telegram, se asoma a espiar. Hazle clic mientras espía y verás el susto.</p>
         </div>
       </div>
 
       <div class="screens" aria-hidden="true">
         <div class="window" data-screen="gaming">
-          <div class="bar"><i></i><i></i><i></i><span>Partida a pantalla completa</span></div>
+          <div class="bar"><i></i><i></i><i></i><span data-i18n="winGaming">Partida a pantalla completa</span></div>
           <canvas id="snake" width="640" height="400"></canvas>
         </div>
         <div class="window" data-screen="music" hidden>
-          <div class="bar"><i></i><i></i><i></i><span>Reproductor de música</span></div>
+          <div class="bar"><i></i><i></i><i></i><span data-i18n="winMusic">Reproductor de música</span></div>
           <div class="player">
             <div class="disc"><img src="./assets/characters/rias/music.webp" alt="" width="220" height="220" loading="lazy"></div>
-            <div class="track"><b>Lo-fi para compilar</b><span>Lista de reproducción</span>
+            <div class="track"><b data-i18n="trackTitle">Lo-fi para compilar</b><span data-i18n="trackSub">Lista de reproducción</span>
               <div class="eq" id="eq"></div>
               <div class="seek"><i></i></div>
             </div>
@@ -128,19 +133,19 @@
 <span>}</span></code></pre>
         </div>
         <div class="window" data-screen="popcorn" hidden>
-          <div class="bar"><i></i><i></i><i></i><span>Episodio 7</span></div>
+          <div class="bar"><i></i><i></i><i></i><span data-i18n="winPopcorn">Episodio 7</span></div>
           <div class="video">
             <picture><source media="(prefers-reduced-motion: reduce)" srcset="./assets/demos/drx-akali-showcase.webp"><img src="./assets/demos/drx-akali-showcase.gif" alt="" width="360" height="304" loading="lazy"></picture>
             <div class="seek"><i></i></div>
           </div>
         </div>
         <div class="window" data-screen="peek" hidden>
-          <div class="bar"><i></i><i></i><i></i><span>Chat</span></div>
+          <div class="bar"><i></i><i></i><i></i><span data-i18n="winChat">Chat</span></div>
           <div class="chat">
-            <p>¿Ya instalaste la mascota?</p>
-            <p class="me">Sí, está parada en mi barra de tareas</p>
-            <p>¿Y qué hace?</p>
-            <p class="me">Ahora mismo creo que está leyendo esto</p>
+            <p data-i18n="chat1">¿Ya instalaste la mascota?</p>
+            <p class="me" data-i18n="chat2">Sí, está parada en mi barra de tareas</p>
+            <p data-i18n="chat3">¿Y qué hace?</p>
+            <p class="me" data-i18n="chat4">Ahora mismo creo que está leyendo esto</p>
             <p class="typing"><i></i><i></i><i></i></p>
           </div>
         </div>
@@ -153,17 +158,17 @@
 <section id="fisica" class="play" data-section>
   <div class="wrap play-grid">
     <div class="play-text">
-      <h2>Tócala. Tiene peso.</h2>
-      <p class="lead">Es la misma física de la app: cae a 1650&nbsp;px/s², se balancea como péndulo cuando la arrastras y rebota al llegar al suelo.</p>
+      <h2 data-i18n="playTitle">Tócala. Tiene peso.</h2>
+      <p class="lead" data-i18n="playLead">Es la misma física de la app: cae a 1650&nbsp;px/s², se balancea como péndulo cuando la arrastras y rebota al llegar al suelo.</p>
       <ol class="tries" id="tries">
-        <li data-try="click"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b>Haz clic sobre ella</b><span>Salta de alegría. Si insistes seis veces, se enoja.</span></div><button type="button" class="soft" data-do="click">Clic</button></li>
-        <li data-try="dance"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b>Haz doble clic</b><span>Baila con una animación de varios cuadros.</span></div><button type="button" class="soft" data-do="dance">Bailar</button></li>
-        <li data-try="pet"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b>Acaríciale la cabeza</b><span>Mueve el cursor de lado a lado, sin pulsar.</span></div><button type="button" class="soft" data-do="pet">Acariciar</button></li>
-        <li data-try="land"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b>Suéltala desde lo alto</b><span id="land-note">A partir de 120&nbsp;px, Akali aterriza en cuclillas y se queja.</span></div><button type="button" class="soft" data-do="drop">Soltar</button></li>
+        <li data-try="click"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryClickTitle">Haz clic sobre ella</b><span data-i18n="tryClickSub">Salta de alegría. Si insistes seis veces, se enoja.</span></div><button type="button" class="soft" data-do="click" data-i18n="tryClickBtn">Clic</button></li>
+        <li data-try="dance"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryDanceTitle">Haz doble clic</b><span data-i18n="tryDanceSub">Baila con una animación de varios cuadros.</span></div><button type="button" class="soft" data-do="dance" data-i18n="tryDanceBtn">Bailar</button></li>
+        <li data-try="pet"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryPetTitle">Acaríciale la cabeza</b><span data-i18n="tryPetSub">Mueve el cursor de lado a lado, sin pulsar.</span></div><button type="button" class="soft" data-do="pet" data-i18n="tryPetBtn">Acariciar</button></li>
+        <li data-try="land"><span class="tick" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span><div><b data-i18n="tryLandTitle">Suéltala desde lo alto</b><span id="land-note">A partir de 120&nbsp;px, Akali aterriza en cuclillas y se queja.</span></div><button type="button" class="soft" data-do="drop" data-i18n="tryLandBtn">Soltar</button></li>
       </ol>
-      <p class="readout" id="readout" role="status">Arrástrala hacia arriba para medir la caída.</p>
-      <div class="poses" role="group" aria-label="Más gestos">
-        <button type="button" data-pose="wave">Saludar</button><button type="button" data-pose="wink">Guiño</button><button type="button" data-pose="jump">Saltar</button><button type="button" data-pose="pout">Puchero</button><button type="button" data-pose="snack">Merienda</button><button type="button" data-pose="drinking">Té</button><button type="button" data-pose="sleep">Siesta</button>
+      <p class="readout" id="readout" role="status" data-i18n="readoutDefault">Arrástrala hacia arriba para medir la caída.</p>
+      <div class="poses" role="group" data-i18n-aria="posesGroup" aria-label="Más gestos">
+        <button type="button" data-pose="wave" data-i18n="poseWave">Saludar</button><button type="button" data-pose="wink" data-i18n="poseWink">Guiño</button><button type="button" data-pose="jump" data-i18n="poseJump">Saltar</button><button type="button" data-pose="pout" data-i18n="posePout">Puchero</button><button type="button" data-pose="snack" data-i18n="poseSnack">Merienda</button><button type="button" data-pose="drinking" data-i18n="poseDrink">Té</button><button type="button" data-pose="sleep" data-i18n="poseSleep">Siesta</button>
       </div>
     </div>
     <div class="play-stage" data-anchor aria-hidden="true"></div>
@@ -174,14 +179,14 @@
 <section id="estudio" class="study" data-section>
   <div class="wrap">
     <div class="split-head">
-      <h2>Un reloj de estudio sobre su cabeza</h2>
-      <p class="lead">Al empezar un bloque de enfoque activa el modo No Molestar de Windows, GNOME o Dunst y lo deja como estaba al terminar.</p>
+      <h2 data-i18n="studyTitle">Un reloj de estudio sobre su cabeza</h2>
+      <p class="lead" data-i18n="studyLead">Al empezar un bloque de enfoque activa el modo No Molestar de Windows, GNOME o Dunst y lo deja como estaba al terminar.</p>
     </div>
     <div class="clock" id="clock">
-      <div class="modes" role="group" aria-label="Modo de reloj">
-        <button type="button" data-mode="pomodoro" aria-pressed="true">Pomodoro</button>
-        <button type="button" data-mode="timer" aria-pressed="false">Temporizador</button>
-        <button type="button" data-mode="stopwatch" aria-pressed="false">Cronómetro</button>
+      <div class="modes" role="group" data-i18n-aria="clockModeGroup" aria-label="Modo de reloj">
+        <button type="button" data-mode="pomodoro" aria-pressed="true" data-i18n="modePomodoro">Pomodoro</button>
+        <button type="button" data-mode="timer" aria-pressed="false" data-i18n="modeTimer">Temporizador</button>
+        <button type="button" data-mode="stopwatch" aria-pressed="false" data-i18n="modeStopwatch">Cronómetro</button>
       </div>
       <div class="face">
         <svg class="dial" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/><circle class="arc" cx="60" cy="60" r="52" pathLength="100"/><line class="hand" x1="60" y1="60" x2="60" y2="20"/></svg>
@@ -189,16 +194,16 @@
       </div>
       <div class="clock-side">
         <div class="presets" id="presets" role="group" aria-label="Duración"></div>
-        <form class="custom" id="custom" novalidate><label for="custom-time">Tiempo propio (minutos o MM:SS)</label><div><input id="custom-time" inputmode="text" autocomplete="off" placeholder="7:30" aria-describedby="custom-error"><button class="soft" type="submit">Usar</button></div><p class="error" id="custom-error" role="alert"></p></form>
-        <div class="run"><button type="button" class="cta small" id="toggle">Iniciar</button><button type="button" class="soft" id="reset">Reiniciar</button>
-          <label class="check"><input type="checkbox" id="fast"><span>Acelerar ×60 para probarlo</span></label></div>
+        <form class="custom" id="custom" novalidate><label for="custom-time" data-i18n="customLabel">Tiempo propio (minutos o MM:SS)</label><div><input id="custom-time" inputmode="text" autocomplete="off" placeholder="7:30" aria-describedby="custom-error"><button class="soft" type="submit" data-i18n="customUse">Usar</button></div><p class="error" id="custom-error" role="alert"></p></form>
+        <div class="run"><button type="button" class="cta small" id="toggle">Iniciar</button><button type="button" class="soft" id="reset" data-i18n="btnReset">Reiniciar</button>
+          <label class="check"><input type="checkbox" id="fast"><span data-i18n="fastCheck">Acelerar ×60 para probarlo</span></label></div>
       </div>
-      <p class="clock-tip">Mientras estés en esta sección, un clic sobre la chibi pausa o reanuda, y un doble clic cambia de reloj. En la app funciona igual.</p>
+      <p class="clock-tip" data-i18n="clockTip">Mientras estés en esta sección, un clic sobre la chibi pausa o reanuda, y un doble clic cambia de reloj. En la app funciona igual.</p>
     </div>
 
-    <h3 class="sub">Seis paletas, las mismas de la app</h3>
-    <p class="sub-text">Elige una y toda la página cambia, incluida la burbuja de la chibi. En la app se aplica a menús, diálogos y reloj.</p>
-    <fieldset class="palettes" id="palettes"><legend class="vh">Paleta de color</legend></fieldset>
+    <h3 class="sub" data-i18n="palettesTitle">Seis paletas, las mismas de la app</h3>
+    <p class="sub-text" data-i18n="palettesSub">Elige una y toda la página cambia, incluida la burbuja de la chibi. En la app se aplica a menús, diálogos y reloj.</p>
+    <fieldset class="palettes" id="palettes"><legend class="vh" data-i18n="paletteLegend">Paleta de color</legend></fieldset>
   </div>
 </section>
 
@@ -206,66 +211,66 @@
 <section id="rendimiento" class="perf" data-section>
   <div class="wrap">
     <div class="split-head">
-      <h2>De 54 MiB de sprites a 0,33</h2>
-      <p class="lead">Antes, cada personaje cargaba 27 poses y sus 27 reflejos en memoria. Ahora arranca con una sola, reducida al tamaño en que se ve.</p>
+      <h2 data-i18n="perfTitle">De 54 MiB de sprites a 0,33</h2>
+      <p class="lead" data-i18n="perfLead">Antes, cada personaje cargaba 27 poses y sus 27 reflejos en memoria. Ahora arranca con una sola, reducida al tamaño en que se ve.</p>
     </div>
     <div class="ram">
       <div class="ram-side">
         <p class="ram-value"><b id="ram-value">54,00</b> MiB</p>
         <p class="ram-delta" id="ram-delta">Línea base: 54 imágenes de 512×512</p>
         <div class="seg" id="ram-modes" role="group" aria-label="Momento medido">
-          <button type="button" data-ram="before" aria-pressed="true">Antes</button>
-          <button type="button" data-ram="start" aria-pressed="false">Al arrancar</button>
-          <button type="button" data-ram="lru" aria-pressed="false">Tras 12 poses</button>
+          <button type="button" data-ram="before" aria-pressed="true" data-i18n="ramBeforeBtn">Antes</button>
+          <button type="button" data-ram="start" aria-pressed="false" data-i18n="ramStartBtn">Al arrancar</button>
+          <button type="button" data-ram="lru" aria-pressed="false" data-i18n="ramLruBtn">Tras 12 poses</button>
         </div>
         <p class="ram-note" id="ram-note">Cada casilla es una imagen decodificada en RAM, a 1 MiB por imagen.</p>
       </div>
       <div class="cells" id="cells" data-ram="before" aria-hidden="true"></div>
     </div>
 
-    <h3 class="sub">Dibuja menos cuando no hay nada que mover</h3>
-    <p class="sub-text">Cada punto avanza a la cadencia real de ese estado. Cambia el perfil y la chibi de esta página también lo aplica.</p>
+    <h3 class="sub" data-i18n="fpsTitle">Dibuja menos cuando no hay nada que mover</h3>
+    <p class="sub-text" data-i18n="fpsSub">Cada punto avanza a la cadencia real de ese estado. Cambia el perfil y la chibi de esta página también lo aplica.</p>
     <div class="fps">
       <div class="seg" id="perf-presets" role="group" aria-label="Perfil de rendimiento">
-        <button type="button" data-preset="eco" aria-pressed="false">Eco</button>
-        <button type="button" data-preset="balanceado" aria-pressed="true">Balanceado</button>
-        <button type="button" data-preset="fluido" aria-pressed="false">Fluido</button>
+        <button type="button" data-preset="eco" aria-pressed="false" data-i18n="presetEco">Eco</button>
+        <button type="button" data-preset="balanceado" aria-pressed="true" data-i18n="presetBal">Balanceado</button>
+        <button type="button" data-preset="fluido" aria-pressed="false" data-i18n="presetFlu">Fluido</button>
       </div>
       <dl class="lanes" id="lanes">
-        <div><dt>En acción</dt><dd><span class="lane"><i></i></span><b data-fps="active">60 FPS</b></dd></div>
-        <div><dt>En reposo o estudiando</dt><dd><span class="lane"><i></i></span><b data-fps="idle">20 FPS</b></dd></div>
-        <div><dt>En la siesta</dt><dd><span class="lane"><i></i></span><b data-fps="sleep">15 FPS</b></dd></div>
-        <div><dt>Oculta</dt><dd><span class="lane"><i></i></span><b data-fps="hidden">0 FPS</b></dd></div>
+        <div><dt data-i18n="laneActive">En acción</dt><dd><span class="lane"><i></i></span><b data-fps="active">60 FPS</b></dd></div>
+        <div><dt data-i18n="laneIdle">En reposo o estudiando</dt><dd><span class="lane"><i></i></span><b data-fps="idle">20 FPS</b></dd></div>
+        <div><dt data-i18n="laneSleep">En la siesta</dt><dd><span class="lane"><i></i></span><b data-fps="sleep">15 FPS</b></dd></div>
+        <div><dt data-i18n="laneHidden">Oculta</dt><dd><span class="lane"><i></i></span><b data-fps="hidden">0 FPS</b></dd></div>
       </dl>
       <p class="preset-facts" id="preset-facts"></p>
-      <p class="live">Esta chibi se está dibujando a <b id="live-fps">0</b> FPS en tu navegador.</p>
+      <p class="live" data-i18n-html="liveFpsHtml">Esta chibi se está dibujando a <b id="live-fps">0</b> FPS en tu navegador.</p>
     </div>
 
     <div class="wakes">
       <div>
-        <h3>Hilos que duermen de verdad</h3>
-        <p>Los monitores de música, calendario y Chibi Link se despertaban cada 120 a 400 ms solo para mirar si debían parar. Ahora esperan sobre un <code>Condvar</code>: cero despertares intermedios y cierre en menos de 200 ms.</p>
+        <h3 data-i18n="wakesTitle">Hilos que duermen de verdad</h3>
+        <p data-i18n-html="wakesBody">Los monitores de música, calendario y Chibi Link se despertaban cada 120 a 400 ms solo para mirar si debían parar. Ahora esperan sobre un <code>Condvar</code>: cero despertares intermedios y cierre en menos de 200 ms.</p>
       </div>
       <div class="strips" role="img" aria-label="Antes: despertares continuos. Ahora: ninguno hasta que ocurre un evento.">
-        <p>Antes, <code>thread::sleep</code></p><span class="strip busy"></span>
-        <p>Ahora, <code>Condvar</code></p><span class="strip calm"></span>
+        <p data-i18n-html="wakesBefore">Antes, <code>thread::sleep</code></p><span class="strip busy"></span>
+        <p data-i18n-html="wakesAfter">Ahora, <code>Condvar</code></p><span class="strip calm"></span>
       </div>
     </div>
 
     <details class="all">
-      <summary>Ver todas las mediciones</summary>
+      <summary data-i18n="metricsSummary">Ver todas las mediciones</summary>
       <div class="table"><table>
-        <thead><tr><th scope="col">Métrica</th><th scope="col">Antes</th><th scope="col">Ahora</th><th scope="col">Cambio</th></tr></thead>
+        <thead><tr><th scope="col" data-i18n="thMetric">Métrica</th><th scope="col" data-i18n="thBefore">Antes</th><th scope="col" data-i18n="thNow">Ahora</th><th scope="col" data-i18n="thChange">Cambio</th></tr></thead>
         <tbody>
-          <tr><th scope="row">RAM de sprites al inicio</th><td>54,00 MiB (calculado)</td><td>0,33 MiB</td><td>−99,4 %</td></tr>
-          <tr><th scope="row">RAM de sprites tras 12 poses</th><td>54,00 MiB (calculado)</td><td>2,93 MiB</td><td>−94,6 %</td></tr>
-          <tr><th scope="row">Dibujar un cuadro con burbuja y reloj</th><td>740,2 µs</td><td>645,0 µs</td><td>1,15× más rápido</td></tr>
-          <tr><th scope="row">Redibujos en reposo o estudio</th><td>60 FPS</td><td>20 FPS</td><td>−66,7 %</td></tr>
-          <tr><th scope="row">Redibujos en la siesta</th><td>60 FPS</td><td>15 FPS</td><td>−75 %</td></tr>
-          <tr><th scope="row">Redibujos estando oculta</th><td>60 FPS</td><td>0 FPS</td><td>−100 %</td></tr>
+          <tr><th scope="row" data-i18n="m1">RAM de sprites al inicio</th><td data-i18n="mCalc">54,00 MiB (calculado)</td><td>0,33 MiB</td><td>−99,4 %</td></tr>
+          <tr><th scope="row" data-i18n="m2">RAM de sprites tras 12 poses</th><td data-i18n="mCalc">54,00 MiB (calculado)</td><td>2,93 MiB</td><td>−94,6 %</td></tr>
+          <tr><th scope="row" data-i18n="m3">Dibujar un cuadro con burbuja y reloj</th><td>740,2 µs</td><td>645,0 µs</td><td data-i18n="mFaster">1,15× más rápido</td></tr>
+          <tr><th scope="row" data-i18n="m4">Redibujos en reposo o estudio</th><td>60 FPS</td><td>20 FPS</td><td>−66,7 %</td></tr>
+          <tr><th scope="row" data-i18n="m5">Redibujos en la siesta</th><td>60 FPS</td><td>15 FPS</td><td>−75 %</td></tr>
+          <tr><th scope="row" data-i18n="m6">Redibujos estando oculta</th><td>60 FPS</td><td>0 FPS</td><td>−100 %</td></tr>
         </tbody>
       </table></div>
-      <p>Medido en <code>--release</code> sobre Linux x86_64 con el perfil Balanceado. Repítelo en tu equipo con <code>cargo run --release --example render_demos</code>. <a href="https://github.com/Vasitos/chibi-companion/blob/main/docs/PERFORMANCE.md">Metodología completa</a>.</p>
+      <p data-i18n-html="metricsFoot">Medido en <code>--release</code> sobre Linux x86_64 con el perfil Balanceado. Repítelo en tu equipo con <code>cargo run --release --example render_demos</code>. <a href="https://github.com/Vasitos/chibi-companion/blob/main/docs/PERFORMANCE.md">Metodología completa</a>.</p>
     </details>
   </div>
 </section>
@@ -274,14 +279,14 @@
 <section id="crear" class="make" data-section>
   <div class="wrap">
     <div class="split-head">
-      <h2>Crea tu propia chibi</h2>
-      <p class="lead">Un personaje es una carpeta con dibujos PNG y un archivo de texto. No hace falta programar ni compilar nada.</p>
+      <h2 data-i18n="makeTitle">Crea tu propia chibi</h2>
+      <p class="lead" data-i18n="makeLead">Un personaje es una carpeta con dibujos PNG y un archivo de texto. No hace falta programar ni compilar nada.</p>
     </div>
 
     <ol class="steps">
       <li>
-        <div class="step-text"><h3>Empieza con un solo dibujo</h3>
-          <p>Abre <strong>Chibi Companion → Crear personaje</strong>, escribe un nombre y elige tu primera imagen (<code>idle</code>). Es el único dibujo obligatorio: el asistente guiado crea la estructura por ti en segundos.</p></div>
+        <div class="step-text"><h3 data-i18n="step1Title">Empieza con un solo dibujo</h3>
+          <p data-i18n-html="step1Body">Abre <strong>Chibi Companion → Crear personaje</strong>, escribe un nombre y elige tu primera imagen (<code>idle</code>). Es el único dibujo obligatorio: el asistente guiado crea la estructura por ti en segundos.</p></div>
         <pre class="code tree"><code>characters/mi-chibi/
 ├── character.toml
 └── sprites/
@@ -291,17 +296,17 @@
     └── …</code></pre>
       </li>
       <li class="wide">
-        <div class="step-text"><h3>Agrega poses, hasta 28</h3>
-          <p>Cada estado tiene un nombre estándar. Si falta un dibujo, el motor usa el más parecido. <a href="#cast">Cambia de personaje</a> y mira cuáles tiene cada uno.</p></div>
+        <div class="step-text"><h3 data-i18n="step2Title">Agrega poses, hasta 28</h3>
+          <p data-i18n-html="step2Body">Cada estado tiene un nombre estándar. Si falta un dibujo, el motor usa el más parecido. <a href="#cast">Cambia de personaje</a> y mira cuáles tiene cada uno.</p></div>
         <div class="states">
           <div class="state-grid" id="state-grid" role="group" aria-label="Estados estándar"></div>
           <div class="state-card" id="state-card" aria-live="polite"></div>
         </div>
       </li>
       <li>
-        <div class="step-text"><h3>Limpia el fondo blanco en 1 clic</h3>
-          <p>¿Dibujaste sobre fondo blanco? Arrastra tus PNG, JPG o WebP dentro del asistente <strong>Crear personaje</strong> y deja activada la limpieza automática: la app borra el fondo desde los bordes, quita halos, centra la figura a 512×512 y te enseña la vista previa en vivo antes de guardar, sin tocar la terminal.</p>
-          <p>Desliza la barra sobre Rias para ver cómo limpia el fondo automáticamente:</p></div>
+        <div class="step-text"><h3 data-i18n="step3Title">Limpia el fondo blanco en 1 clic</h3>
+          <p data-i18n-html="step3Body1">¿Dibujaste sobre fondo blanco? Arrastra tus PNG, JPG o WebP dentro del asistente <strong>Crear personaje</strong> y deja activada la limpieza automática: la app borra el fondo desde los bordes, quita halos, centra la figura a 512×512 y te enseña la vista previa en vivo antes de guardar, sin tocar la terminal.</p>
+          <p data-i18n="step3Body2">Desliza la barra sobre Rias para ver cómo limpia el fondo automáticamente:</p></div>
         <div class="wipe" id="wipe" style="--cut: 50%">
           <img src="./assets/characters/rias/wave.webp" alt="Dibujo de Rias saludando" width="512" height="512" loading="lazy">
           <span class="paper" aria-hidden="true"><img src="./assets/characters/rias/wave.webp" alt="" width="512" height="512" loading="lazy"></span>
@@ -309,16 +314,16 @@
         </div>
       </li>
       <li>
-        <div class="step-text"><h3>Anima con varios cuadros</h3>
-          <p>En <code>[animations]</code> enumeras los dibujos y su velocidad. Este es el baile de Akali: cuatro poses a 4,5 cuadros por segundo.</p>
-          <label class="range">Velocidad: <output id="anim-fps-out">4,5</output> FPS<input type="range" id="anim-fps" min="1" max="12" step="0.5" value="4.5"></label>
+        <div class="step-text"><h3 data-i18n="step4Title">Anima con varios cuadros</h3>
+          <p data-i18n-html="step4Body">En <code>[animations]</code> enumeras los dibujos y su velocidad. Este es el baile de Akali: cuatro poses a 4,5 cuadros por segundo.</p>
+          <label class="range"><span data-i18n="step4Speed">Velocidad:</span> <output id="anim-fps-out">4,5</output> FPS<input type="range" id="anim-fps" min="1" max="12" step="0.5" value="4.5"></label>
           <pre class="code"><code id="anim-code"></code></pre></div>
         <div class="film" id="film"><div class="film-now"><img alt="Cuadro actual del baile de Akali" width="512" height="512" src="./assets/characters/drx-akali-elite/dance_1.webp"></div><div class="film-strip"></div></div>
       </li>
       <li>
-        <div class="step-text"><h3>Dale un aterrizaje propio</h3>
-          <p>Escribe frases en <code>hard_land</code> y tu chibi reaccionará a las caídas altas. El umbral es de 120&nbsp;px y puedes cambiarlo. Sin esas frases, aterriza con el rebote normal.</p>
-          <button type="button" class="soft" data-do="drop-akali">Soltar a Akali desde 300 px</button></div>
+        <div class="step-text"><h3 data-i18n="step5Title">Dale un aterrizaje propio</h3>
+          <p data-i18n-html="step5Body">Escribe frases en <code>hard_land</code> y tu chibi reaccionará a las caídas altas. El umbral es de 120&nbsp;px y puedes cambiarlo. Sin esas frases, aterriza con el rebote normal.</p>
+          <button type="button" class="soft" data-do="drop-akali" data-i18n="step5Btn">Soltar a Akali desde 300 px</button></div>
         <pre class="code"><code>high_drop_threshold_px = 120.0
 
 [sprites]
@@ -330,40 +335,40 @@ hard_land = [
 ]</code></pre>
       </li>
       <li>
-        <div class="step-text"><h3>Compártela en un archivo</h3>
-          <p>En Chibi Studio, la app que acompaña a la mascota, expórtala como <code>.chibipack</code>. Quien lo reciba lo importa desde la galería y la usa al momento.</p></div>
+        <div class="step-text"><h3 data-i18n="step6Title">Compártela en un archivo</h3>
+          <p data-i18n-html="step6Body">En Chibi Studio, la app que acompaña a la mascota, expórtala como <code>.chibipack</code>. Quien lo reciba lo importa desde la galería y la usa al momento.</p></div>
         <dl class="pack">
-          <div><dt>Qué lleva</dt><dd><code>character.toml</code>, <code>sprites/</code> y <code>pack_meta.json</code></dd></div>
-          <div><dt>Límites</dt><dd>64 archivos y 32 MiB</dd></div>
-          <div><dt>Al importar</dt><dd>Se revisan las rutas, las imágenes y la firma SHA-256</dd></div>
-          <div><dt>Si el id ya existe</dt><dd>Se instala con otro número, sin reemplazar el tuyo</dd></div>
+          <div><dt data-i18n="packK1">Qué lleva</dt><dd data-i18n-html="packV1"><code>character.toml</code>, <code>sprites/</code> y <code>pack_meta.json</code></dd></div>
+          <div><dt data-i18n="packK2">Límites</dt><dd data-i18n="packV2">64 archivos y 32 MiB</dd></div>
+          <div><dt data-i18n="packK3">Al importar</dt><dd data-i18n="packV3">Se revisan las rutas, las imágenes y la firma SHA-256</dd></div>
+          <div><dt data-i18n="packK4">Si el id ya existe</dt><dd data-i18n="packV4">Se instala con otro número, sin reemplazar el tuyo</dd></div>
         </dl>
       </li>
     </ol>
 
-    <h3 class="sub" id="generador">Genera tu character.toml</h3>
-    <p class="sub-text">Llena lo que quieras; el archivo se escribe a la derecha y nada sale de tu navegador.</p>
+    <h3 class="sub" id="generador" data-i18n="genTitle">Genera tu character.toml</h3>
+    <p class="sub-text" data-i18n="genSub">Llena lo que quieras; el archivo se escribe a la derecha y nada sale de tu navegador.</p>
     <div class="maker">
       <form id="maker" autocomplete="off">
-        <div class="row"><label>Nombre<input name="name" maxlength="60" value="Mi Chibi"></label><label>Autor<input name="author" maxlength="60" placeholder="Tu nombre"></label></div>
-        <label>Descripción<input name="description" maxlength="160" placeholder="Una línea sobre su personalidad"></label>
-        <label class="range">Tamaño inicial: <output id="size-out">195</output> px<input type="range" name="size" min="150" max="280" step="5" value="195"></label>
-        <fieldset class="lines"><legend>Frases, una por línea</legend>
-          <label>Al llegar<textarea name="intro" rows="2">¡Hola! Lista para acompañarte.</textarea></label>
-          <label>Al hacerle clic<textarea name="happy" rows="2">¡Yaaay!</textarea></label>
-          <label>Al acariciarla<textarea name="pet" rows="2">Jeje, gracias~</textarea></label>
-          <label>Al arrastrarla<textarea name="drag" rows="2">¡Ey, cuidado!</textarea></label>
-          <label>Al bailar<textarea name="dance" rows="2">¡A bailar!</textarea></label>
-          <label>Al caer desde lo alto<textarea name="hard_land" rows="2" placeholder="Vacío: aterrizaje normal"></textarea></label>
+        <div class="row"><label><span data-i18n="genName">Nombre</span><input name="name" maxlength="60" value="Mi Chibi"></label><label><span data-i18n="genAuthor">Autor</span><input name="author" maxlength="60" data-i18n-ph="genAuthorPh" placeholder="Tu nombre"></label></div>
+        <label><span data-i18n="genDesc">Descripción</span><input name="description" maxlength="160" data-i18n-ph="genDescPh" placeholder="Una línea sobre su personalidad"></label>
+        <label class="range"><span data-i18n="genSize">Tamaño inicial:</span> <output id="size-out">195</output> px<input type="range" name="size" min="150" max="280" step="5" value="195"></label>
+        <fieldset class="lines"><legend data-i18n="genPhrasesLegend">Frases, una por línea</legend>
+          <label><span data-i18n="genPIntro">Al llegar</span><textarea name="intro" rows="2">¡Hola! Lista para acompañarte.</textarea></label>
+          <label><span data-i18n="genPHappy">Al hacerle clic</span><textarea name="happy" rows="2">¡Yaaay!</textarea></label>
+          <label><span data-i18n="genPPet">Al acariciarla</span><textarea name="pet" rows="2">Jeje, gracias~</textarea></label>
+          <label><span data-i18n="genPDrag">Al arrastrarla</span><textarea name="drag" rows="2">¡Ey, cuidado!</textarea></label>
+          <label><span data-i18n="genPDance">Al bailar</span><textarea name="dance" rows="2">¡A bailar!</textarea></label>
+          <label><span data-i18n="genPHard">Al caer desde lo alto</span><textarea name="hard_land" rows="2" data-i18n-ph="genPHardPh" placeholder="Vacío: aterrizaje normal"></textarea></label>
         </fieldset>
-        <details class="pose-pick"><summary>Poses incluidas: <span id="pose-count">8</span></summary><div id="pose-list"></div></details>
-        <label class="check"><input type="checkbox" name="danceAnim"><span>Baile animado con dance_1.png y dance_2.png</span></label>
-        <label class="check"><input type="checkbox" name="musicSilent" checked><span>Escuchar música sin mostrar burbujas</span></label>
+        <details class="pose-pick"><summary><span data-i18n="genPoses">Poses incluidas:</span> <span id="pose-count">8</span></summary><div id="pose-list"></div></details>
+        <label class="check"><input type="checkbox" name="danceAnim"><span data-i18n="genDanceAnim">Baile animado con dance_1.png y dance_2.png</span></label>
+        <label class="check"><input type="checkbox" name="musicSilent" checked><span data-i18n="genMusicSilent">Escuchar música sin mostrar burbujas</span></label>
       </form>
       <div class="output">
         <div class="bar"><i></i><i></i><i></i><span id="toml-path">characters/mi-chibi/character.toml</span></div>
         <pre tabindex="0" aria-label="character.toml generado"><code id="toml"></code></pre>
-        <div class="output-actions"><button type="button" class="cta small" id="copy-toml">Copiar character.toml</button><button type="button" class="soft" id="save-toml">Guardar archivo</button></div>
+        <div class="output-actions"><button type="button" class="cta small" id="copy-toml" data-i18n="genCopy">Copiar character.toml</button><button type="button" class="soft" id="save-toml" data-i18n="genSave">Guardar archivo</button></div>
       </div>
     </div>
   </div>
@@ -372,16 +377,16 @@ hard_land = [
 <!-- ============ Docs ============ -->
 <section id="docs" class="docs" data-section>
   <div class="wrap">
-    <h2>Documentación</h2>
+    <h2 data-i18n="docsTitle">Documentación</h2>
     <div class="docs-grid">
       <div class="tabs" role="tablist" aria-label="Temas" aria-orientation="vertical">
-        <button role="tab" id="t-instalacion" aria-controls="doc-instalacion" aria-selected="true">Instalación</button>
-        <button role="tab" id="t-controles" aria-controls="doc-controles" aria-selected="false" tabindex="-1">Controles</button>
-        <button role="tab" id="t-studio" aria-controls="doc-studio" aria-selected="false" tabindex="-1">Chibi Studio y bandeja</button>
-        <button role="tab" id="t-chibipack" aria-controls="doc-chibipack" aria-selected="false" tabindex="-1">Archivos .chibipack</button>
-        <button role="tab" id="t-actualizaciones" aria-controls="doc-actualizaciones" aria-selected="false" tabindex="-1">Actualizaciones</button>
-        <button role="tab" id="t-link" aria-controls="doc-link" aria-selected="false" tabindex="-1">Chibi Link</button>
-        <button role="tab" id="t-calendario" aria-controls="doc-calendario" aria-selected="false" tabindex="-1">Calendario .ics</button>
+        <button role="tab" id="t-instalacion" aria-controls="doc-instalacion" aria-selected="true" data-i18n="tabInstall">Instalación</button>
+        <button role="tab" id="t-controles" aria-controls="doc-controles" aria-selected="false" tabindex="-1" data-i18n="tabControls">Controles</button>
+        <button role="tab" id="t-studio" aria-controls="doc-studio" aria-selected="false" tabindex="-1" data-i18n="tabStudio">Chibi Studio y bandeja</button>
+        <button role="tab" id="t-chibipack" aria-controls="doc-chibipack" aria-selected="false" tabindex="-1" data-i18n="tabPack">Archivos .chibipack</button>
+        <button role="tab" id="t-actualizaciones" aria-controls="doc-actualizaciones" aria-selected="false" tabindex="-1" data-i18n="tabUpdates">Actualizaciones</button>
+        <button role="tab" id="t-link" aria-controls="doc-link" aria-selected="false" tabindex="-1" data-i18n="tabLink">Chibi Link</button>
+        <button role="tab" id="t-calendario" aria-controls="doc-calendario" aria-selected="false" tabindex="-1" data-i18n="tabCal">Calendario .ics</button>
       </div>
 
       <div class="panels">
@@ -519,24 +524,24 @@ hard_land = [
 <!-- ============ Descarga ============ -->
 <section id="descargar" class="download" data-section>
   <div class="wrap">
-    <h2>Llévatela a tu escritorio</h2>
-    <p class="lead" id="dl-status" role="status">Elige tu sistema y se descarga al momento.</p>
+    <h2 data-i18n="dlTitle">Llévatela a tu escritorio</h2>
+    <p class="lead" id="dl-status" role="status" data-i18n="dlStatusDefault">Elige tu sistema y se descarga al momento.</p>
     <div class="dl" id="dl">
-      <article data-os="windows"><div><h3>Windows</h3><p>64 bits.</p></div>
-        <ul class="files" data-platform="windows"><li><a href="#descargar">Descargar</a></li></ul></article>
-      <article data-os="macos"><div><h3>macOS</h3><p>Universal: Apple Silicon e Intel.</p></div>
-        <ul class="files" data-platform="macos"><li><a href="#descargar">Descargar</a></li></ul></article>
-      <article data-os="linux"><div><h3>Linux</h3><p>Paquete nativo para tu distribución, x86_64.</p></div>
-        <div class="files"><div><h4>Ubuntu y Debian</h4><ul data-platform="ubuntu"><li><a href="#descargar">Descargar</a></li></ul></div>
-        <div><h4>Fedora</h4><ul data-platform="fedora"><li><a href="#descargar">Descargar</a></li></ul></div>
-        <div><h4>Arch Linux</h4><ul data-platform="arch"><li><a href="#descargar">Descargar</a></li></ul></div></div></article>
+      <article data-os="windows"><div><h3>Windows</h3><p data-i18n="dlWinSub">64 bits.</p></div>
+        <ul class="files" data-platform="windows"><li><a href="#descargar" data-i18n="navDescargar">Descargar</a></li></ul></article>
+      <article data-os="macos"><div><h3>macOS</h3><p data-i18n="dlMacSub">Universal: Apple Silicon e Intel.</p></div>
+        <ul class="files" data-platform="macos"><li><a href="#descargar" data-i18n="navDescargar">Descargar</a></li></ul></article>
+      <article data-os="linux"><div><h3>Linux</h3><p data-i18n="dlLinSub">Paquete nativo para tu distribución, x86_64.</p></div>
+        <div class="files"><div><h4>Ubuntu y Debian</h4><ul data-platform="ubuntu"><li><a href="#descargar" data-i18n="navDescargar">Descargar</a></li></ul></div>
+        <div><h4>Fedora</h4><ul data-platform="fedora"><li><a href="#descargar" data-i18n="navDescargar">Descargar</a></li></ul></div>
+        <div><h4>Arch Linux</h4><ul data-platform="arch"><li><a href="#descargar" data-i18n="navDescargar">Descargar</a></li></ul></div></div></article>
     </div>
-    <p class="sums"><a href="#doc-instalacion">Guía de instalación</a>. <span id="sums-line" hidden><a id="sums" href="#descargar">SHA256SUMS.txt</a> para verificar los archivos.</span></p>
+    <p class="sums"><a href="#doc-instalacion" data-i18n="dlGuideLink">Guía de instalación</a>. <span id="sums-line" hidden><a id="sums" href="#descargar">SHA256SUMS.txt</a> <span data-i18n="dlSumsSuffix">para verificar los archivos.</span></span></p>
   </div>
   <footer class="wrap foot">
-    <p class="foot-credit">Hecho con <span class="foot-heart" aria-hidden="true">♥</span> por <a class="foot-pill" href="https://vasitos.dev/" target="_blank" rel="noopener noreferrer">Vasitos</a></p>
-    <p>Chibi Companion es software libre con licencia <a href="https://github.com/Vasitos/chibi-companion/blob/main/LICENSE">MIT</a>. Se aceptan <a href="https://github.com/Vasitos/chibi-companion/blob/main/CONTRIBUTING.md">contribuciones</a> y personajes nuevos. <a href="https://github.com/Vasitos/chibi-companion">Código fuente</a>.</p>
-    <p>Akali, Rias y otros personajes de los packs comunitarios pertenecen a sus dueños. Este proyecto no está afiliado a ellos.</p>
+    <p class="foot-credit" data-i18n-html="footMade">Hecho con <span class="foot-heart" aria-hidden="true">♥</span> por <a class="foot-pill" href="https://vasitos.dev/" target="_blank" rel="noopener noreferrer">Vasitos</a></p>
+    <p data-i18n-html="footLicense">Chibi Companion es software libre con licencia <a href="https://github.com/Vasitos/chibi-companion/blob/main/LICENSE">MIT</a>. Se aceptan <a href="https://github.com/Vasitos/chibi-companion/blob/main/CONTRIBUTING.md">contribuciones</a> y personajes nuevos. <a href="https://github.com/Vasitos/chibi-companion">Código fuente</a>.</p>
+    <p data-i18n="footDisclaimer">Akali, Rias y otros personajes de los packs comunitarios pertenecen a sus dueños. Este proyecto no está afiliado a ellos.</p>
   </footer>
 </section>
 </main>
@@ -562,22 +567,28 @@ hard_land = [
 <nav class="taskbar" aria-label="Secciones">
   <button type="button" class="start" popovertarget="start" aria-label="Menú"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
   <div class="apps" id="apps">
-    <a href="#inicio">Inicio</a>
-    <a href="#actividad">Actividad</a>
-    <a href="#fisica">Física</a>
-    <a href="#estudio">Estudio</a>
-    <a href="#rendimiento">Rendimiento</a>
-    <a href="#crear">Crear</a>
-    <a href="#docs">Documentación</a>
+    <a href="#inicio" data-i18n="navInicio">Inicio</a>
+    <a href="#actividad" data-i18n="navActividad">Actividad</a>
+    <a href="#fisica" data-i18n="navFisica">Física</a>
+    <a href="#estudio" data-i18n="navEstudio">Estudio</a>
+    <a href="#rendimiento" data-i18n="navRendimiento">Rendimiento</a>
+    <a href="#crear" data-i18n="navCrear">Crear</a>
+    <a href="#docs" data-i18n="navDocs">Documentación</a>
   </div>
-  <a class="bar-get" href="#descargar">Descargar</a>
+  <a class="bar-get" href="#descargar" data-i18n="navDescargar">Descargar</a>
   <button type="button" class="dock" id="dock" aria-label="Ocultar la chibi"><img src="./assets/icon.png" width="28" height="28" alt=""><span id="dock-label">Ocultar</span></button>
   <time class="now" id="now" aria-hidden="true"></time>
 </nav>
 <div id="start" class="start-menu" popover>
   <div class="start-links"></div>
-  <p id="start-themes-label">Paleta</p>
+  <p id="start-themes-label" data-i18n="startThemeLabel">Paleta</p>
   <div class="start-themes" id="start-themes" role="group" aria-labelledby="start-themes-label"></div>
+  <p id="start-lang-label" data-i18n="startLangLabel">Idioma</p>
+  <div class="start-langs seg" id="start-langs" role="group" aria-labelledby="start-lang-label">
+    <button type="button" data-lang="es" aria-pressed="true">ES</button>
+    <button type="button" data-lang="en" aria-pressed="false">EN</button>
+    <button type="button" data-lang="ja" aria-pressed="false">日本語</button>
+  </div>
 </div>
 </body>
 </html>

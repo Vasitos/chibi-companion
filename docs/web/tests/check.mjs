@@ -5,6 +5,7 @@ import { CHARACTERS } from '../js/characters.js';
 import { STATES } from '../js/states.js';
 import { buildToml, slug } from '../js/toml.js';
 import { detectPlatform, downloadFor, readManifest, toManifest } from '../js/release.js';
+import { LANGS, STRINGS, STATE_EVENTS, detectLang } from '../js/i18n.js';
 
 const root = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
@@ -75,4 +76,16 @@ assert.equal(ua('Mozilla/5.0 (X11; Fedora; Linux x86_64)'), 'fedora');
 assert.equal(ua('Mozilla/5.0 (X11; Linux x86_64)', { userAgentData: { platform: 'Linux', mobile: false } }), 'ubuntu');
 assert.equal(ua('Mozilla/5.0 (Linux; Android 15)'), null);
 
-console.log(`Sitio correcto: ${ids.length} ids, ${Object.keys(CHARACTERS).length} personajes.`);
+// Idiomas: detección automática por idioma/región y paridad de claves entre es, en y ja.
+assert.equal(detectLang({ languages: ['es-CO', 'en-US'] }), 'es');
+assert.equal(detectLang({ languages: ['en-GB', 'es'] }), 'en');
+assert.equal(detectLang({ languages: ['ja-JP', 'en'] }), 'ja');
+assert.equal(detectLang({ languages: ['fr-FR', 'de-DE'] }), 'en');
+assert.equal(detectLang({ language: 'ja' }), 'ja');
+const baseKeys = Object.keys(STRINGS.es).sort();
+for (const code of LANGS) {
+  assert.deepEqual(Object.keys(STRINGS[code]).sort(), baseKeys, `faltan claves en STRINGS.${code}`);
+  for (const s of STATES) assert(STATE_EVENTS[code][s.key], `falta STATE_EVENTS.${code}.${s.key}`);
+}
+
+console.log(`Sitio correcto: ${ids.length} ids, ${Object.keys(CHARACTERS).length} personajes, ${LANGS.length} idiomas.`);
