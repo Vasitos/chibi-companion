@@ -367,6 +367,15 @@ impl Extensions {
                         &p,
                         tr("El catálogo oficial de GitHub Releases siempre está incluido. Puedes añadir más fuentes por URL HTTPS o ruta a un archivo .json."),
                     );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr("Aviso: Vasitos no se hace responsable del contenido, seguridad o uso de extensiones o enlaces de terceros."))
+                                .small()
+                                .color(warning(&p)),
+                        )
+                        .wrap(),
+                    );
                     ui.add_space(6.0);
                     text_field(
                         ui,
@@ -430,12 +439,26 @@ impl Extensions {
                         ui.set_width(ui.available_width());
                         match result {
                             Ok(cat) => {
-                                ui.horizontal(|ui| {
+                                let is_official = source == OFFICIAL_CATALOG_URL;
+                                ui.horizontal_wrapped(|ui| {
                                     section(ui, &cat.repo_name);
                                     if !cat.release_tag.is_empty() {
                                         badge(ui, &cat.release_tag, color(p.accent));
                                     }
+                                    if !is_official {
+                                        badge(ui, tr("Terceros"), warning(&p));
+                                    }
                                 });
+                                if !is_official {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(tr("Fuente externa: Vasitos no se hace responsable de las extensiones instaladas desde este enlace."))
+                                                .small()
+                                                .color(warning(&p)),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                                 if cat.extensions.is_empty() {
                                     muted(ui, &p, tr("Este catálogo no tiene personajes todavía."));
                                 }
