@@ -11,7 +11,9 @@ use tiny_skia::{
 };
 
 use crate::character::LoadedCharacter;
+use crate::peer_chibi::PeerChibiModel;
 use crate::state::{CompanionModel, CompanionState, Particle, ParticleKind, StudyHudInfo};
+use crate::theme::ThemePalette;
 
 const MAX_GLYPH_CACHE: usize = 256;
 type GlyphCache = HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>;
@@ -108,10 +110,27 @@ impl Renderer {
             let scale_src_x = sprite_size / src.width() as f32;
             let scale_src_y = sprite_size / src.height() as f32;
 
-            let ts = Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+            // When lifted/dragged, pivot from the top grab point so the body & legs swing
+            // genuinely behind cursor acceleration like a real hanging chibi plushie!
+            let ts = if model.state == CompanionState::Drag {
+                let pivot_y_frac = 0.14f32;
+                let pivot_screen_y = model.pad_top as f32
+                    + sprite_size * pivot_y_frac
+                    + model.slide_offset_y
+                    + model.hop_offset_y;
+                Transform::from_translate(
+                    -(src.width() as f32) * 0.5,
+                    -(src.height() as f32) * pivot_y_frac,
+                )
                 .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
                 .post_rotate(model.tilt_deg)
-                .post_translate(anchor_x, anchor_y);
+                .post_translate(anchor_x, pivot_screen_y)
+            } else {
+                Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                    .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                    .post_rotate(model.tilt_deg)
+                    .post_translate(anchor_x, anchor_y)
+            };
 
             self.pixmap
                 .draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
@@ -161,6 +180,173 @@ impl Renderer {
             return None;
         }
         Some(self.pixmap.data())
+    }
+
+    fn render_peer_scene(
+        &mut self,
+        peer: &PeerChibiModel,
+        character: &LoadedCharacter,
+        palette: ThemePalette,
+    ) -> bool {
+        self.pixmap.fill(Color::TRANSPARENT);
+        let opacity = peer.visual_opacity.clamp(0.0, 1.0);
+        if !peer.visible || opacity <= 0.002 {
+            return false;
+        }
+
+        let w = self.pixmap.width() as f32;
+        let sprite_size = peer.size as f32;
+
+        // 1. Ground shadow
+        if !peer.dragging {
+            let shadow_scale = (1.0 + peer.hop_offset_y / 60.0).max(0.55);
+            let sw = sprite_size * 0.44 * shadow_scale;
+            let sh = (sprite_size * 0.065 * shadow_scale).max(6.0);
+            let sx = w * 0.5 - sw * 0.5;
+            let sy = peer.pad_top as f32 + sprite_size - sh * 0.85 + peer.slide_offset_y;
+            if let Some(rect) = Rect::from_xywh(sx, sy, sw, sh) {
+                if let Some(path) = PathBuilder::from_oval(rect) {
+                    let mut paint = Paint::default();
+                    paint.anti_alias = true;
+                    paint.set_color(Color::from_rgba8(
+                        20,
+                        12,
+                        24,
+                        ((52.0 * shadow_scale * opacity) as u8).min(255),
+                    ));
+                    self.pixmap
+                        .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+
+        // 2. Peer character sprite (uses the exact character & pose configured on their PC!)
+        let (key, flip) = peer.current_sprite();
+        let breath = (peer.anim_time * 2.4).sin() * 0.018;
+        let sx = peer.squash_x * (1.0 - breath * 0.65);
+        let sy = peer.squash_y * (1.0 + breath);
+        let flip_sign = if flip { -1.0 } else { 1.0 };
+
+        let anchor_x = w * 0.5;
+        let anchor_y =
+            peer.pad_top as f32 + sprite_size + peer.slide_offset_y + peer.hop_offset_y;
+
+        let pm_paint = PixmapPaint {
+            opacity,
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: FilterQuality::Bilinear,
+        };
+        character.with_sprite(key, peer.size, |src| {
+            let scale_src_x = sprite_size / src.width() as f32;
+            let scale_src_y = sprite_size / src.height() as f32;
+
+            let ts = if peer.dragging {
+                let pivot_y_frac = 0.14f32;
+                let pivot_screen_y = peer.pad_top as f32
+                    + sprite_size * pivot_y_frac
+                    + peer.slide_offset_y
+                    + peer.hop_offset_y;
+                Transform::from_translate(
+                    -(src.width() as f32) * 0.5,
+                    -(src.height() as f32) * pivot_y_frac,
+                )
+                .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                .post_rotate(peer.tilt_deg)
+                .post_translate(anchor_x, pivot_screen_y)
+            } else {
+                Transform::from_translate(-(src.width() as f32) * 0.5, -(src.height() as f32))
+                    .post_scale(scale_src_x * sx * flip_sign, scale_src_y * sy)
+                    .post_rotate(peer.tilt_deg)
+                    .post_translate(anchor_x, anchor_y)
+            };
+
+            self.pixmap
+                .draw_pixmap(0, 0, src.as_ref(), &pm_paint, ts, None);
+        });
+
+        // 3. Vector particles
+        for p in &peer.particles {
+            draw_particle(&mut self.pixmap, p, opacity);
+        }
+
+        // 4. Online friend nameplate pill below feet
+        if !peer.name.is_empty() {
+            let badge_y = (peer.pad_top as f32 + sprite_size + 4.0 + peer.slide_offset_y)
+                .min(self.pixmap.height() as f32 - 24.0);
+            draw_peer_name_badge(
+                &mut self.pixmap,
+                self.font.as_ref(),
+                &mut self.glyph_cache,
+                &peer.name,
+                badge_y,
+                palette,
+                opacity,
+            );
+        }
+
+        // 5. Friend's own speech bubble right above their head!
+        if peer.bubble_timer > 0.0 && !peer.bubble_text.is_empty() {
+            draw_bubble_custom(
+                &mut self.pixmap,
+                self.font.as_ref(),
+                &mut self.glyph_cache,
+                &peer.bubble_text,
+                peer.bubble_timer,
+                peer.pad_top as f32 - 6.0,
+                peer.hop_offset_y,
+                peer.slide_offset_y,
+                palette,
+                opacity,
+            );
+        }
+
+        true
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn render_peer(
+        &mut self,
+        peer: &PeerChibiModel,
+        character: &LoadedCharacter,
+        palette: ThemePalette,
+        bgra_out: &mut [u8],
+    ) {
+        if !self.render_peer_scene(peer, character, palette) {
+            bgra_out.fill(0);
+            return;
+        }
+        let src_bytes = self.pixmap.data();
+        for (sp, dp) in src_bytes
+            .chunks_exact(4)
+            .zip(bgra_out.chunks_exact_mut(4))
+        {
+            dp[0] = sp[2];
+            dp[1] = sp[1];
+            dp[2] = sp[0];
+            dp[3] = sp[3];
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[allow(dead_code)]
+    pub fn render_peer_to_argb_u32(
+        &mut self,
+        peer: &PeerChibiModel,
+        character: &LoadedCharacter,
+        palette: ThemePalette,
+        argb_out: &mut [u32],
+    ) {
+        if !self.render_peer_scene(peer, character, palette) {
+            argb_out.fill(0);
+            return;
+        }
+        let src_bytes = self.pixmap.data();
+        for (sp, dp) in src_bytes.chunks_exact(4).zip(argb_out.iter_mut()) {
+            *dp = ((sp[3] as u32) << 24)
+                | ((sp[0] as u32) << 16)
+                | ((sp[1] as u32) << 8)
+                | (sp[2] as u32);
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -687,12 +873,39 @@ fn draw_speech_bubble(
     anchor_bottom_y: f32,
     global_opacity: f32,
 ) {
+    draw_bubble_custom(
+        pixmap,
+        font,
+        glyph_cache,
+        &model.bubble_text,
+        model.bubble_timer,
+        anchor_bottom_y,
+        model.hop_offset_y,
+        model.slide_offset_y,
+        model.settings.theme.palette(),
+        global_opacity,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_bubble_custom(
+    pixmap: &mut Pixmap,
+    font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
+    text: &str,
+    bubble_timer: f32,
+    anchor_bottom_y: f32,
+    hop_offset_y: f32,
+    slide_offset_y: f32,
+    pal: ThemePalette,
+    global_opacity: f32,
+) {
     let font = match font {
         Some(f) => f,
         None => return,
     };
 
-    let fade = (model.bubble_timer / 0.35).min(1.0) * global_opacity;
+    let fade = (bubble_timer / 0.35).min(1.0) * global_opacity;
     let alpha = (246.0 * fade).clamp(0.0, 255.0) as u8;
     if alpha < 6 {
         return;
@@ -705,7 +918,7 @@ fn draw_speech_bubble(
     let max_bw = (w - 10.0).max(60.0);
     let max_text_w = (max_bw - pad_h * 2.0).max(40.0);
 
-    let lines = wrap_bubble_lines(font, glyph_cache, &model.bubble_text, font_px, max_text_w, 3);
+    let lines = wrap_bubble_lines(font, glyph_cache, text, font_px, max_text_w, 3);
     if lines.is_empty() {
         return;
     }
@@ -722,12 +935,8 @@ fn draw_speech_bubble(
     let bw = (max_line_w + pad_h * 2.0).clamp(76.0_f32.min(max_bw), max_bw);
     let bh = (lines.len() as f32 * line_h) + pad_v * 2.0;
     let bx = (w - bw) * 0.5;
-    let by = (anchor_bottom_y - bh - 7.0
-        + model.hop_offset_y * 0.35
-        + model.slide_offset_y * 0.45)
-        .max(4.0);
+    let by = (anchor_bottom_y - bh - 7.0 + hop_offset_y * 0.35 + slide_offset_y * 0.45).max(4.0);
 
-    let pal = model.settings.theme.palette();
     if let Some(path) = rounded_rect_with_tail(bx, by, bw, bh, 11.0, w * 0.5) {
         let mut fill = Paint::default();
         fill.anti_alias = true;
@@ -852,6 +1061,88 @@ fn truncate_to_width(
         out = next;
     }
     out
+}
+
+fn draw_peer_name_badge(
+    pixmap: &mut Pixmap,
+    font: Option<&Font>,
+    glyph_cache: &mut GlyphCache,
+    name: &str,
+    top_y: f32,
+    pal: ThemePalette,
+    global_opacity: f32,
+) {
+    let Some(font) = font else {
+        return;
+    };
+    let alpha = (232.0 * global_opacity).clamp(0.0, 255.0) as u8;
+    if alpha < 8 {
+        return;
+    }
+    let font_px = 11.5f32;
+    let (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, name, font_px);
+    if text_w <= 1.0 {
+        return;
+    }
+    let dot_d = 6.5f32;
+    let pad_l = 9.0f32;
+    let pad_r = 10.0f32;
+    let gap = 5.5f32;
+    let w = pixmap.width() as f32;
+    let bw = (pad_l + dot_d + gap + text_w + pad_r).min(w - 16.0);
+    let bh = 20.0f32;
+    let bx = (w - bw) * 0.5;
+
+    if let Some(pill) = rounded_rect(bx, top_y, bw, bh, 10.0) {
+        let mut fill = Paint::default();
+        fill.anti_alias = true;
+        fill.set_color(Color::from_rgba8(
+            pal.bubble_bg[0],
+            pal.bubble_bg[1],
+            pal.bubble_bg[2],
+            alpha,
+        ));
+        pixmap.fill_path(&pill, &fill, FillRule::Winding, Transform::identity(), None);
+
+        let mut border = Paint::default();
+        border.anti_alias = true;
+        border.set_color(Color::from_rgba8(
+            pal.accent[0],
+            pal.accent[1],
+            pal.accent[2],
+            (215.0 * global_opacity) as u8,
+        ));
+        let st = Stroke {
+            width: 1.3,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&pill, &border, &st, Transform::identity(), None);
+    }
+
+    // Online emerald status dot
+    let dot_x = bx + pad_l;
+    let dot_y = top_y + (bh - dot_d) * 0.5;
+    if let Some(r) = Rect::from_xywh(dot_x, dot_y, dot_d, dot_d) {
+        if let Some(dot) = PathBuilder::from_oval(r) {
+            let mut dp = Paint::default();
+            dp.anti_alias = true;
+            dp.set_color(Color::from_rgba8(52, 211, 153, alpha));
+            pixmap.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    let text_x = dot_x + dot_d + gap;
+    let baseline_y = top_y + 13.8;
+    blit_glyphs(
+        pixmap,
+        glyph_cache,
+        &glyphs,
+        text_x,
+        baseline_y,
+        pal.bubble_text,
+        alpha as f32 / 255.0,
+    );
+    trim_glyph_cache(glyph_cache);
 }
 
 fn layout_supported_glyphs(

@@ -62,11 +62,12 @@ pub struct ActivityStatus {
     pub sessions_found: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MediaSessionSnapshot {
-    source: String,
-    title: String,
-    artist: String,
+    pub source: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
 }
 
 const DEDICATED_MUSIC_APPS: &[&str] = &[
@@ -528,9 +529,117 @@ pub fn classify_activity_full(
     }
 
     let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
+    let is_dedicated_music_fg = DEDICATED_MUSIC_APPS.iter().any(|k| fg_app_l.contains(k));
 
-    // 1. WhatsApp in foreground with active audio/media -> Watching statuses (Popcorn!)
-    if is_whatsapp_fg && (peak > 0.004 || !playing_sessions.is_empty()) {
+    // 1. Inspect active GSMTC media sessions FIRST (fixes Spotify + WhatsApp chat,
+    //    Spotify Web in Chrome/Edge, Spotify PWA, and background browser video tabs!).
+    let mut dedicated_music_candidate: Option<(String, String)> = None;
+    let mut dedicated_video_candidate: Option<(String, String)> = None;
+    let mut browser_music_candidate: Option<(String, String)> = None;
+    let mut browser_video_candidate: Option<(String, String)> = None;
+
+    for s in playing_sessions {
+        let src_l = s.source.to_lowercase();
+        let title_l = s.title.to_lowercase();
+        let artist_l = s.artist.to_lowercase();
+        let album_l = s.album.to_lowercase();
+
+        // Dedicated music apps (Spotify Desktop/Store, ytm-rs, Apple Music, Tidal, etc.) -> ALWAYS Music
+        if DEDICATED_MUSIC_APPS.iter().any(|k| src_l.contains(k)) {
+            dedicated_music_candidate = Some((s.source.clone(), s.title.clone()));
+            continue;
+        }
+
+        // Dedicated video/chat apps (WhatsApp, Netflix, VLC, Crunchyroll, etc.) -> ALWAYS Watching
+        if DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| src_l.contains(k)) {
+            dedicated_video_candidate = Some((s.source.clone(), s.title.clone()));
+            continue;
+        }
+
+        // Browsers (Chrome, Edge, Firefox, Brave, Opera, Spotify PWA):
+        // Distinguish music streaming (Spotify Web, YouTube Music, SoundCloud, Apple Music Web,
+        // tracks with AlbumTitle or Spotify's "Track • Artist" tab title) from series/video tabs.
+        if BROWSER_IDENTIFIERS.iter().any(|k| src_l.contains(k)) {
+            let meta_combined = format!("{title_l} {artist_l} {album_l}");
+            let fg_for_browser = if is_browser_fg { &fg_title_l } else { "" };
+
+            let looks_like_whatsapp =
+                meta_combined.contains("whatsapp") || fg_for_browser.contains("whatsapp");
+            let meta_looks_like_series =
+                WATCHING_TITLE_KEYWORDS.iter().any(|k| meta_combined.contains(k));
+            let fg_looks_like_series = !fg_for_browser.is_empty()
+                && WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_for_browser.contains(k));
+            let has_music_keyword = BROWSER_MUSIC_KEYWORDS
+                .iter()
+                .any(|k| meta_combined.contains(k) || fg_for_browser.contains(k));
+            // Spotify Web / Apple Music Web / Tidal Web always set AlbumTitle in MediaSession API
+            // (and Spotify Web sets tab title to "Track • Artist" when playing, dropping the word "Spotify"!)
+            let has_album_metadata = !album_l.trim().is_empty() && !artist_l.trim().is_empty();
+            let spotify_web_bullet_tab =
+                !fg_for_browser.is_empty() && (fg_title.contains(" • ") || fg_title.contains(" · "))
+                    && !artist_l.trim().is_empty();
+
+            let looks_like_music = !looks_like_whatsapp
+                && !meta_looks_like_series
+                && (has_music_keyword
+                    || has_album_metadata
+                    || (spotify_web_bullet_tab && !fg_looks_like_series));
+
+            if looks_like_music {
+                browser_music_candidate = Some((s.source.clone(), s.title.clone()));
+            } else {
+                browser_video_candidate = Some((s.source.clone(), s.title.clone()));
+            }
+            continue;
+        }
+
+        // Unknown media app: if video keywords in title -> Watching, else Music
+        if WATCHING_TITLE_KEYWORDS.iter().any(|k| title_l.contains(k)) {
+            dedicated_video_candidate = Some((s.source.clone(), s.title.clone()));
+        } else {
+            dedicated_music_candidate = Some((s.source.clone(), s.title.clone()));
+        }
+    }
+
+    // Priority resolution:
+    // A. Dedicated video player actively playing -> Watching (Popcorn)
+    if let Some((src, title)) = dedicated_video_candidate {
+        return (ActivityKind::Watching, src, title);
+    }
+
+    // B. Dedicated music player (Spotify, Apple Music, ytm-rs, etc.) actively playing -> Music!
+    //    Only yield to Watching if the user has a browser IN FOREGROUND actively playing a series/video.
+    if let Some((src, title)) = dedicated_music_candidate {
+        let fg_browser_watching = is_browser_fg
+            && browser_video_candidate.is_some()
+            && (WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k))
+                || fg_title_l.contains("youtube")
+                || is_whatsapp_fg);
+        if fg_browser_watching {
+            if let Some((vsrc, vtitle)) = browser_video_candidate {
+                return (ActivityKind::Watching, vsrc, vtitle);
+            }
+        }
+        return (ActivityKind::Music, src, title);
+    }
+
+    // C. Browser music session (Spotify Web, YouTube Music, etc.) -> Music!
+    if let Some((src, title)) = browser_music_candidate {
+        let fg_explicit_watching = is_browser_fg
+            && (WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k)) || is_whatsapp_fg)
+            && browser_video_candidate.is_some();
+        if !fg_explicit_watching {
+            return (ActivityKind::Music, src, title);
+        }
+    }
+
+    // D. Browser video / series session -> Watching (Popcorn)
+    if let Some((src, title)) = browser_video_candidate {
+        return (ActivityKind::Watching, src, title);
+    }
+
+    // E. WhatsApp in foreground with active audio (when NO dedicated music player is playing!) -> Watching status
+    if is_whatsapp_fg && peak > 0.004 {
         return (
             ActivityKind::Watching,
             fg_app.to_string(),
@@ -538,64 +647,9 @@ pub fn classify_activity_full(
         );
     }
 
-    // 2. Inspect active GSMTC media sessions carefully
-    let mut music_candidate: Option<(String, String)> = None;
-    let mut watching_candidate: Option<(String, String)> = None;
-
-    for s in playing_sessions {
-        let src_l = s.source.to_lowercase();
-        let title_l = s.title.to_lowercase();
-        let artist_l = s.artist.to_lowercase();
-
-        // Dedicated video/chat apps (WhatsApp, Netflix, VLC, Crunchyroll, etc.) -> ALWAYS Watching
-        if DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| src_l.contains(k)) {
-            watching_candidate = Some((s.source.clone(), s.title.clone()));
-            continue;
-        }
-
-        // Dedicated music apps (ytm-rs, Spotify, Apple Music, Tidal, etc.) -> Music
-        if DEDICATED_MUSIC_APPS.iter().any(|k| src_l.contains(k)) {
-            music_candidate = Some((s.source.clone(), s.title.clone()));
-            continue;
-        }
-
-        // Browsers (Chrome, Edge, Firefox, Brave, Opera, etc.):
-        // ONLY treat as Music if clearly a music streaming service/track!
-        // Otherwise (series, anime, YouTube videos, WhatsApp Web, streams) -> Watching (Popcorn)!
-        if BROWSER_IDENTIFIERS.iter().any(|k| src_l.contains(k)) {
-            let combined = format!("{title_l} {artist_l} {fg_title_l}");
-            let looks_like_whatsapp = combined.contains("whatsapp");
-            let looks_like_series = WATCHING_TITLE_KEYWORDS.iter().any(|k| combined.contains(k));
-            let looks_like_music = !looks_like_whatsapp
-                && !looks_like_series
-                && BROWSER_MUSIC_KEYWORDS.iter().any(|k| combined.contains(k));
-
-            if looks_like_music {
-                music_candidate = Some((s.source.clone(), s.title.clone()));
-            } else {
-                watching_candidate = Some((s.source.clone(), s.title.clone()));
-            }
-            continue;
-        }
-
-        // Unknown media app: if WhatsApp or video keywords in title -> Watching, else Music
-        if WATCHING_TITLE_KEYWORDS.iter().any(|k| title_l.contains(k)) {
-            watching_candidate = Some((s.source.clone(), s.title.clone()));
-        } else {
-            music_candidate = Some((s.source.clone(), s.title.clone()));
-        }
-    }
-
-    // Priority: Watching (Popcorn) beats Music when you're actively watching a series/status
-    if let Some((src, title)) = watching_candidate {
-        return (ActivityKind::Watching, src, title);
-    }
-    if let Some((src, title)) = music_candidate {
-        return (ActivityKind::Music, src, title);
-    }
-
-    // 3. Streaming/series site open in foreground even if paused/buffering -> Popcorn!
-    if WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k)) {
+    // F. Streaming/series site open in foreground even if paused/buffering -> Popcorn!
+    //    (Never trigger if a dedicated music app like Spotify is in the foreground!)
+    if !is_dedicated_music_fg && WATCHING_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k)) {
         return (
             ActivityKind::Watching,
             fg_app.to_string(),
@@ -669,14 +723,15 @@ fn read_playing_session(
         .SourceAppUserModelId()
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let (title, artist) = session
+    let (title, artist, album) = session
         .TryGetMediaPropertiesAsync()
         .ok()
         .and_then(|op| op.get().ok())
         .map(|props| {
             let t = props.Title().map(|s| s.to_string()).unwrap_or_default();
             let a = props.Artist().map(|s| s.to_string()).unwrap_or_default();
-            (t, a)
+            let al = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+            (t, a, al)
         })
         .unwrap_or_default();
 
@@ -684,6 +739,7 @@ fn read_playing_session(
         source,
         title,
         artist,
+        album,
     })
 }
 
@@ -790,6 +846,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
                     source: parts[1].to_string(),
                     title: parts.get(2).copied().unwrap_or_default().to_string(),
                     artist: parts.get(3).copied().unwrap_or_default().to_string(),
+                    album: String::new(),
                 });
             }
         }
@@ -846,6 +903,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
                         source: app.to_string(),
                         title: split.next().unwrap_or_default().to_string(),
                         artist: split.next().unwrap_or_default().to_string(),
+                        album: String::new(),
                     });
                 }
             }
@@ -915,6 +973,7 @@ mod tests {
             source: "Chrome".into(),
             title: "E1 - La reencarnación".into(),
             artist: "Dead Mount Death Play".into(),
+            album: String::new(),
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.2, "chrome.exe", "AnimeFLV - Chrome");
         assert_eq!(kind, ActivityKind::Watching);
@@ -926,6 +985,7 @@ mod tests {
             source: "Chrome".into(),
             title: "WhatsApp".into(),
             artist: "".into(),
+            album: String::new(),
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.15, "chrome.exe", "WhatsApp - Chrome");
         assert_eq!(kind, ActivityKind::Watching);
@@ -940,9 +1000,60 @@ mod tests {
             source: "ytm-rs.exe".into(),
             title: "The Weekend".into(),
             artist: "Michael Gray".into(),
+            album: String::new(),
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.3, "code.exe", "main.rs - VS Code");
         assert_eq!(kind, ActivityKind::Music);
+    }
+
+    #[test]
+    fn spotify_desktop_web_and_whatsapp_combo_trigger_music_not_watching() {
+        // 1. Spotify Desktop playing while user chats on WhatsApp -> Music (NOT Popcorn!)
+        let spotify_desktop = vec![MediaSessionSnapshot {
+            source: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            album: "After Hours".into(),
+        }];
+        let (k1, _, _) = classify_activity(&spotify_desktop, 0.25, "WhatsApp.exe", "WhatsApp");
+        assert_eq!(k1, ActivityKind::Music);
+
+        // 2. Spotify Desktop playing while a muted background browser tab also has a session -> Music!
+        let spotify_plus_bg_tab = vec![
+            MediaSessionSnapshot {
+                source: "Spotify.exe".into(),
+                title: "Starboy".into(),
+                artist: "The Weeknd".into(),
+                album: "Starboy".into(),
+            },
+            MediaSessionSnapshot {
+                source: "Chrome".into(),
+                title: "Some background video".into(),
+                artist: "".into(),
+                album: "".into(),
+            },
+        ];
+        let (k2, _, _) = classify_activity(&spotify_plus_bg_tab, 0.22, "Code.exe", "main.rs - VS Code");
+        assert_eq!(k2, ActivityKind::Music);
+
+        // 3. Spotify Web in Chrome (drops "Spotify" from title when playing, sets AlbumTitle) -> Music!
+        let spotify_web = vec![MediaSessionSnapshot {
+            source: "Chrome".into(),
+            title: "Bohemian Rhapsody".into(),
+            artist: "Queen".into(),
+            album: "A Night At The Opera".into(),
+        }];
+        let (k3, _, _) = classify_activity(
+            &spotify_web,
+            0.20,
+            "chrome.exe",
+            "Bohemian Rhapsody • Queen - Google Chrome",
+        );
+        assert_eq!(k3, ActivityKind::Music);
+
+        // Even after switching to another app while Spotify Web keeps playing -> Music!
+        let (k4, _, _) = classify_activity(&spotify_web, 0.20, "Code.exe", "notes.md - VS Code");
+        assert_eq!(k4, ActivityKind::Music);
     }
 
     #[test]

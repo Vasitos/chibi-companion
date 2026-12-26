@@ -1,29 +1,40 @@
-//! Ultra-lightweight HTTPS client abstraction:
-//! - Windows: Native OS WinHTTP (TLS 1.3, zero external TLS crates, honors system proxy & certs).
-//! - macOS & Linux: `ureq` with pure-Rust `rustls` + `webpki-roots`.
+//! Ultra-lightweight HTTPS + native WebSocket client abstraction:
+//! - Windows: Native OS WinHTTP (TLS 1.3, native WinHTTP WebSockets, HTTP Keep-Alive,
+//!   zero external TLS crates, honors system proxy & root certs).
+//! - macOS & Linux: `ureq` with pure-Rust `rustls` + `webpki-roots` (connection pooled).
 
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 mod imp {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
-        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-        WinHttpSetTimeouts, WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPTION_DISABLE_FEATURE,
-        WINHTTP_QUERY_LOCATION,
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose,
+        WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_REFRESH,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_WEB_SOCKET_BUFFER_TYPE, WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE,
+        WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE,
+        WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
     };
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn parse_https_parts(url: &str) -> Option<(String, u16, String)> {
-        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("HTTPS://"))?;
+    pub fn parse_url_parts(url: &str) -> Option<(String, u16, String)> {
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("HTTPS://"))
+            .or_else(|| url.strip_prefix("wss://"))
+            .or_else(|| url.strip_prefix("WSS://"))?;
         let (host_port, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
@@ -49,7 +60,7 @@ mod imp {
         }
     }
 
-    unsafe fn check_status_2xx(hreq: *mut c_void) -> bool {
+    unsafe fn query_status_code(hreq: *mut c_void) -> Option<u32> {
         let mut status: u32 = 0;
         let mut len = std::mem::size_of::<u32>() as u32;
         if WinHttpQueryHeaders(
@@ -62,13 +73,216 @@ mod imp {
         )
         .is_err()
         {
-            return false;
+            return None;
         }
-        (200..300).contains(&status)
+        Some(status)
     }
 
-    pub fn get_text(url: &str, user_agent: &str, accept: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
-        let (host, port, path) = parse_https_parts(url)?;
+    unsafe fn check_status_2xx(hreq: *mut c_void) -> bool {
+        matches!(query_status_code(hreq), Some(200..=299))
+    }
+
+    /// Cancels an in-flight blocking WinHTTP request/WebSocket handle safely from another thread.
+    pub struct StreamCancelHandle {
+        raw: AtomicUsize,
+    }
+
+    impl StreamCancelHandle {
+        pub fn new() -> Self {
+            Self {
+                raw: AtomicUsize::new(0),
+            }
+        }
+
+        fn set(&self, h: *mut c_void) {
+            self.raw.store(h as usize, Ordering::SeqCst);
+        }
+
+        fn clear(&self) {
+            self.raw.store(0, Ordering::SeqCst);
+        }
+
+        pub fn cancel(&self) {
+            let h = self.raw.swap(0, Ordering::SeqCst) as *mut c_void;
+            if !h.is_null() {
+                unsafe {
+                    let _ = WinHttpCloseHandle(h);
+                }
+            }
+        }
+    }
+
+    /// Persistent Keep-Alive HTTPS POST client reusing one WinHTTP session + connection.
+    /// Avoids cold TCP + TLS 1.3 handshakes on every Chibi Link message (~50-120ms send latency).
+    pub struct PersistentPoster {
+        host: String,
+        port: u16,
+        user_agent: String,
+        timeout_ms: i32,
+        session: *mut c_void,
+        conn: *mut c_void,
+    }
+
+    // SAFETY: PersistentPoster is owned exclusively by the dedicated TX worker thread.
+    unsafe impl Send for PersistentPoster {}
+
+    impl PersistentPoster {
+        pub fn new(base_url: &str, user_agent: &str, timeout_ms: i32) -> Option<Self> {
+            let (host, port, _) = parse_url_parts(base_url)?;
+            let mut poster = Self {
+                host,
+                port,
+                user_agent: user_agent.to_string(),
+                timeout_ms,
+                session: std::ptr::null_mut(),
+                conn: std::ptr::null_mut(),
+            };
+            poster.ensure_connected();
+            Some(poster)
+        }
+
+        fn reset_handles(&mut self) {
+            unsafe {
+                if !self.conn.is_null() {
+                    let _ = WinHttpCloseHandle(self.conn);
+                    self.conn = std::ptr::null_mut();
+                }
+                if !self.session.is_null() {
+                    let _ = WinHttpCloseHandle(self.session);
+                    self.session = std::ptr::null_mut();
+                }
+            }
+        }
+
+        fn ensure_connected(&mut self) -> bool {
+            unsafe {
+                if self.session.is_null() {
+                    let ua_w = to_wide(&self.user_agent);
+                    self.session = WinHttpOpen(
+                        PCWSTR(ua_w.as_ptr()),
+                        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        0,
+                    );
+                    if self.session.is_null() {
+                        return false;
+                    }
+                    let _ = WinHttpSetTimeouts(
+                        self.session,
+                        self.timeout_ms,
+                        self.timeout_ms,
+                        self.timeout_ms,
+                        self.timeout_ms,
+                    );
+                }
+                if self.conn.is_null() {
+                    let host_w = to_wide(&self.host);
+                    self.conn = WinHttpConnect(
+                        self.session,
+                        PCWSTR(host_w.as_ptr()),
+                        self.port,
+                        0,
+                    );
+                    if self.conn.is_null() {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+
+        fn send_once(&mut self, path: &str, body: &str) -> bool {
+            if !self.ensure_connected() {
+                return false;
+            }
+            unsafe {
+                let verb_w = to_wide("POST");
+                let path_w = to_wide(path);
+                let h_req = HInternet(WinHttpOpenRequest(
+                    self.conn,
+                    PCWSTR(verb_w.as_ptr()),
+                    PCWSTR(path_w.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    std::ptr::null(),
+                    WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+                ));
+                if h_req.0.is_null() {
+                    return false;
+                }
+
+                let hdrs = to_wide(
+                    "Content-Type: text/plain; charset=utf-8\r\nTitle: ChibiLink\r\nCache: yes\r\n",
+                );
+                let hdr_slice = &hdrs[..hdrs.len() - 1];
+                let bytes = body.as_bytes();
+
+                if WinHttpSendRequest(
+                    h_req.0,
+                    Some(hdr_slice),
+                    Some(bytes.as_ptr() as *const c_void),
+                    bytes.len() as u32,
+                    bytes.len() as u32,
+                    0,
+                )
+                .is_err()
+                {
+                    return false;
+                }
+                if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
+                    return false;
+                }
+                let ok = check_status_2xx(h_req.0);
+                // Drain short JSON ack body so WinHTTP cleanly reuses the Keep-Alive socket!
+                let mut drain = [0u8; 512];
+                loop {
+                    let mut avail: u32 = 0;
+                    if WinHttpQueryDataAvailable(h_req.0, &mut avail).is_err() || avail == 0 {
+                        break;
+                    }
+                    let mut read: u32 = 0;
+                    let to_read = avail.min(drain.len() as u32);
+                    if WinHttpReadData(
+                        h_req.0,
+                        drain.as_mut_ptr() as *mut c_void,
+                        to_read,
+                        &mut read,
+                    )
+                    .is_err()
+                        || read == 0
+                    {
+                        break;
+                    }
+                }
+                ok
+            }
+        }
+
+        /// Posts `body` to `path`, retrying once with a fresh connection if the pooled socket went stale.
+        pub fn post(&mut self, path: &str, body: &str) -> bool {
+            if self.send_once(path, body) {
+                return true;
+            }
+            self.reset_handles();
+            self.send_once(path, body)
+        }
+    }
+
+    impl Drop for PersistentPoster {
+        fn drop(&mut self) {
+            self.reset_handles();
+        }
+    }
+
+    pub fn get_text(
+        url: &str,
+        user_agent: &str,
+        accept: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Option<String> {
+        let (host, port, path) = parse_url_parts(url)?;
         unsafe {
             let ua_w = to_wide(user_agent);
             let h_session = HInternet(WinHttpOpen(
@@ -81,10 +295,21 @@ mod imp {
             if h_session.0.is_null() {
                 return None;
             }
-            let _ = WinHttpSetTimeouts(h_session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+            let _ = WinHttpSetTimeouts(
+                h_session.0,
+                timeout_ms,
+                timeout_ms,
+                timeout_ms,
+                timeout_ms,
+            );
 
             let host_w = to_wide(&host);
-            let h_conn = HInternet(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
+            let h_conn = HInternet(WinHttpConnect(
+                h_session.0,
+                PCWSTR(host_w.as_ptr()),
+                port,
+                0,
+            ));
             if h_conn.0.is_null() {
                 return None;
             }
@@ -118,18 +343,21 @@ mod imp {
             let mut out = Vec::new();
             let mut chunk = [0u8; 8192];
             while out.len() < max_bytes {
+                let mut avail: u32 = 0;
+                if WinHttpQueryDataAvailable(h_req.0, &mut avail).is_err() || avail == 0 {
+                    break;
+                }
+                let to_read = (avail as usize).min(chunk.len()).min(max_bytes - out.len()) as u32;
                 let mut read: u32 = 0;
                 if WinHttpReadData(
                     h_req.0,
                     chunk.as_mut_ptr() as *mut c_void,
-                    chunk.len().min(max_bytes - out.len()) as u32,
+                    to_read,
                     &mut read,
                 )
                 .is_err()
+                    || read == 0
                 {
-                    break;
-                }
-                if read == 0 {
                     break;
                 }
                 out.extend_from_slice(&chunk[..read as usize]);
@@ -145,7 +373,8 @@ mod imp {
         user_agent: &str,
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<Option<String>, String> {
-        let (host, port, path) = parse_https_parts(url).ok_or("Enlace no válido")?;
+        let (host, port, path) =
+            parse_url_parts(url).ok_or_else(|| "URL de descarga no válida".to_string())?;
         let fail = |e: windows::core::Error| format!("Error de red: {e}");
         unsafe {
             let ua_w = to_wide(user_agent);
@@ -157,14 +386,16 @@ mod imp {
                 0,
             ));
             if h_session.0.is_null() {
-                return Err(fail(windows::core::Error::from_win32()));
+                return Err("No se pudo iniciar la descarga".to_string());
             }
-            let _ = WinHttpSetTimeouts(h_session.0, 10_000, 10_000, 30_000, 30_000);
+            let _ = WinHttpSetTimeouts(h_session.0, 10_000, 10_000, 15_000, 30_000);
+
             let host_w = to_wide(&host);
             let h_conn = HInternet(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
             if h_conn.0.is_null() {
-                return Err(fail(windows::core::Error::from_win32()));
+                return Err("No se pudo conectar con el servidor".to_string());
             }
+
             let verb_w = to_wide("GET");
             let path_w = to_wide(&path);
             let h_req = HInternet(WinHttpOpenRequest(
@@ -177,32 +408,54 @@ mod imp {
                 WINHTTP_FLAG_SECURE,
             ));
             if h_req.0.is_null() {
-                return Err(fail(windows::core::Error::from_win32()));
+                return Err("No se pudo crear la petición de descarga".to_string());
             }
-            WinHttpSetOption(
-                Some(h_req.0 as *const c_void),
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
-            )
-            .map_err(fail)?;
+            let disable = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+            let _ = WinHttpSetOption(h_req.0, WINHTTP_OPTION_DISABLE_FEATURE, Some(&disable));
+
             WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(fail)?;
             WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(fail)?;
 
-            if !check_status_2xx(h_req.0) {
-                // Longer than any signed GitHub download link.
-                let mut location = vec![0u16; 8192];
-                let mut bytes = (location.len() * 2) as u32;
+            let mut status: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            WinHttpQueryHeaders(
+                h_req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut c_void),
+                &mut size,
+                None,
+            )
+            .map_err(fail)?;
+
+            if (300..400).contains(&status) {
+                let mut bytes: u32 = 0;
+                let _ = WinHttpQueryHeaders(
+                    h_req.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    None,
+                    &mut bytes,
+                    None,
+                );
+                if bytes == 0 {
+                    return Err("Redirección sin destino".to_string());
+                }
+                let mut location = vec![0u16; (bytes as usize / 2) + 1];
                 WinHttpQueryHeaders(
                     h_req.0,
                     WINHTTP_QUERY_LOCATION,
                     PCWSTR::null(),
                     Some(location.as_mut_ptr() as *mut c_void),
                     &mut bytes,
-                    std::ptr::null_mut(),
+                    None,
                 )
                 .map_err(|_| "El servidor no pudo entregar la descarga".to_string())?;
                 location.truncate(bytes as usize / 2);
                 return Ok(Some(String::from_utf16_lossy(&location)));
+            }
+            if !(200..300).contains(&status) {
+                return Err(format!("El servidor respondió {status}"));
             }
 
             let mut chunk = vec![0u8; 64 * 1024];
@@ -223,79 +476,20 @@ mod imp {
         }
     }
 
-    pub fn post_text(url: &str, user_agent: &str, body: &str, timeout_ms: i32) -> bool {
-        let Some((host, port, path)) = parse_https_parts(url) else {
-            return false;
-        };
-        unsafe {
-            let ua_w = to_wide(user_agent);
-            let h_session = HInternet(WinHttpOpen(
-                PCWSTR(ua_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            ));
-            if h_session.0.is_null() {
-                return false;
-            }
-            let _ = WinHttpSetTimeouts(h_session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-
-            let host_w = to_wide(&host);
-            let h_conn = HInternet(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
-            if h_conn.0.is_null() {
-                return false;
-            }
-
-            let verb_w = to_wide("POST");
-            let path_w = to_wide(&path);
-            let h_req = HInternet(WinHttpOpenRequest(
-                h_conn.0,
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            ));
-            if h_req.0.is_null() {
-                return false;
-            }
-
-            let hdrs = to_wide("Content-Type: text/plain; charset=utf-8\r\nTitle: ChibiLink\r\n");
-            let hdr_slice = &hdrs[..hdrs.len() - 1];
-            let bytes = body.as_bytes();
-
-            if WinHttpSendRequest(
-                h_req.0,
-                Some(hdr_slice),
-                Some(bytes.as_ptr() as *const c_void),
-                bytes.len() as u32,
-                bytes.len() as u32,
-                0,
-            )
-            .is_err()
-            {
-                return false;
-            }
-            if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
-                return false;
-            }
-            check_status_2xx(h_req.0)
-        }
-    }
-
-    pub fn stream_lines<F>(
-        url: &str,
+    /// Real-time native WinHTTP WebSocket stream (`wss://...`).
+    /// Delivers every single frame immediately with zero HTTP chunked buffering and 0.00% idle CPU.
+    fn stream_websocket<F>(
+        ws_url: &str,
         user_agent: &str,
         read_timeout_ms: i32,
         stop_flag: &AtomicBool,
-        mut on_line: F,
+        cancel: &Arc<StreamCancelHandle>,
+        on_message: &mut F,
     ) -> bool
     where
         F: FnMut(&str),
     {
-        let Some((host, port, path)) = parse_https_parts(url) else {
+        let Some((host, port, path)) = parse_url_parts(ws_url) else {
             return false;
         };
         unsafe {
@@ -313,69 +507,262 @@ mod imp {
             let _ = WinHttpSetTimeouts(h_session.0, 8000, 8000, 8000, read_timeout_ms);
 
             let host_w = to_wide(&host);
-            let h_conn = HInternet(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
+            let h_conn = HInternet(WinHttpConnect(
+                h_session.0,
+                PCWSTR(host_w.as_ptr()),
+                port,
+                0,
+            ));
             if h_conn.0.is_null() {
                 return false;
             }
 
             let verb_w = to_wide("GET");
             let path_w = to_wide(&path);
-            let h_req = HInternet(WinHttpOpenRequest(
+            let h_req = WinHttpOpenRequest(
                 h_conn.0,
                 PCWSTR(verb_w.as_ptr()),
                 PCWSTR(path_w.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
                 std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            ));
-            if h_req.0.is_null() {
+                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+            );
+            if h_req.is_null() {
+                return false;
+            }
+            let h_req_guard = HInternet(h_req);
+
+            // Request HTTP/1.1 -> WebSocket upgrade
+            if WinHttpSetOption(
+                Some(h_req_guard.0),
+                WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
+                None,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            if WinHttpSendRequest(h_req_guard.0, None, None, 0, 0, 0).is_err() {
+                return false;
+            }
+            if WinHttpReceiveResponse(h_req_guard.0, std::ptr::null_mut()).is_err() {
+                return false;
+            }
+            // Must receive 101 Switching Protocols
+            if query_status_code(h_req_guard.0) != Some(101) {
                 return false;
             }
 
-            if WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).is_err() {
+            let h_ws = WinHttpWebSocketCompleteUpgrade(h_req_guard.0, 0);
+            if h_ws.is_null() {
                 return false;
             }
-            if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
-                return false;
-            }
-            if !check_status_2xx(h_req.0) {
-                return false;
-            }
+            // Request handle is no longer needed after upgrade
+            drop(h_req_guard);
 
-            let mut pending = Vec::<u8>::new();
+            cancel.set(h_ws);
+
+            let mut msg_buf = Vec::<u8>::with_capacity(1024);
             let mut chunk = [0u8; 4096];
+
             while !stop_flag.load(Ordering::Relaxed) {
-                let mut read: u32 = 0;
-                if WinHttpReadData(
-                    h_req.0,
+                let mut bytes_read: u32 = 0;
+                let mut buf_type = WINHTTP_WEB_SOCKET_BUFFER_TYPE(0);
+                let err = WinHttpWebSocketReceive(
+                    h_ws,
                     chunk.as_mut_ptr() as *mut c_void,
                     chunk.len() as u32,
-                    &mut read,
-                )
-                .is_err()
-                {
+                    &mut bytes_read,
+                    &mut buf_type,
+                );
+                if err != 0 {
                     break;
                 }
-                if read == 0 {
+                if buf_type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE {
                     break;
                 }
-                pending.extend_from_slice(&chunk[..read as usize]);
-                while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
-                    let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
-                    if let Ok(line) = std::str::from_utf8(&line_bytes) {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            on_line(trimmed);
+                if bytes_read > 0 {
+                    msg_buf.extend_from_slice(&chunk[..bytes_read as usize]);
+                }
+                if buf_type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
+                    if let Ok(text) = std::str::from_utf8(&msg_buf) {
+                        for line in text.lines() {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                on_message(trimmed);
+                            }
                         }
                     }
+                    msg_buf.clear();
+                } else if buf_type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE {
+                    if msg_buf.len() > 32768 {
+                        msg_buf.clear();
+                    }
+                } else {
+                    msg_buf.clear();
                 }
-                if pending.len() > 32768 {
-                    pending.clear();
-                }
+            }
+
+            // Close handle safely only if cancel() hasn't already closed it
+            let prev = cancel.raw.swap(0, Ordering::SeqCst) as *mut c_void;
+            if !prev.is_null() {
+                let _ = WinHttpWebSocketClose(
+                    prev,
+                    WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.0 as u16,
+                    None,
+                    0,
+                );
+                let _ = WinHttpCloseHandle(prev);
             }
             true
         }
+    }
+
+    /// Unbuffered HTTPS JSON-lines streaming fallback using `WinHttpQueryDataAvailable`
+    /// so every incoming line is delivered immediately without waiting to fill a 4 KB buffer.
+    fn stream_https_lines<F>(
+        url: &str,
+        user_agent: &str,
+        read_timeout_ms: i32,
+        stop_flag: &AtomicBool,
+        cancel: &Arc<StreamCancelHandle>,
+        on_line: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&str),
+    {
+        let Some((host, port, path)) = parse_url_parts(url) else {
+            return false;
+        };
+        unsafe {
+            let ua_w = to_wide(user_agent);
+            let h_session = HInternet(WinHttpOpen(
+                PCWSTR(ua_w.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return false;
+            }
+            let _ = WinHttpSetTimeouts(h_session.0, 8000, 8000, 8000, read_timeout_ms);
+
+            let host_w = to_wide(&host);
+            let h_conn = HInternet(WinHttpConnect(
+                h_session.0,
+                PCWSTR(host_w.as_ptr()),
+                port,
+                0,
+            ));
+            if h_conn.0.is_null() {
+                return false;
+            }
+
+            let verb_w = to_wide("GET");
+            let path_w = to_wide(&path);
+            let h_req = WinHttpOpenRequest(
+                h_conn.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+            );
+            if h_req.is_null() {
+                return false;
+            }
+
+            cancel.set(h_req);
+            let mut connected = false;
+
+            if WinHttpSendRequest(h_req, None, None, 0, 0, 0).is_ok()
+                && WinHttpReceiveResponse(h_req, std::ptr::null_mut()).is_ok()
+                && check_status_2xx(h_req)
+            {
+                connected = true;
+                let mut pending = Vec::<u8>::new();
+                let mut chunk = [0u8; 4096];
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let mut avail: u32 = 0;
+                    if WinHttpQueryDataAvailable(h_req, &mut avail).is_err() || avail == 0 {
+                        break;
+                    }
+                    let to_read = avail.min(chunk.len() as u32);
+                    let mut read: u32 = 0;
+                    if WinHttpReadData(
+                        h_req,
+                        chunk.as_mut_ptr() as *mut c_void,
+                        to_read,
+                        &mut read,
+                    )
+                    .is_err()
+                        || read == 0
+                    {
+                        break;
+                    }
+                    pending.extend_from_slice(&chunk[..read as usize]);
+                    while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
+                        if let Ok(line) = std::str::from_utf8(&line_bytes) {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                on_line(trimmed);
+                            }
+                        }
+                    }
+                    if pending.len() > 32768 {
+                        pending.clear();
+                    }
+                }
+            }
+
+            let prev = cancel.raw.swap(0, Ordering::SeqCst) as *mut c_void;
+            if !prev.is_null() {
+                let _ = WinHttpCloseHandle(prev);
+            }
+            cancel.clear();
+            connected
+        }
+    }
+
+    /// Connects via real-time native WinHTTP WebSocket (`ws_url`), automatically falling back
+    /// to unbuffered `WinHttpQueryDataAvailable` HTTPS streaming (`fallback_https_url`) if needed.
+    pub fn stream_realtime<F>(
+        ws_url: &str,
+        fallback_https_url: &str,
+        user_agent: &str,
+        read_timeout_ms: i32,
+        stop_flag: &AtomicBool,
+        cancel: &Arc<StreamCancelHandle>,
+        mut on_message: F,
+    ) -> bool
+    where
+        F: FnMut(&str),
+    {
+        if stream_websocket(
+            ws_url,
+            user_agent,
+            read_timeout_ms,
+            stop_flag,
+            cancel,
+            &mut on_message,
+        ) {
+            return true;
+        }
+        if stop_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        stream_https_lines(
+            fallback_https_url,
+            user_agent,
+            read_timeout_ms,
+            stop_flag,
+            cancel,
+            &mut on_message,
+        )
     }
 }
 
@@ -383,9 +770,62 @@ mod imp {
 mod imp {
     use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
-    pub fn get_text(url: &str, user_agent: &str, accept: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
+    pub struct StreamCancelHandle;
+    impl StreamCancelHandle {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn cancel(&self) {}
+    }
+
+    pub struct PersistentPoster {
+        base_url: String,
+        agent: ureq::Agent,
+    }
+
+    impl PersistentPoster {
+        pub fn new(base_url: &str, user_agent: &str, timeout_ms: i32) -> Option<Self> {
+            let t = Duration::from_millis(timeout_ms.max(1000) as u64);
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(t)
+                .timeout_write(t)
+                .timeout_read(t)
+                .user_agent(user_agent)
+                .build();
+            Some(Self {
+                base_url: base_url.trim_end_matches('/').to_string(),
+                agent,
+            })
+        }
+
+        pub fn post(&mut self, path: &str, body: &str) -> bool {
+            let url = format!("{}{}", self.base_url, path);
+            for _ in 0..2 {
+                let res = self
+                    .agent
+                    .post(&url)
+                    .set("Title", "ChibiLink")
+                    .set("Cache", "yes")
+                    .set("Content-Type", "text/plain; charset=utf-8")
+                    .send_string(body);
+                if res.is_ok() {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    pub fn get_text(
+        url: &str,
+        user_agent: &str,
+        accept: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Option<String> {
         let t = Duration::from_millis(timeout_ms.max(1000) as u64);
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(t)
@@ -421,7 +861,9 @@ mod imp {
         })?;
         if resp.status() >= 300 {
             let location = resp.header("Location").map(str::to_string);
-            return location.map(Some).ok_or("Redirección sin destino".to_string());
+            return location
+                .map(Some)
+                .ok_or_else(|| "Redirección sin destino".to_string());
         }
         let mut reader = resp.into_reader();
         let mut chunk = vec![0u8; 64 * 1024];
@@ -435,27 +877,14 @@ mod imp {
         }
     }
 
-    pub fn post_text(url: &str, user_agent: &str, body: &str, timeout_ms: i32) -> bool {
-        let t = Duration::from_millis(timeout_ms.max(1000) as u64);
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(t)
-            .timeout_write(t)
-            .timeout_read(t)
-            .user_agent(user_agent)
-            .build();
-        agent
-            .post(url)
-            .set("Title", "ChibiLink")
-            .send_string(body)
-            .is_ok()
-    }
-
-    pub fn stream_lines<F>(
-        url: &str,
+    pub fn stream_realtime<F>(
+        _ws_url: &str,
+        fallback_https_url: &str,
         user_agent: &str,
         read_timeout_ms: i32,
         stop_flag: &AtomicBool,
-        mut on_line: F,
+        _cancel: &Arc<StreamCancelHandle>,
+        mut on_message: F,
     ) -> bool
     where
         F: FnMut(&str),
@@ -465,7 +894,7 @@ mod imp {
             .timeout_read(Duration::from_millis(read_timeout_ms.max(5000) as u64))
             .user_agent(user_agent)
             .build();
-        let Ok(resp) = agent.get(url).call() else {
+        let Ok(resp) = agent.get(fallback_https_url).call() else {
             return false;
         };
         let reader = BufReader::new(resp.into_reader());
@@ -478,12 +907,14 @@ mod imp {
             };
             let trimmed = line_str.trim();
             if !trimmed.is_empty() {
-                on_line(trimmed);
+                on_message(trimmed);
             }
         }
         true
     }
 }
+
+pub use imp::{PersistentPoster, StreamCancelHandle};
 
 pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
     get_text_as(url, user_agent, "*/*", max_bytes, timeout_ms)
@@ -520,19 +951,25 @@ pub fn download(
     Err("Demasiadas redirecciones".to_string())
 }
 
-pub fn post_text(url: &str, user_agent: &str, body: &str, timeout_ms: i32) -> bool {
-    imp::post_text(url, user_agent, body, timeout_ms)
-}
-
-pub fn stream_lines<F>(
-    url: &str,
+pub fn stream_realtime<F>(
+    ws_url: &str,
+    fallback_https_url: &str,
     user_agent: &str,
     read_timeout_ms: i32,
     stop_flag: &AtomicBool,
-    on_line: F,
+    cancel: &Arc<StreamCancelHandle>,
+    on_message: F,
 ) -> bool
 where
     F: FnMut(&str),
 {
-    imp::stream_lines(url, user_agent, read_timeout_ms, stop_flag, on_line)
+    imp::stream_realtime(
+        ws_url,
+        fallback_https_url,
+        user_agent,
+        read_timeout_ms,
+        stop_flag,
+        cancel,
+        on_message,
+    )
 }

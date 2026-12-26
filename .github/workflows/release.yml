@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release SemVer tag to create & publish (e.g. v3.4.0)"
-        required: true
+        description: "Optional explicit SemVer tag (leave blank to auto-compute from Conventional Commits)"
+        required: false
+        default: ""
         type: string
       prerelease:
         description: "Mark release as pre-release"
@@ -13,6 +14,8 @@ on:
         default: false
         type: boolean
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -25,12 +28,13 @@ concurrency:
 
 jobs:
   # =========================================================================
-  # 1. PREPARE: Validate SemVer, reserve tag & Draft Release (atomic guard)
+  # 1. PREPARE: Semantic Release (Conventional Commits), tag & Draft Release
   # =========================================================================
   prepare:
-    name: Prepare Tag & Draft Release
+    name: Prepare SemVer Tag & Draft Release
     runs-on: ubuntu-latest
     outputs:
+      should_release: ${{ steps.init.outputs.should_release }}
       version: ${{ steps.init.outputs.version }}
       pkg_version: ${{ steps.init.outputs.pkg_version }}
       rpm_version: ${{ steps.init.outputs.rpm_version }}
@@ -40,7 +44,12 @@ jobs:
       can_rollback: ${{ steps.init.outputs.can_rollback }}
 
     steps:
-      - name: Validate version & create tag + draft release
+      - name: Checkout repository history for Semantic Release
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine SemVer (Conventional Commits) & create tag + draft release
         id: init
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,20 +58,67 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            VERSION="${INPUT_VERSION}"
-            PRERELEASE="${INPUT_PRERELEASE:-false}"
-          else
+          CREATE_TAG="false"
+          PRERELEASE="${INPUT_PRERELEASE:-false}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME}"
             if [[ "${VERSION}" == *-* ]]; then
               PRERELEASE="true"
-            else
-              PRERELEASE="false"
             fi
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+            CREATE_TAG="true"
+          else
+            # Semantic Release: compute next SemVer from Conventional Commits since last v* tag
+            LAST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            if [ -z "${LAST_TAG}" ]; then
+              LAST_TAG="v0.0.0"
+              RANGE="HEAD"
+            else
+              RANGE="${LAST_TAG}..HEAD"
+            fi
+
+            COMMITS=$(git log "${RANGE}" --format="%s%n%b%n---END---" || true)
+            if [ -z "${COMMITS}" ]; then
+              echo "No new commits since ${LAST_TAG}; skipping release."
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+
+            BUMP="none"
+            if echo "${COMMITS}" | grep -Eq '(^BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)'; then
+              BUMP="major"
+            elif echo "${COMMITS}" | grep -Eq '^feat(\([^)]+\))?:'; then
+              BUMP="minor"
+            elif echo "${COMMITS}" | grep -Eq '^(fix|perf|refactor)(\([^)]+\))?:'; then
+              BUMP="patch"
+            fi
+
+            if [ "${BUMP}" = "none" ]; then
+              echo "No releasable Conventional Commits (feat/fix/perf/refactor/BREAKING) since ${LAST_TAG}; skipping release."
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+
+            BASE="${LAST_TAG#v}"
+            BASE="${BASE%%-*}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE}"
+            case "${BUMP}" in
+              major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+              minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+              patch) PATCH=$((PATCH + 1)) ;;
+            esac
+            VERSION="v${MAJOR}.${MINOR}.${PATCH}"
+            CREATE_TAG="true"
+            echo "Semantic Release computed ${LAST_TAG} -> ${VERSION} (${BUMP})"
           fi
 
           if ! [[ "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid SemVer tag '${VERSION}'. Expected format like v3.4.0 or v3.4.0-rc.1"
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
             echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
             exit 1
           fi
@@ -71,6 +127,7 @@ jobs:
           RPM_VERSION="${PKG_VERSION//-/\~}"
           ARCH_VERSION="${PKG_VERSION//-/_}"
 
+          echo "should_release=true" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "pkg_version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "rpm_version=${RPM_VERSION}" >> "${GITHUB_OUTPUT}"
@@ -88,8 +145,8 @@ jobs:
             fi
           fi
 
-          # For manual workflow_dispatch, ensure tag does not already exist, then create it
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+          # Create tag for automatic semantic release or manual workflow_dispatch
+          if [ "${CREATE_TAG}" = "true" ]; then
             if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
               echo "::error::Git tag '${VERSION}' already exists! Pick a new version tag."
               echo "can_rollback=false" >> "${GITHUB_OUTPUT}"
@@ -129,12 +186,20 @@ jobs:
   build-windows:
     name: Build Windows (x86_64)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        shell: pwsh
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: |
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$env:PKG_VERSION`"" | Set-Content Cargo.toml
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -148,7 +213,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package Windows installer, standalone .exe & portable .zip
+      - name: Package Windows installer (.exe) & portable .zip (with characters/)
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -157,8 +222,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           $stage = "dist/ChibiCompanion"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $exe = "dist/ChibiCompanion-$env:VERSION-windows-x86_64.exe"
-          Copy-Item "target/release/ChibiCompanion.exe" $exe
           Copy-Item "target/release/ChibiCompanion.exe" "$stage/"
           Copy-Item -Recurse "characters" "$stage/characters"
           Copy-Item "README.md", "LICENSE" "$stage/"
@@ -169,15 +232,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           $setup = "dist/ChibiCompanion-Setup-$env:VERSION-windows-x86_64.exe"
           Remove-Item -Recurse -Force $stage
-          Get-Item $exe, $zip, $setup
+          Get-Item $zip, $setup
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: build-windows
-          path: |
-            dist/ChibiCompanion-*-windows-x86_64.exe
-            dist/ChibiCompanion-*-windows-x86_64.zip
+          path: dist/ChibiCompanion-*-windows-x86_64.*
           if-no-files-found: error
 
   # =========================================================================
@@ -186,12 +247,18 @@ jobs:
   build-macos:
     name: Build macOS (Universal2)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: macos-15
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i '' "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Install Rust stable (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
@@ -279,12 +346,18 @@ jobs:
   build-ubuntu:
     name: Build Linux Ubuntu (.deb + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Install Ubuntu build dependencies
         run: |
@@ -375,6 +448,7 @@ jobs:
   build-fedora:
     name: Build Linux Fedora (.rpm + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
@@ -401,6 +475,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Run unit tests
         run: cargo test
@@ -491,6 +570,7 @@ jobs:
   build-arch:
     name: Build Linux Arch (.pkg.tar.zst + .tar.gz)
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -515,6 +595,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Sync Cargo.toml version to release SemVer
+        env:
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+        run: sed -i "s/^version = \".*\"/version = \"${PKG_VERSION}\"/" Cargo.toml
 
       - name: Run unit tests
         run: cargo test
@@ -599,6 +684,7 @@ jobs:
       - build-ubuntu
       - build-fedora
       - build-arch
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Download all 5 OS build artifacts
@@ -620,7 +706,6 @@ jobs:
 
           EXPECTED=(
             "ChibiCompanion-Setup-${VERSION}-windows-x86_64.exe"
-            "ChibiCompanion-${VERSION}-windows-x86_64.exe"
             "ChibiCompanion-${VERSION}-windows-x86_64.zip"
             "ChibiCompanion-${VERSION}-macos-universal.dmg"
             "ChibiCompanion-${VERSION}-macos-universal.zip"

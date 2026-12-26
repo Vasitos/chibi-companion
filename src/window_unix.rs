@@ -19,11 +19,13 @@
 //!   - `H`: Return to home corner
 //!   - `Q` / `Esc`: Graceful exit with goodbye wave
 
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
@@ -37,11 +39,13 @@ use crate::character::{
     CharacterEntry, LoadedCharacter,
 };
 use crate::chibi_link::ChibiLinkClient;
-use crate::config::{Settings, SettingsWatcher};
+use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
+use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
+use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
@@ -71,6 +75,15 @@ fn build_menu_snapshot<'a>(
 struct UnixApp {
     window: Option<Rc<Window>>,
     backend: Option<UnixDisplayBackend>,
+
+    peer_window: Option<Rc<Window>>,
+    _peer_context: Option<Context<Rc<Window>>>,
+    peer_surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    peer_character: Option<LoadedCharacter>,
+    peer_loaded_char_id: String,
+    peer_model: PeerChibiModel,
+    peer_renderer: Renderer,
+    peer_last_outer_pos: (i32, i32),
 
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -119,6 +132,10 @@ impl UnixApp {
         let w = model.window_width().max(1) as u32;
         let h = model.window_height().max(1) as u32;
         let renderer = Renderer::new(w, h);
+        let peer_model = PeerChibiModel::new(model.settings.size);
+        let pw = peer_model.window_width().max(1) as u32;
+        let ph = peer_model.window_height().max(1) as u32;
+        let peer_renderer = Renderer::new(pw, ph);
         let activity = WindowsActivityDetector::start(
             model.settings.performance.activity_poll(),
             Duration::from_millis(3000),
@@ -141,6 +158,14 @@ impl UnixApp {
         Self {
             window: None,
             backend: None,
+            peer_window: None,
+            _peer_context: None,
+            peer_surface: None,
+            peer_character: None,
+            peer_loaded_char_id: String::new(),
+            peer_model,
+            peer_renderer,
+            peer_last_outer_pos: (0, 0),
             available_characters,
             character,
             model,
@@ -341,6 +366,74 @@ impl UnixApp {
         }
     }
 
+    fn present_peer_frame(&mut self) {
+        if !self.peer_model.visible {
+            return;
+        }
+        let w = self.peer_model.window_width().max(1) as u32;
+        let h = self.peer_model.window_height().max(1) as u32;
+        self.peer_renderer.resize(w, h);
+
+        if let Some(win) = &self.peer_window {
+            let target_pos = (
+                self.peer_model.pos_x.round() as i32,
+                self.peer_model.pos_y.round() as i32,
+            );
+            if !self.peer_model.dragging && target_pos != self.peer_last_outer_pos {
+                win.set_outer_position(PhysicalPosition::new(target_pos.0, target_pos.1));
+                self.peer_last_outer_pos = target_pos;
+            }
+        }
+
+        if let Some(surface) = self.peer_surface.as_mut() {
+            if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
+                let _ = surface.resize(nw, nh);
+                if let Ok(mut buffer) = surface.buffer_mut() {
+                    let char_ref = self.peer_character.as_ref().unwrap_or(&self.character);
+                    let pal = self.model.settings.theme.palette();
+                    self.peer_renderer.render_peer_to_argb_u32(
+                        &self.peer_model,
+                        char_ref,
+                        pal,
+                        &mut buffer,
+                    );
+                    let _ = buffer.present();
+                }
+            }
+        }
+    }
+
+    fn ensure_peer_window(&mut self, event_loop: &ActiveEventLoop) {
+        if self.peer_window.is_some() {
+            return;
+        }
+        let pw = self.peer_model.window_width().max(1) as u32;
+        let ph = self.peer_model.window_height().max(1) as u32;
+        let mut attrs = WindowAttributes::default()
+            .with_title("Chibi Link Friend")
+            .with_inner_size(PhysicalSize::new(pw, ph))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false);
+        if self.model.settings.always_on_top {
+            attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
+        }
+        if let Ok(win) = event_loop.create_window(attrs) {
+            let rc = Rc::new(win);
+            let ctx = Context::new(rc.clone()).ok();
+            let surf = ctx.as_ref().and_then(|c| Surface::new(c, rc.clone()).ok());
+            let init_pos = (
+                self.peer_model.pos_x.round() as i32,
+                self.peer_model.pos_y.round() as i32,
+            );
+            rc.set_outer_position(PhysicalPosition::new(init_pos.0, init_pos.1));
+            self.peer_last_outer_pos = init_pos;
+            self.peer_window = Some(rc);
+            self._peer_context = ctx;
+            self.peer_surface = surf;
+        }
+    }
+
     fn cycle_character(&mut self) {
         if self.available_characters.len() <= 1 {
             return;
@@ -418,9 +511,37 @@ impl ApplicationHandler for UnixApp {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
+        window_id: WindowId,
         event: WindowEvent,
     ) {
+        let is_peer_win = self
+            .peer_window
+            .as_ref()
+            .map(|w| w.id() == window_id)
+            .unwrap_or(false);
+        if is_peer_win {
+            match event {
+                WindowEvent::RedrawRequested => self.present_peer_frame(),
+                WindowEvent::Moved(pos) => {
+                    self.peer_last_outer_pos = (pos.x, pos.y);
+                    self.peer_model.pos_x = pos.x as f32;
+                    self.peer_model.pos_y = pos.y as f32;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.peer_model.on_click();
+                    if let Some(w) = &self.peer_window {
+                        let _ = w.drag_window();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 self.model.request_graceful_exit(&self.character.manifest);
@@ -428,8 +549,6 @@ impl ApplicationHandler for UnixApp {
             WindowEvent::Moved(pos) => {
                 self.last_outer_pos = (pos.x, pos.y);
                 if self.drag_active {
-                    let dx = pos.x as f32 - self.model.pos_x;
-                    self.model.drag_vel_x = self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
                     self.model.pos_x = pos.x as f32;
                     self.model.pos_y = pos.y as f32;
                 }
@@ -645,6 +764,78 @@ impl ApplicationHandler for UnixApp {
                                 ParticleKind::Sparkle,
                             );
                         }
+                        "b" => {
+                            let presets = [
+                                AlarmSoundPreset::Chime,
+                                AlarmSoundPreset::Crystal,
+                                AlarmSoundPreset::ZenBell,
+                                AlarmSoundPreset::Retro,
+                                AlarmSoundPreset::Silent,
+                            ];
+                            let idx = presets
+                                .iter()
+                                .position(|p| *p == self.model.settings.alarm_sound)
+                                .unwrap_or(0);
+                            let next = presets[(idx + 1) % presets.len()];
+                            self.model.settings.alarm_sound = next;
+                            self.model.settings.save();
+                            play_event_sound(
+                                next,
+                                &self.model.settings.custom_alarm_path,
+                                self.model.settings.alarm_volume,
+                                SoundEvent::TimerDone,
+                            );
+                            self.model.show_important_bubble(
+                                &format!("Alarma: {}", next.display_name()),
+                                2.6,
+                                ParticleKind::Sparkle,
+                            );
+                        }
+                        "v" => {
+                            let idx = ActionPace::ALL
+                                .iter()
+                                .position(|p| *p == self.model.settings.action_pace)
+                                .unwrap_or(2);
+                            let next = ActionPace::ALL[(idx + 1) % ActionPace::ALL.len()];
+                            self.model.set_action_pace(next);
+                        }
+                        "l" => {
+                            if self.model.settings.chibi_link.has_saved_connection() {
+                                let next_on = !self.link.is_connected();
+                                self.model.settings.chibi_link.enabled = next_on;
+                                self.model.settings.save();
+                                self.link.reconfigure(self.model.settings.chibi_link.clone());
+                                if next_on {
+                                    let act_label = self.model.current_activity_label();
+                                    let skey = self.model.link_state_key();
+                                    self.link.maybe_publish_presence(
+                                        act_label,
+                                        &self.character.id,
+                                        skey,
+                                    );
+                                    let msg = if !self
+                                        .model
+                                        .settings
+                                        .chibi_link
+                                        .last_peer_name
+                                        .trim()
+                                        .is_empty()
+                                    {
+                                        format!(
+                                            "Buscando a {}...",
+                                            self.model.settings.chibi_link.last_peer_name.trim()
+                                        )
+                                    } else {
+                                        "¡Chibi Link reconectando!".to_string()
+                                    };
+                                    self.model
+                                        .show_important_bubble(&msg, 3.0, ParticleKind::Heart);
+                                } else {
+                                    self.model
+                                        .say_custom("Online pausado (conexión guardada)", 2.5);
+                                }
+                            }
+                        }
                         "n" => self.cycle_character(),
                         "g" => self.model.trigger_gesture(
                             CompanionState::Gaming,
@@ -717,33 +908,91 @@ impl ApplicationHandler for UnixApp {
                 if let Some(rem) = self.calendar.pop_reminder() {
                     self.model
                         .show_important_bubble(&rem, 6.0, ParticleKind::Sparkle);
-                    eprint!("\x07");
+                    play_event_sound(
+                        self.model.settings.alarm_sound,
+                        &self.model.settings.custom_alarm_path,
+                        self.model.settings.alarm_volume,
+                        SoundEvent::CalendarReminder,
+                    );
                 } else if let Some(update) = self.updates.take_announcement() {
                     self.model.announce_update(&update.tag);
                 }
             }
 
             let act_label = self.model.current_activity_label();
-            self.link.maybe_publish_presence(act_label);
-            if let Some(ev) = self.link.pop_event() {
-                if ev.is_chat_message {
-                    let text = format!("{}: {}", ev.from, ev.text);
-                    self.model
-                        .show_important_bubble(&text, 7.0, ParticleKind::Heart);
-                    if !self.model.should_dnd() {
-                        eprint!("\x07");
-                    }
-                } else if !self.model.should_dnd() {
-                    let text = format!("{} ahora: {}", ev.from, ev.activity_label);
-                    self.model
-                        .show_important_bubble(&text, 4.5, ParticleKind::Sparkle);
+            let state_key = self.model.link_state_key();
+            self.link
+                .maybe_publish_presence(act_label, &self.character.id, state_key);
+
+            let peer_st = self.link.peer_status();
+            if peer_st.is_online()
+                && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
+                && (self.model.settings.chibi_link.last_peer_name != peer_st.name
+                    || self.model.settings.chibi_link.last_peer_char_id != peer_st.char_id)
+            {
+                if !peer_st.name.is_empty() {
+                    self.model.settings.chibi_link.last_peer_name = peer_st.name.clone();
                 }
+                if !peer_st.char_id.is_empty() {
+                    self.model.settings.chibi_link.last_peer_char_id = peer_st.char_id.clone();
+                }
+                self.model.settings.save();
+            }
+            self.peer_model.sync_peer_status(
+                self.link.is_connected(),
+                &peer_st,
+                self.model.pos_x,
+                self.model.window_width(),
+                area,
+            );
+            while let Some(ev) = self.link.pop_event() {
+                let is_chat = ev.is_chat_message;
+                self.peer_model.on_incoming_event(
+                    &ev,
+                    self.model.pos_x,
+                    self.model.window_width(),
+                    area,
+                    !self.model.should_dnd(),
+                );
+                if is_chat && !self.model.should_dnd() {
+                    play_event_sound(
+                        self.model.settings.alarm_sound,
+                        &self.model.settings.custom_alarm_path,
+                        self.model.settings.alarm_volume,
+                        SoundEvent::LinkMessage,
+                    );
+                }
+            }
+
+            if self.peer_model.visible {
+                self.ensure_peer_window(event_loop);
+                if self.peer_model.char_id != self.peer_loaded_char_id {
+                    self.peer_loaded_char_id = self.peer_model.char_id.clone();
+                    let target = self.peer_loaded_char_id.to_lowercase();
+                    self.peer_character = self
+                        .available_characters
+                        .iter()
+                        .find(|c| c.id.to_lowercase() == target || c.name.to_lowercase() == target)
+                        .and_then(load_character);
+                }
+                self.peer_model.tick(dt);
+                if let Some(pw) = &self.peer_window {
+                    pw.request_redraw();
+                }
+            } else if self.peer_window.is_some() {
+                self.peer_surface = None;
+                self._peer_context = None;
+                self.peer_window = None;
             }
 
             if self.model.timer_just_finished {
                 self.model.timer_just_finished = false;
-                // Terminal bell as gentle fallback on Unix
-                eprint!("\x07");
+                play_event_sound(
+                    self.model.settings.alarm_sound,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::TimerDone,
+                );
             }
 
             if self.model.should_exit || termination_requested() {

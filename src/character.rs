@@ -786,29 +786,42 @@ pub fn load_character_with(
     })
 }
 
-/// Built-in fallback character so the app never crashes even if `characters/` is empty.
+/// Built-in lightweight fallback character (tiny embedded Mochi Cat sprite, ~34 KB)
+/// so the app stays adorable even if `characters/` is missing or empty.
 pub fn fallback_builtin_character() -> LoadedCharacter {
-    let mut pm = Pixmap::new(256, 256).expect("valid pixmap");
-    let mut paint = tiny_skia::Paint::default();
-    paint.anti_alias = true;
-    paint.set_color(tiny_skia::Color::from_rgba8(255, 224, 232, 255));
-    if let Some(rect) = tiny_skia::Rect::from_xywh(32.0, 32.0, 192.0, 192.0) {
-        if let Some(path) = tiny_skia::PathBuilder::from_oval(rect) {
-            pm.fill_path(
-                &path,
-                &paint,
-                tiny_skia::FillRule::Winding,
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-    }
+    const FALLBACK_IDLE_PNG: &[u8] = include_bytes!("../characters/mochi-cat/sprites/idle.png");
+
+    let pm = image::load_from_memory(FALLBACK_IDLE_PNG)
+        .ok()
+        .and_then(|d| dyn_image_to_pixmap(d, 256))
+        .unwrap_or_else(|| {
+            let mut p = Pixmap::new(256, 256).expect("valid pixmap");
+            let mut paint = tiny_skia::Paint::default();
+            paint.anti_alias = true;
+            paint.set_color(tiny_skia::Color::from_rgba8(255, 224, 232, 255));
+            if let Some(rect) = tiny_skia::Rect::from_xywh(32.0, 32.0, 192.0, 192.0) {
+                if let Some(path) = tiny_skia::PathBuilder::from_oval(rect) {
+                    p.fill_path(
+                        &path,
+                        &paint,
+                        tiny_skia::FillRule::Winding,
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            p
+        });
 
     let mut manifest = CharacterManifest::default();
-    manifest.name = "Fallback Chibi".to_string();
+    manifest.name = "Mochi Cat (base)".to_string();
+    manifest.phrases.intro = vec![
+        "¡Hola! Agrega personajes en characters/".to_string(),
+        "Clic derecho → Abrir carpeta characters/".to_string(),
+    ];
 
     LoadedCharacter {
-        id: "fallback".to_string(),
+        id: "mochi-cat".to_string(),
         manifest,
         dir: PathBuf::new(),
         sprite_paths: HashMap::new(),
