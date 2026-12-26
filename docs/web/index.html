@@ -281,7 +281,7 @@
     <ol class="steps">
       <li>
         <div class="step-text"><h3>Empieza con un solo dibujo</h3>
-          <p>Copia <code>characters/_template/</code> con otro nombre y pon tu PNG transparente en <code>sprites/idle.png</code>. Es la única imagen obligatoria: con ella tu chibi ya funciona.</p></div>
+          <p>Abre <strong>Chibi Companion → Crear personaje</strong>, escribe un nombre y elige tu primera imagen (<code>idle</code>). Es el único dibujo obligatorio: el asistente guiado crea la estructura por ti en segundos.</p></div>
         <pre class="code tree"><code>characters/mi-chibi/
 ├── character.toml
 └── sprites/
@@ -299,10 +299,9 @@
         </div>
       </li>
       <li>
-        <div class="step-text"><h3>Limpia el fondo blanco</h3>
-          <p>¿Dibujaste sobre blanco? <code>--prepare-sprites</code> borra el fondo desde los bordes, limpia los halos, centra la figura y la guarda a 512×512.</p>
-          <div class="copyable"><pre class="code"><code id="cmd-win">.\ChibiCompanion.exe --prepare-sprites .\dibujos .\characters\mi-chibi\sprites</code></pre><button type="button" class="copy" data-copy="cmd-win">Copiar para Windows</button></div>
-          <div class="copyable"><pre class="code"><code id="cmd-nix">./ChibiCompanion --prepare-sprites ./dibujos ./characters/mi-chibi/sprites</code></pre><button type="button" class="copy" data-copy="cmd-nix">Copiar para Linux y macOS</button></div></div>
+        <div class="step-text"><h3>Limpia el fondo blanco en 1 clic</h3>
+          <p>¿Dibujaste sobre fondo blanco? Arrastra tus PNG, JPG o WebP dentro del asistente <strong>Crear personaje</strong> y deja activada la limpieza automática: la app borra el fondo desde los bordes, quita halos, centra la figura a 512×512 y te enseña la vista previa en vivo antes de guardar, sin tocar la terminal.</p>
+          <p>Desliza la barra sobre Rias para ver cómo limpia el fondo automáticamente:</p></div>
         <div class="wipe" id="wipe" style="--cut: 50%">
           <img src="./assets/characters/rias/wave.webp" alt="Dibujo de Rias saludando" width="512" height="512" loading="lazy">
           <span class="paper" aria-hidden="true"><img src="./assets/characters/rias/wave.webp" alt="" width="512" height="512" loading="lazy"></span>

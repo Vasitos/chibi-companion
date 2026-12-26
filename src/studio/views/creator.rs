@@ -1,31 +1,104 @@
-//! Builds a new character pack from raw drawings.
+//! Step-by-step guided wizard that builds a new character pack from raw drawings.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use chibi_companion::character::{
-    CharacterEntry, CharacterManifest, SpriteAnimationSpec, SpriteKey,
+    CharacterEntry, CharacterManifest, CharacterPhrases, SpriteAnimationSpec, SpriteKey,
 };
 use chibi_companion::{chibipack, sprite_prep};
 use eframe::egui::{self, Ui};
 
 use super::editor::write_manifest;
 use crate::studio::preview::Preview;
-use crate::studio::theme_bridge::{color, success};
+use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
 use crate::studio::{image_dialog, pose_label, pose_stem, Cx, Event, Purpose, Request};
 
 /// Hidden from the gallery by its leading dot; renamed to the final id on save.
 const DRAFT_DIR: &str = ".studio-draft";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum WizardStep {
+    #[default]
+    Identity,
+    Drawings,
+    Preview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PersonalityPreset {
+    #[default]
+    Cheerful,
+    Tsundere,
+    Chill,
+}
+
+impl PersonalityPreset {
+    const ALL: [Self; 3] = [Self::Cheerful, Self::Tsundere, Self::Chill];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cheerful => "Alegre",
+            Self::Tsundere => "Tsundere",
+            Self::Chill => "Relajada",
+        }
+    }
+
+    fn phrases(self) -> CharacterPhrases {
+        match self {
+            Self::Cheerful => CharacterPhrases::default(),
+            Self::Tsundere => CharacterPhrases {
+                intro: vec![
+                    "No te acostumbres, solo pasé a vigilar que trabajes.".into(),
+                    "Hmph... ya llegué. A lo tuyo.".into(),
+                ],
+                outro: vec![
+                    "Me voy. Más te vale descansar.".into(),
+                    "Hmph... nos vemos luego.".into(),
+                ],
+                happy: vec!["Nada mal... te doy crédito esta vez.".into()],
+                pet: vec!["¡Tsk! Quita esa mano... bueno, solo un segundo.".into()],
+                drag: vec!["¡Suéltame! ¡No me levantes así!".into()],
+                hard_land: vec![
+                    "¡Tsk! Aterrizaje limpio... pero no vuelvas a soltarme tan alto.".into(),
+                ],
+                ..CharacterPhrases::default()
+            },
+            Self::Chill => CharacterPhrases {
+                intro: vec![
+                    "Hola~ sin prisas, hoy vamos paso a paso.".into(),
+                    "Lista para acompañarte en calma.".into(),
+                ],
+                outro: vec!["Descansa bien, nos vemos pronto~".into()],
+                happy: vec!["Qué buen ritmo llevas~".into()],
+                pet: vec!["Mmm... qué relajante~".into()],
+                drag: vec!["Oye, despacio que me mareo~".into()],
+                ..CharacterPhrases::default()
+            },
+        }
+    }
+}
+
+const RECOMMENDED_POSES: [SpriteKey; 6] = [
+    SpriteKey::Idle,
+    SpriteKey::Wave,
+    SpriteKey::Walk,
+    SpriteKey::Happy,
+    SpriteKey::Sleep,
+    SpriteKey::Gaming,
+];
+
 pub struct Creator {
+    step: WizardStep,
     id: String,
     /// The id follows the name until the user edits it.
     id_edited: bool,
     name: String,
     author: String,
     description: String,
+    personality: PersonalityPreset,
     clean_white: bool,
     pose: SpriteKey,
     /// File stem (`idle`, `dance_1`…) -> source drawing.
@@ -38,11 +111,13 @@ pub struct Creator {
 impl Default for Creator {
     fn default() -> Self {
         Self {
+            step: WizardStep::Identity,
             id: String::new(),
             id_edited: false,
             name: String::new(),
             author: String::new(),
             description: String::new(),
+            personality: PersonalityPreset::Cheerful,
             clean_white: true,
             pose: SpriteKey::Idle,
             images: BTreeMap::new(),
@@ -86,6 +161,15 @@ fn parse_stem(stem: &str) -> Option<(SpriteKey, Option<u32>)> {
     Some((SpriteKey::from_name(pose)?, Some(number.parse().ok()?)))
 }
 
+fn is_supported_image(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    path.is_file() && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+}
+
 /// Recognized drawings in `dir`, plus how many images had an unknown name.
 fn scan_folder(dir: &Path) -> Result<(BTreeMap<String, PathBuf>, usize), String> {
     let mut found = BTreeMap::new();
@@ -93,16 +177,14 @@ fn scan_folder(dir: &Path) -> Result<(BTreeMap<String, PathBuf>, usize), String>
     let entries = fs::read_dir(dir).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        let part =
-            |s: Option<&std::ffi::OsStr>| s.and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-        let is_image = matches!(
-            part(path.extension()).as_str(),
-            "png" | "jpg" | "jpeg" | "webp"
-        );
-        if !is_image || !path.is_file() {
+        if !is_supported_image(&path) {
             continue;
         }
-        let stem = part(path.file_stem());
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         let stem = stem.strip_prefix("chibi_").unwrap_or(&stem);
         match parse_stem(stem) {
             Some((key, None)) => {
@@ -181,6 +263,7 @@ impl Creator {
             author: or(&self.author, "Anónimo"),
             description: self.description.trim().to_string(),
             animations: animations(self.images.keys()),
+            phrases: self.personality.phrases(),
             ..Default::default()
         }
     }
@@ -219,8 +302,55 @@ impl Creator {
                 self.preview.load(&entry, self.manifest());
                 self.preview.playing = true;
                 self.prepared = true;
+                self.step = WizardStep::Preview;
             }
             Err(e) => cx.error(e),
+        }
+    }
+
+    fn absorb_dropped_files(&mut self, ui: &Ui, cx: &mut Cx) {
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut added = 0usize;
+        for path in dropped {
+            if path.is_dir() {
+                self.folder_picked(cx, &path);
+                continue;
+            }
+            if !is_supported_image(&path) {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let stem = stem.strip_prefix("chibi_").unwrap_or(&stem);
+            if let Some((key, None)) = parse_stem(stem) {
+                self.images.insert(pose_stem(key).to_string(), path);
+                added += 1;
+            } else if let Some((key, Some(n))) = parse_stem(stem) {
+                self.images.insert(format!("{}_{n}", pose_stem(key)), path);
+                added += 1;
+            } else if !self.images.contains_key("idle") {
+                self.images.insert("idle".to_string(), path);
+                added += 1;
+            } else {
+                self.images.insert(pose_stem(self.pose).to_string(), path);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.prepared = false;
+            cx.toast(format!("{added} dibujo(s) añadidos"));
         }
     }
 
@@ -230,9 +360,9 @@ impl Creator {
             ui,
             &p,
             "Crear personaje",
-            "De tus dibujos a un chibi listo para compartir",
+            "Asistente guiado en 3 pasos — sin código ni terminal",
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -241,48 +371,139 @@ impl Creator {
                     self.finished(ui, cx, &entry);
                     return;
                 }
-                // Changing drawings while they are being processed would desync the draft.
-                ui.add_enabled_ui(!cx.is_busy(), |ui| {
-                    card(&p).show(ui, |ui| self.details(ui, cx));
-                    card(&p).show(ui, |ui| self.drawings(ui, cx));
-                    if self.prepared {
-                        card(&p).show(ui, |ui| self.review(ui, cx));
+                self.stepper(ui, cx);
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!cx.is_busy(), |ui| match self.step {
+                    WizardStep::Identity => {
+                        card(&p).show(ui, |ui| self.step_identity(ui, cx));
+                    }
+                    WizardStep::Drawings => {
+                        self.absorb_dropped_files(ui, cx);
+                        card(&p).show(ui, |ui| self.step_drawings(ui, cx));
+                    }
+                    WizardStep::Preview => {
+                        card(&p).show(ui, |ui| self.step_preview(ui, cx));
                     }
                 });
             });
     }
 
-    fn details(&mut self, ui: &mut Ui, cx: &Cx) {
+    fn stepper(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.palette();
-        ui.set_width(ui.available_width());
-        section(ui, "1. Datos");
-        text_field(ui, &p, "Nombre", &mut self.name);
-        if !self.id_edited {
-            self.id = slug(&self.name);
-        }
-        let before = self.id.clone();
-        text_field(ui, &p, "Id (nombre de la carpeta)", &mut self.id);
-        self.id_edited |= self.id != before;
-        text_field(ui, &p, "Autor", &mut self.author);
-        text_field(ui, &p, "Descripción", &mut self.description);
+        let identity_ok = !self.name.trim().is_empty() && chibipack::validate_id(&self.id).is_ok();
+        let steps = [
+            (WizardStep::Identity, "1. Identidad", identity_ok),
+            (
+                WizardStep::Drawings,
+                "2. Dibujos y fondo",
+                self.images.contains_key("idle"),
+            ),
+            (WizardStep::Preview, "3. Vista previa", self.prepared),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (step, label, done) in steps {
+                let active = self.step == step;
+                let tint = if active {
+                    color(p.accent)
+                } else if done {
+                    success(&p)
+                } else {
+                    color(p.text_muted)
+                };
+                let can_jump = match step {
+                    WizardStep::Identity => true,
+                    WizardStep::Drawings => identity_ok,
+                    WizardStep::Preview => self.prepared,
+                };
+                let text = if done && !active {
+                    format!("✓ {label}")
+                } else {
+                    label.to_string()
+                };
+                ui.add_enabled_ui(can_jump, |ui| {
+                    let btn = egui::Button::new(egui::RichText::new(text).color(tint).strong())
+                        .fill(if active {
+                            color(p.hover)
+                        } else {
+                            color(p.surface)
+                        });
+                    if ui.add(btn).clicked() {
+                        self.step = step;
+                    }
+                });
+            }
+        });
     }
 
-    fn drawings(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    fn step_identity(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "2. Dibujos");
+        section(ui, "Paso 1 · Dale identidad a tu chibi");
         muted(
             ui,
             &p,
-            "Elige una carpeta con imágenes llamadas como cada pose (idle.png, wave.png…) o \
-             añádelas una a una. Solo «idle» es obligatoria; dance_1, dance_2… forman una animación.",
+            "Ponle un nombre y elige su estilo de frases. Podrás personalizar cada frase luego en el Editor.",
         );
+        ui.add_space(6.0);
+        text_field(ui, &p, "Nombre del personaje", &mut self.name);
+        if !self.id_edited {
+            self.id = slug(&self.name);
+        }
+        text_field(ui, &p, "Autor (opcional)", &mut self.author);
+        text_field(ui, &p, "Descripción corta (opcional)", &mut self.description);
+
+        ui.add_space(6.0);
+        ui.label("Personalidad inicial");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Elegir carpeta").clicked() {
+            for preset in PersonalityPreset::ALL {
+                ui.selectable_value(&mut self.personality, preset, preset.label());
+            }
+        });
+
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("Opciones avanzadas")
+            .default_open(false)
+            .show(ui, |ui| {
+                let before = self.id.clone();
+                text_field(ui, &p, "Id de carpeta", &mut self.id);
+                self.id_edited |= self.id != before;
+            });
+
+        ui.add_space(10.0);
+        let err = if self.name.trim().is_empty() {
+            Some("Escribe un nombre para continuar.".to_string())
+        } else {
+            chibipack::validate_id(&self.id).err()
+        };
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(err.is_none(), |ui| {
+                if primary(ui, &p, "Siguiente: Añadir dibujos →").clicked() {
+                    self.step = WizardStep::Drawings;
+                }
+            });
+            if let Some(msg) = err {
+                muted(ui, &p, msg);
+            }
+        });
+    }
+
+    fn step_drawings(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, "Paso 2 · Añade tus dibujos y limpia el fondo");
+        muted(
+            ui,
+            &p,
+            "Arrastra imágenes aquí (PNG, JPG o WebP), elige una carpeta completa o asigna poses una por una. Solo «Reposo (idle)» es obligatoria.",
+        );
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, &p, "Importar carpeta completa").clicked() {
                 let dialog = rfd::AsyncFileDialog::new().set_title("Carpeta con dibujos");
                 cx.pick(Purpose::CreatorFolder, dialog.pick_folder());
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             egui::ComboBox::from_id_salt("creator_pose")
                 .selected_text(pose_label(self.pose))
                 .show_ui(ui, |ui| {
@@ -290,75 +511,135 @@ impl Creator {
                         ui.selectable_value(&mut self.pose, key, pose_label(key));
                     }
                 });
-            if ui.button("Añadir imagen para esta pose").clicked() {
+            if ui.button("Elegir imagen").clicked() {
                 cx.pick(Purpose::CreatorPose(self.pose), image_dialog().pick_file());
             }
         });
 
-        let mut remove = None;
-        egui::Grid::new("drawings")
+        ui.add_space(8.0);
+        ui.label("Poses recomendadas");
+        egui::Grid::new("recommended_poses")
             .num_columns(3)
-            .spacing([18.0, 6.0])
+            .spacing([14.0, 6.0])
             .show(ui, |ui| {
-                for (stem, path) in &self.images {
-                    ui.label(stem);
-                    let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    muted(ui, &p, file);
-                    if ui.small_button("Quitar").clicked() {
-                        remove = Some(stem.clone());
+                for key in RECOMMENDED_POSES {
+                    let stem = pose_stem(key);
+                    let present = self.images.contains_key(stem);
+                    ui.label(pose_label(key));
+                    if present {
+                        badge(ui, "Lista", success(&p));
+                    } else if key == SpriteKey::Idle {
+                        badge(ui, "Obligatoria", warning(&p));
+                    } else {
+                        muted(ui, &p, "Opcional");
+                    }
+                    let btn_label = if present { "Cambiar" } else { "Elegir imagen" };
+                    if ui.small_button(btn_label).clicked() {
+                        cx.pick(Purpose::CreatorPose(key), image_dialog().pick_file());
                     }
                     ui.end_row();
                 }
             });
-        if let Some(stem) = remove {
-            self.images.remove(&stem);
-            self.prepared = false;
+
+        if !self.images.is_empty() {
+            ui.add_space(8.0);
+            ui.label(format!("Imágenes cargadas ({})", self.images.len()));
+            let mut remove = None;
+            egui::Grid::new("drawings")
+                .num_columns(3)
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for (stem, path) in &self.images {
+                        ui.label(stem);
+                        let file = path.file_name().unwrap_or_default().to_string_lossy();
+                        muted(ui, &p, file);
+                        if ui.small_button("Quitar").clicked() {
+                            remove = Some(stem.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            if let Some(stem) = remove {
+                self.images.remove(&stem);
+                self.prepared = false;
+            }
         }
 
+        ui.add_space(8.0);
         if ui
             .checkbox(
                 &mut self.clean_white,
-                "Quitar fondos blancos automáticamente",
+                "Quitar fondos blancos automáticamente y centrar a 512×512",
             )
             .changed()
         {
             self.prepared = false;
         }
+
+        ui.add_space(8.0);
         let has_idle = self.images.contains_key("idle");
-        ui.add_enabled_ui(has_idle && !self.prepared, |ui| {
-            if primary(ui, &p, "Preparar sprites").clicked() {
-                let draft = cx.characters_dir.join(DRAFT_DIR);
-                let (images, clean) = (self.images.clone(), self.clean_white);
-                cx.background("Preparando sprites…", move || {
-                    Event::DraftReady(prepare(&draft, &images, clean))
-                });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("← Anterior").clicked() {
+                self.step = WizardStep::Identity;
+            }
+            ui.add_enabled_ui(has_idle, |ui| {
+                let label = if self.prepared {
+                    "Ver vista previa →"
+                } else {
+                    "Limpiar y ver vista previa →"
+                };
+                if primary(ui, &p, label).clicked() {
+                    if self.prepared {
+                        self.step = WizardStep::Preview;
+                    } else {
+                        let draft = cx.characters_dir.join(DRAFT_DIR);
+                        let (images, clean) = (self.images.clone(), self.clean_white);
+                        cx.background("Limpiando fondo y preparando sprites…", move || {
+                            Event::DraftReady(prepare(&draft, &images, clean))
+                        });
+                    }
+                }
+            });
+            if !has_idle {
+                muted(ui, &p, "Añade al menos la pose «Reposo (idle)».");
             }
         });
-        if !has_idle {
-            muted(ui, &p, "Falta la imagen de la pose «idle».");
-        }
     }
 
-    fn review(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    fn step_preview(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, "3. Vista previa y guardar");
+        section(ui, "Paso 3 · Vista previa y activar");
+        muted(
+            ui,
+            &p,
+            "Así se verá tu personaje ya recortado y centrado. Si todo se ve bien, créalo y aparecerá en tu escritorio.",
+        );
+        ui.add_space(6.0);
         self.preview.ui(ui, &p, cx.settings.performance.active_fps);
+
+        ui.add_space(8.0);
         let problem = if self.name.trim().is_empty() {
             Some("Escribe un nombre para el personaje.".to_string())
         } else {
             chibipack::validate_id(&self.id).err()
         };
-        ui.add_enabled_ui(problem.is_none(), |ui| {
-            if primary(ui, &p, "Guardar personaje").clicked() {
-                match install(&cx.characters_dir, &self.id, &self.manifest()) {
-                    Ok(entry) => {
-                        cx.gallery_dirty = true;
-                        self.saved = Some(entry);
-                    }
-                    Err(e) => cx.error(e),
-                }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("← Volver a dibujos").clicked() {
+                self.step = WizardStep::Drawings;
             }
+            ui.add_enabled_ui(problem.is_none(), |ui| {
+                if primary(ui, &p, "Crear y activar en mi escritorio").clicked() {
+                    match install(&cx.characters_dir, &self.id, &self.manifest()) {
+                        Ok(entry) => {
+                            cx.gallery_dirty = true;
+                            cx.activate(&entry.id, &entry.name);
+                            self.saved = Some(entry);
+                        }
+                        Err(e) => cx.error(e),
+                    }
+                }
+            });
         });
         if let Some(problem) = problem {
             muted(ui, &p, problem);
@@ -369,9 +650,9 @@ impl Creator {
         let p = cx.palette();
         card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            badge(ui, "Guardado", success(&p));
+            badge(ui, "¡Creado y activo!", success(&p));
             ui.label(
-                egui::RichText::new(format!("{} ya está en tu galería", entry.name))
+                egui::RichText::new(format!("{} ya está en tu escritorio y galería", entry.name))
                     .size(18.0)
                     .color(color(p.text)),
             );
