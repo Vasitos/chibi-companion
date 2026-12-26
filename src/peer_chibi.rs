@@ -611,6 +611,15 @@ impl PeerChibiModel {
                     rng.gen_range(12.0..16.0),
                     rng.gen_range(-34.0..-22.0),
                 ),
+                ParticleKind::RainDrop
+                | ParticleKind::SnowFlake
+                | ParticleKind::SunRay
+                | ParticleKind::SmogHaze => (
+                    [200, 220, 255, 200],
+                    1.2,
+                    10.0,
+                    -20.0,
+                ),
             };
             self.particles.push(Particle {
                 kind,

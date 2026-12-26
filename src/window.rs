@@ -55,7 +55,8 @@ use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
@@ -225,6 +226,7 @@ struct AppRuntime {
     updates: UpdateMonitor,
     dnd: DndController,
     calendar: CalendarMonitor,
+    weather: WeatherMonitor,
     link: ChibiLinkClient,
     tray_icon: Option<HICON>,
     last_tick: Instant,
@@ -338,6 +340,7 @@ pub fn run_app() {
             custom_dates: model.settings.calendar_custom_dates.clone(),
             enabled: model.settings.calendar_enabled,
         });
+        let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
@@ -359,6 +362,7 @@ pub fn run_app() {
             updates,
             dnd,
             calendar,
+            weather,
             link,
             tray_icon,
             last_tick: Instant::now(),
@@ -652,13 +656,49 @@ unsafe fn on_tick() {
                 rt.peer_loaded_char_id.clear();
             }
 
+            if rt.model.settings.weather.enabled {
+                if let Some(snap) = rt.weather.latest() {
+                    rt.model.weather_kind = Some(snap.kind);
+                    rt.model.weather_polluted = snap.us_aqi.is_some_and(|a| a >= 101)
+                        || snap.pm2_5.is_some_and(|p| p >= 35.5);
+                }
+                if let Some((kind, msg)) = rt.weather.take_pending_alert() {
+                    let area = current_work_area(&rt.model);
+                    rt.model.apply_weather_alert(kind, &msg, area);
+                }
+            } else {
+                rt.model.weather_kind = None;
+                rt.model.weather_polluted = false;
+            }
+
             if rt.model.timer_just_finished {
                 rt.model.timer_just_finished = false;
-                play_event_sound(
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
                     rt.model.settings.alarm_sound,
                     &rt.model.settings.custom_alarm_path,
                     rt.model.settings.alarm_volume,
                     SoundEvent::TimerDone,
+                );
+            }
+            if rt.model.wellness_sound_pending {
+                rt.model.wellness_sound_pending = false;
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::Wellness,
+                );
+            }
+            if rt.model.toy_catch_sound_pending {
+                rt.model.toy_catch_sound_pending = false;
+                play_event_sound_with_pack(
+                    rt.model.settings.active_sound_pack.as_deref(),
+                    rt.model.settings.alarm_sound,
+                    &rt.model.settings.custom_alarm_path,
+                    rt.model.settings.alarm_volume,
+                    SoundEvent::ToyCatch,
                 );
             }
 
@@ -709,6 +749,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
         add_or_update_tray_icon(rt.hwnd, icon, &rt.character.manifest.name, true);
     }
     rt.updates.set_config((&fresh).into());
+    rt.weather.update_config(fresh.weather.clone());
     if fresh.active_character != rt.character.id {
         rt.available_characters = discover_characters(&rt.characters_dir);
         let entry = rt

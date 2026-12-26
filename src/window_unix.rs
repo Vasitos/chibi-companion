@@ -47,7 +47,8 @@ use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::PeerChibiModel;
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
-use crate::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
+use crate::sound::{play_event_sound, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
@@ -158,6 +159,7 @@ struct UnixApp {
     activity: WindowsActivityDetector,
     dnd: DndController,
     calendar: CalendarMonitor,
+    weather: WeatherMonitor,
     link: ChibiLinkClient,
     settings_watcher: SettingsWatcher,
     updates: UpdateMonitor,
@@ -214,6 +216,7 @@ impl UnixApp {
             custom_dates: model.settings.calendar_custom_dates.clone(),
             enabled: model.settings.calendar_enabled,
         });
+        let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
 
@@ -247,6 +250,7 @@ impl UnixApp {
             activity,
             dnd,
             calendar,
+            weather,
             link,
             settings_watcher: SettingsWatcher::default(),
             updates,
@@ -467,6 +471,9 @@ impl UnixApp {
                 self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
                 self.model.settings.save();
             }
+            MenuAction::SpawnToy(kind) => {
+                self.model.spawn_toy(kind, area);
+            }
             MenuAction::TriggerGesture(st, say) => {
                 self.model
                     .trigger_gesture(st, say, area, &self.character.manifest);
@@ -603,6 +610,7 @@ impl UnixApp {
             }
         }
         self.updates.set_config((&fresh).into());
+        self.weather.update_config(fresh.weather.clone());
         if fresh.active_character != self.character.id {
             self.available_characters = discover_characters(&resolve_characters_dir());
             self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
@@ -1363,13 +1371,49 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 self.peer_wm_drag_since = None;
             }
 
+            if self.model.settings.weather.enabled {
+                if let Some(snap) = self.weather.latest() {
+                    self.model.weather_kind = Some(snap.kind);
+                    self.model.weather_polluted = snap.us_aqi.is_some_and(|a| a >= 101)
+                        || snap.pm2_5.is_some_and(|p| p >= 35.5);
+                }
+                if let Some((kind, msg)) = self.weather.take_pending_alert() {
+                    let area = self.current_work_area();
+                    self.model.apply_weather_alert(kind, &msg, area);
+                }
+            } else {
+                self.model.weather_kind = None;
+                self.model.weather_polluted = false;
+            }
+
             if self.model.timer_just_finished {
                 self.model.timer_just_finished = false;
-                play_event_sound(
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
                     self.model.settings.alarm_sound,
                     &self.model.settings.custom_alarm_path,
                     self.model.settings.alarm_volume,
                     SoundEvent::TimerDone,
+                );
+            }
+            if self.model.wellness_sound_pending {
+                self.model.wellness_sound_pending = false;
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
+                    self.model.settings.alarm_sound,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::Wellness,
+                );
+            }
+            if self.model.toy_catch_sound_pending {
+                self.model.toy_catch_sound_pending = false;
+                play_event_sound_with_pack(
+                    self.model.settings.active_sound_pack.as_deref(),
+                    self.model.settings.alarm_sound,
+                    &self.model.settings.custom_alarm_path,
+                    self.model.settings.alarm_volume,
+                    SoundEvent::ToyCatch,
                 );
             }
 

@@ -5,26 +5,29 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Nuevo personaje oficial disponible como extensión descargable: Kiku (por Vasitos), la elfa tsundere de Todoroki con 30 poses, animaciones multiframe y skin Casual Tokio.",
-  "Temas especializados por personaje: cada .chibipack puede traer su propia paleta (como Todoroki Blossom para Kiku) sin impacto en RAM ni CPU.",
-  "Licencias y permisos integrados en cada personaje y seleccionables al crear tu propio chibi en Studio (100 % retrocompatible con packs antiguos).",
-  "Corregido el desbordamiento de texto sobre las etiquetas en Extensiones y pulido visual de tarjetas, insignias y skins animadas en Studio."
+  "Packs de temas independientes (.chibitheme): aplica temas como Cyberpunk Neon, Cozy Café, Midnight Starlight o Winter Frost a cualquier chibi, liberando de memoria el tema anterior al cambiar.",
+  "Packs de sonidos (.chibisound): 5 colecciones ligeras (Lo-Fi Cozy, Retro Arcade, Anime Sparkle, Sci-Fi HUD y Naturaleza Zen) con vista previa y cero consumo en reposo.",
+  "Módulo de Bienestar y Pausas Activas: recordatorios opcionales de hidratación, regla visual 20-20-20 y estiramiento sin interrumpir tus bloques de enfoque.",
+  "Clima y calidad del aire en el escritorio: partículas suaves y avisos inteligentes de tu chibi cuando hay mucho sol (UV alto), lluvia o contaminación (AQI).",
+  "Mini-interacciones y juguetes: lanza una pelotita o una galleta desde el menú de tu chibi para que corra a atraparla con física real."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "New official downloadable extension: Kiku (by Vasitos), the tsundere elf from Todoroki with all 30 poses, multi-frame animations, and the Casual Tokio skin.",
-  "Character-specific themes: each .chibipack can define its own palette (like Todoroki Blossom for Kiku) with zero RAM or CPU overhead.",
-  "Built-in licenses & permissions for every character pack, with a license picker in Studio's Creator wizard (100% backward compatible with older packs).",
-  "Fixed text overlapping badges in Extensions and polished cards, pill badges, and animated skin switching across Studio."
+  "Standalone theme packs (.chibitheme): apply themes like Cyberpunk Neon, Cozy Café, Midnight Starlight, or Winter Frost to any chibi, freeing the previous theme from memory on switch.",
+  "Standalone sound packs (.chibisound): 5 lightweight chime collections (Lo-Fi Cozy, Retro Arcade, Anime Sparkle, Sci-Fi HUD, and Nature Zen) with live preview and zero idle RAM.",
+  "Wellness & Active Breaks module: optional hydration, 20-20-20 eye rest, and stretch reminders that politely wait during Pomodoro focus blocks.",
+  "Desktop Weather & Air Quality: gentle ambient particles and smart advisories from your chibi when there is strong sun (high UV), rain, or air pollution (AQI).",
+  "Mini-interactions & toys: toss a bouncing ball or cookie from your chibi's menu and watch them chase and catch it with real physics."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "新しい公式拡張キャラクター「Kiku（Vasitos 作）」が登場。全30ポーズ、マルチフレームアニメーション、別スキン「Casual Tokio」を収録しました。",
-  "キャラクター専用テーマに対応。各 .chibipack が独自の配色（Kiku の Todoroki Blossom など）を持てて、メモリやCPUの負荷も増えません。",
-  "キャラクターごとのライセンスと利用許諾に対応し、Studioの作成ウィザードでもライセンスを選択できるようになりました（旧パックとも完全互換）。",
-  "拡張機能一覧で説明文がバッジに重なるレイアウト崩れを修正し、カードやバッジ、別スキン適用時のアニメーション表示を改善しました。"
+  "独立テーマパック（.chibitheme）に対応：Cyberpunk Neon や Cozy Café などをどのちびにも適用でき、切替時に前のテーマはメモリから解放されます。",
+  "サウンドパック（.chibisound）に対応：Lo-Fi Cozy・Retro Arcade・Anime Sparkle など5種類の軽量パックを試聴・切替可能（待機時RAM消費ゼロ）。",
+  "ウェルネス＆アクティブ休憩モジュール：水分補給・20-20-20目の休憩・ストレッチを集中ブロックを邪魔せず通知します。",
+  "デスクトップ天気＆空気質：やさしい天気パーティクルに加え、強い日差し（高UV）・雨・大気汚染（AQI）をちびがお知らせします。",
+  "ミニ遊び＆おもちゃ：右クリックメニューからボールやクッキーを投げると、ちびが追いかけてキャッチします。"
 ]

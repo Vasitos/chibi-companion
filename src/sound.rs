@@ -48,6 +48,106 @@ pub enum SoundEvent {
     TimerDone,
     CalendarReminder,
     LinkMessage,
+    Wellness,
+    ToyCatch,
+}
+
+/// Plays the configured sound using an active `.chibisound` pack if installed,
+/// falling back cleanly to `AlarmSoundPreset`.
+pub fn play_event_sound_with_pack(
+    sound_pack_id: Option<&str>,
+    preset: AlarmSoundPreset,
+    custom_path: &str,
+    volume_pct: u8,
+    event: SoundEvent,
+) {
+    if preset == AlarmSoundPreset::Silent || volume_pct == 0 {
+        return;
+    }
+    if let Some(id) = sound_pack_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(installed) =
+            crate::sound_packs::load_sound_pack(&crate::sound_packs::sound_packs_dir(), id)
+        {
+            play_installed_sound_pack(&installed, volume_pct, event);
+            return;
+        }
+        if let Some(builtin) = crate::sound_packs::builtin_catalog()
+            .into_iter()
+            .find(|p| p.id == id)
+        {
+            play_sound_pack_manifest(&builtin, volume_pct, event);
+            return;
+        }
+    }
+    play_event_sound(preset, custom_path, volume_pct, event);
+}
+
+pub fn play_installed_sound_pack(
+    pack: &crate::sound_packs::InstalledSoundPack,
+    volume_pct: u8,
+    event: SoundEvent,
+) {
+    if volume_pct == 0 {
+        return;
+    }
+    let is_ping = matches!(
+        event,
+        SoundEvent::LinkMessage | SoundEvent::Wellness | SoundEvent::ToyCatch
+    );
+    let wav_path = if is_ping {
+        pack.ping_wav_path().or_else(|| pack.timer_wav_path())
+    } else {
+        pack.timer_wav_path()
+    };
+    if let Some(path) = wav_path {
+        spawn_play_custom_file(path.to_string_lossy().to_string(), volume_pct.min(100));
+        return;
+    }
+    play_sound_pack_manifest(&pack.manifest, volume_pct, event);
+}
+
+pub fn play_sound_pack_manifest(
+    manifest: &crate::sound_packs::SoundPackManifest,
+    volume_pct: u8,
+    event: SoundEvent,
+) {
+    if volume_pct == 0 {
+        return;
+    }
+    let is_ping = matches!(
+        event,
+        SoundEvent::LinkMessage | SoundEvent::Wellness | SoundEvent::ToyCatch
+    );
+    let notes = if is_ping && !manifest.ping_notes.is_empty() {
+        &manifest.ping_notes
+    } else {
+        &manifest.timer_notes
+    };
+    if notes.is_empty() {
+        return;
+    }
+    let total_secs = notes
+        .iter()
+        .map(|n| n.start_s + n.dur_s)
+        .fold(0.4_f32, f32::max)
+        .clamp(0.25, 4.0)
+        + 0.06;
+    let tuple_notes: Vec<(f32, f32, f32, f32, WaveKind)> = notes
+        .iter()
+        .map(|n| {
+            let wk = match n.wave {
+                crate::sound_packs::SynthWave::Bell => WaveKind::Bell,
+                crate::sound_packs::SynthWave::Crystal => WaveKind::Crystal,
+                crate::sound_packs::SynthWave::Zen => WaveKind::Zen,
+                crate::sound_packs::SynthWave::SoftSquare => WaveKind::SoftSquare,
+                crate::sound_packs::SynthWave::WarmPad => WaveKind::WarmPad,
+            };
+            (n.start_s, n.dur_s, n.freq_hz, n.gain, wk)
+        })
+        .collect();
+    let vol = (volume_pct.min(100) as f32 / 100.0) * if is_ping { 0.80 } else { 1.0 };
+    let wav = synthesize_notes(&tuple_notes, total_secs, vol);
+    spawn_play_wav_bytes(wav);
 }
 
 /// Plays the configured alarm or notification sound asynchronously without blocking the UI.
@@ -61,8 +161,11 @@ pub fn play_event_sound(
         return;
     }
 
-    // For incoming Chibi Link chat messages, use a gentle short ping unless user chose Silent.
-    if event == SoundEvent::LinkMessage {
+    // Short gentle ping for chat, wellness, and toy catch events unless Silent.
+    if matches!(
+        event,
+        SoundEvent::LinkMessage | SoundEvent::Wellness | SoundEvent::ToyCatch
+    ) {
         let vol = (volume_pct.min(100) as f32 / 100.0) * 0.72;
         let wav = synthesize_chat_ping(vol);
         spawn_play_wav_bytes(wav);
@@ -163,6 +266,7 @@ enum WaveKind {
     Crystal,
     Zen,
     SoftSquare,
+    WarmPad,
 }
 
 fn synthesize_notes(notes: &[(f32, f32, f32, f32, WaveKind)], total_secs: f32, vol: f32) -> Vec<u8> {
@@ -192,6 +296,7 @@ fn synthesize_notes(notes: &[(f32, f32, f32, f32, WaveKind)], total_secs: f32, v
                     };
                     attack * tail
                 }
+                WaveKind::WarmPad => (t / 0.045).min(1.0) * (-t * 2.4).exp(),
             };
             let phase = TAU * freq * t;
             let s = match kind {
@@ -209,6 +314,9 @@ fn synthesize_notes(notes: &[(f32, f32, f32, f32, WaveKind)], total_secs: f32, v
                 WaveKind::SoftSquare => {
                     // Warm band-limited square (1st + 3rd + 5th harmonics)
                     phase.sin() * 0.75 + (phase * 3.0).sin() * 0.20 + (phase * 5.0).sin() * 0.08
+                }
+                WaveKind::WarmPad => {
+                    phase.sin() * 0.80 + (phase * 2.0).sin() * 0.15 + (phase * 3.0).sin() * 0.05
                 }
             };
             mix[idx] += s * env * gain * vol;

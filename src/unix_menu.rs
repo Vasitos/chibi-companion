@@ -50,6 +50,7 @@ pub enum MenuAction {
     SelectTheme(ThemeId),
     SelectSound(AlarmSoundPreset),
     TriggerGesture(CompanionState, bool),
+    SpawnToy(crate::state::ToyKind),
     SetSize(i32),
     SetActionPace(ActionPace),
     ToggleAutoMusic,
@@ -365,6 +366,22 @@ impl UnixContextMenu {
             }
             MenuPage::Gestures => vec![
                 back_item(),
+                MenuItem {
+                    label: tr("Lanzar pelotita").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(crate::state::ToyKind::Ball)),
+                },
+                MenuItem {
+                    label: tr("Lanzar galleta").to_string(),
+                    active: false,
+                    submenu: false,
+                    danger: false,
+                    effect: ItemEffect::Action(MenuAction::SpawnToy(
+                        crate::state::ToyKind::Cookie,
+                    )),
+                },
                 MenuItem {
                     label: tr("Saludar").to_string(),
                     active: false,

@@ -70,6 +70,8 @@ pub enum Purpose {
     CreatorFolder,
     CreatorPose(SpriteKey),
     CreatorThemeFont,
+    ImportThemePack,
+    ImportSoundPack,
     AlarmSound,
 }
 
@@ -142,6 +144,31 @@ struct Toast {
     until: Instant,
 }
 
+fn load_active_theme(
+    characters_dir: &std::path::Path,
+    settings: &Settings,
+) -> Option<CharacterThemeManifest> {
+    if let Some(pack_id) = settings
+        .active_theme_pack
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(installed) =
+            chibi_companion::theme_packs::load_theme_pack(&chibi_companion::theme_packs::themes_dir(), pack_id)
+        {
+            return Some(installed.manifest.theme);
+        }
+        if let Some(builtin) = chibi_companion::theme_packs::builtin_catalog()
+            .into_iter()
+            .find(|t| t.id == pack_id)
+        {
+            return Some(builtin.theme);
+        }
+    }
+    load_character_theme(characters_dir, &settings.active_character)
+}
+
 fn load_character_theme(characters_dir: &std::path::Path, active_id: &str) -> Option<CharacterThemeManifest> {
     let dir = characters_dir.join(active_id);
     if !dir.is_dir() {
@@ -150,16 +177,33 @@ fn load_character_theme(characters_dir: &std::path::Path, active_id: &str) -> Op
     load_manifest(&dir, active_id).theme
 }
 
-fn load_character_theme_font(
+fn load_active_theme_font(
     characters_dir: &std::path::Path,
-    active_id: &str,
+    settings: &Settings,
     theme: Option<&CharacterThemeManifest>,
 ) -> Option<Vec<u8>> {
+    if let Some(pack_id) = settings
+        .active_theme_pack
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let installed = chibi_companion::theme_packs::load_theme_pack(
+            &chibi_companion::theme_packs::themes_dir(),
+            pack_id,
+        )?;
+        let path = installed.font_path()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        if meta.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        return std::fs::read(&path).ok();
+    }
     let rel = theme?.font.as_deref()?.trim();
     if rel.is_empty() || rel.contains("..") || rel.starts_with('/') || rel.contains('\\') {
         return None;
     }
-    let path = characters_dir.join(active_id).join(rel);
+    let path = characters_dir.join(&settings.active_character).join(rel);
     let meta = std::fs::metadata(&path).ok()?;
     if meta.len() > 2 * 1024 * 1024 {
         return None;
@@ -174,10 +218,11 @@ fn apply_active_theme(
     theme: Option<&CharacterThemeManifest>,
     include_japanese: bool,
 ) {
-    let palette = resolve_palette(settings.theme, settings.use_character_theme, theme);
-    let (radius, font) = if settings.use_character_theme {
+    let use_custom = settings.active_theme_pack.is_some() || settings.use_character_theme;
+    let palette = resolve_palette(settings.theme, use_custom, theme);
+    let (radius, font) = if use_custom {
         let r = theme.and_then(|t| t.corner_radius);
-        let f = load_character_theme_font(characters_dir, &settings.active_character, theme);
+        let f = load_active_theme_font(characters_dir, settings, theme);
         (r, f)
     } else {
         (None, None)
@@ -203,9 +248,11 @@ pub struct Cx {
 
 impl Cx {
     pub fn palette(&self) -> ThemePalette {
+        let use_custom =
+            self.settings.active_theme_pack.is_some() || self.settings.use_character_theme;
         resolve_palette(
             self.settings.theme,
-            self.settings.use_character_theme,
+            use_custom,
             self.active_character_theme.as_ref(),
         )
     }
@@ -216,8 +263,7 @@ impl Cx {
             .active_character_theme
             .as_ref()
             .and_then(|t| t.font.clone());
-        self.active_character_theme =
-            load_character_theme(&self.characters_dir, &self.settings.active_character);
+        self.active_character_theme = load_active_theme(&self.characters_dir, &self.settings);
         let next = self.palette();
         let next_font = self
             .active_character_theme
@@ -273,12 +319,14 @@ impl Cx {
         let prev_palette = self.palette();
         let prev_use_char = self.settings.use_character_theme;
         let prev_char = self.settings.active_character.clone();
+        let prev_pack = self.settings.active_theme_pack.clone();
         if settings.language != self.settings.language {
             i18n::set_language(settings.language);
         }
-        if settings.active_character != self.settings.active_character {
-            self.active_character_theme =
-                load_character_theme(&self.characters_dir, &settings.active_character);
+        if settings.active_character != self.settings.active_character
+            || settings.active_theme_pack != self.settings.active_theme_pack
+        {
+            self.active_character_theme = load_active_theme(&self.characters_dir, &settings);
         }
         self.updates.set_config((&settings).into());
         self.settings = settings;
@@ -286,6 +334,7 @@ impl Cx {
         if next_palette != prev_palette
             || self.settings.use_character_theme != prev_use_char
             || self.settings.active_character != prev_char
+            || self.settings.active_theme_pack != prev_pack
         {
             let jp = i18n::current() == i18n::Lang::Ja;
             apply_active_theme(
@@ -437,8 +486,7 @@ impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>, listener: Option<TcpListener>) -> Self {
         let settings = Settings::load();
         let characters_dir = resolve_characters_dir();
-        let active_character_theme =
-            load_character_theme(&characters_dir, &settings.active_character);
+        let active_character_theme = load_active_theme(&characters_dir, &settings);
         let japanese_font_checked = i18n::current() == i18n::Lang::Ja;
         apply_active_theme(
             &cc.egui_ctx,
@@ -619,6 +667,34 @@ impl StudioApp {
             Purpose::CreatorFolder => self.creator.folder_picked(cx, &path),
             Purpose::CreatorPose(pose) => self.creator.image_picked(pose, path),
             Purpose::CreatorThemeFont => self.creator.theme_font_picked(path),
+            Purpose::ImportThemePack => {
+                match chibi_companion::theme_packs::import_theme_pack(
+                    &path,
+                    &chibi_companion::theme_packs::themes_dir(),
+                ) {
+                    Ok(manifest) => {
+                        let id = manifest.id.clone();
+                        let name = manifest.name.clone();
+                        cx.update_settings(|s| s.active_theme_pack = Some(id.clone()));
+                        cx.toast(trf("Tema «{0}» importado y activado", &[&name]));
+                    }
+                    Err(e) => cx.error(e),
+                }
+            }
+            Purpose::ImportSoundPack => {
+                match chibi_companion::sound_packs::import_sound_pack(
+                    &path,
+                    &chibi_companion::sound_packs::sound_packs_dir(),
+                ) {
+                    Ok(manifest) => {
+                        let id = manifest.id.clone();
+                        let name = manifest.name.clone();
+                        cx.update_settings(|s| s.active_sound_pack = Some(id.clone()));
+                        cx.toast(trf("Pack de sonidos «{0}» importado y activado", &[&name]));
+                    }
+                    Err(e) => cx.error(e),
+                }
+            }
             Purpose::AlarmSound => views::performance::alarm_picked(cx, &path),
         }
     }

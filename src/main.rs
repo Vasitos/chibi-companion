@@ -2,7 +2,7 @@
 
 use chibi_companion::{
     calendar, character, chibi_link, config, i18n, music, peer_chibi, process, renderer, sound,
-    sprite_prep, state, theme, updater,
+    sprite_prep, state, theme, updater, weather,
 };
 #[cfg(target_os = "windows")]
 mod dialogs;

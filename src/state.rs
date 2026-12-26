@@ -10,6 +10,8 @@ use crate::config::{ActionPace, PerformanceConfig, Settings};
 use crate::i18n::{self, tr, trf};
 use crate::updater::{choose_announcer, Announcer};
 use crate::music::{ActivityKind, ActivityStatus};
+use crate::weather::{WeatherAlertKind, WeatherKind};
+use crate::wellness::{WellnessKind, WellnessTracker};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionState {
@@ -70,6 +72,29 @@ pub enum ParticleKind {
     MusicNote,
     MusicBeam,
     Zzz,
+    RainDrop,
+    SnowFlake,
+    SunRay,
+    SmogHaze,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToyKind {
+    Ball,
+    Cookie,
+}
+
+#[derive(Debug, Clone)]
+pub struct DesktopToy {
+    pub kind: ToyKind,
+    /// Local X/Y inside the companion window pixmap.
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub radius: f32,
+    pub bounces: u8,
+    pub life: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +194,14 @@ pub struct CompanionModel {
     pub particle_spawn_timer: f32,
     pub bubble_text: String,
     pub bubble_timer: f32,
+
+    pub active_toy: Option<DesktopToy>,
+    pub toy_catch_sound_pending: bool,
+    pub wellness: WellnessTracker,
+    pub wellness_sound_pending: bool,
+    pub weather_kind: Option<WeatherKind>,
+    pub weather_polluted: bool,
+    pub weather_particle_timer: f32,
 }
 
 impl CompanionModel {
@@ -236,6 +269,13 @@ impl CompanionModel {
             particle_spawn_timer: 0.0,
             bubble_text: String::new(),
             bubble_timer: 0.0,
+            active_toy: None,
+            toy_catch_sound_pending: false,
+            wellness: WellnessTracker::default(),
+            wellness_sound_pending: false,
+            weather_kind: None,
+            weather_polluted: false,
+            weather_particle_timer: 0.0,
         };
         m.place_in_home_corner(primary_area);
         m.start_intro_wave(manifest);
@@ -333,7 +373,8 @@ impl CompanionModel {
         let bubble_fading = self.bubble_timer > 0.0 && self.bubble_timer < 0.5;
         let has_transient_motion = (self.squash_x - 1.0).abs() > 0.005
             || (self.squash_y - 1.0).abs() > 0.005
-            || self.slide_offset_y.abs() > 0.2;
+            || self.slide_offset_y.abs() > 0.2
+            || self.active_toy.is_some();
 
         if has_transient_motion || stopwatch_running || bubble_fading {
             return active;
@@ -1751,6 +1792,52 @@ impl CompanionModel {
             }
         }
 
+        // Wellness & active break reminders (wall-clock dt, zero overhead when disabled)
+        if !self.closing {
+            let suppress_wellness = self.should_dnd()
+                || matches!(
+                    self.state,
+                    CompanionState::IntroWave
+                        | CompanionState::OutroWave
+                        | CompanionState::Drag
+                        | CompanionState::Fall
+                        | CompanionState::HardLand
+                );
+            if let Some(kind) =
+                self.wellness
+                    .tick(clock_dt, &self.settings.wellness, suppress_wellness)
+            {
+                self.trigger_wellness(kind, area);
+            }
+        }
+
+        // Desktop weather ambient particles (rain, snow, sun rays, smog)
+        if !self.closing
+            && self.settings.weather.enabled
+            && self.settings.weather.particles_enabled
+            && self.settings.performance.particles_enabled
+        {
+            self.weather_particle_timer += clock_dt;
+            let interval = match self.weather_kind {
+                Some(WeatherKind::Rain | WeatherKind::Storm) => 0.14,
+                Some(WeatherKind::Snow) => 0.30,
+                Some(WeatherKind::Clear) => 0.55,
+                _ if self.weather_polluted => 0.55,
+                _ => 999.0,
+            };
+            if self.weather_particle_timer >= interval {
+                self.weather_particle_timer = 0.0;
+                self.spawn_weather_particle();
+            }
+        }
+
+        // Mini-interactions / Desktop toy physics & chase-catch
+        if !self.closing && self.active_toy.is_some() {
+            if self.tick_active_toy(phys_dt, area, manifest) {
+                moved = true;
+            }
+        }
+
         let anim_t = self.anim_time;
         self.particles.retain_mut(|p| {
             p.life -= clock_dt;
@@ -1764,6 +1851,220 @@ impl CompanionModel {
         });
 
         moved
+    }
+
+    pub fn spawn_toy(&mut self, kind: ToyKind, area: WorkArea) {
+        if self.closing || !self.settings.toys_enabled {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        let w = self.window_width() as f32;
+        let from_left = rng.gen_bool(0.5);
+        let start_x = if from_left { 26.0 } else { w - 26.0 };
+        let start_y = (self.pad_top as f32 - 22.0).max(18.0);
+        let vx = if from_left {
+            rng.gen_range(95.0..155.0)
+        } else {
+            -rng.gen_range(95.0..155.0)
+        };
+        self.facing_right = !from_left;
+        self.active_toy = Some(DesktopToy {
+            kind,
+            x: start_x,
+            y: start_y,
+            vx,
+            vy: -130.0,
+            radius: match kind {
+                ToyKind::Ball => 12.0,
+                ToyKind::Cookie => 11.0,
+            },
+            bounces: 0,
+            life: 6.5,
+        });
+        self.clear_manual_modes();
+        self.enter_state(CompanionState::Run, 4.0, area);
+        self.trigger_squash(0.90, 1.12);
+    }
+
+    fn tick_active_toy(
+        &mut self,
+        phys_dt: f32,
+        area: WorkArea,
+        manifest: &CharacterManifest,
+    ) -> bool {
+        let Some(mut toy) = self.active_toy.take() else {
+            return false;
+        };
+        let w = self.window_width() as f32;
+        let floor_local_y = self.pad_top as f32 + self.settings.size as f32 - toy.radius - 4.0;
+        let center_x = w * 0.5;
+        let mut moved = false;
+
+        toy.life -= phys_dt;
+        toy.vy += 980.0 * phys_dt;
+        toy.x += toy.vx * phys_dt;
+        toy.y += toy.vy * phys_dt;
+
+        if toy.x < toy.radius + 8.0 {
+            toy.x = toy.radius + 8.0;
+            toy.vx = toy.vx.abs() * 0.78;
+        } else if toy.x > w - toy.radius - 8.0 {
+            toy.x = w - toy.radius - 8.0;
+            toy.vx = -toy.vx.abs() * 0.78;
+        }
+
+        if toy.y >= floor_local_y {
+            toy.y = floor_local_y;
+            if toy.vy.abs() > 70.0 {
+                toy.vy = -toy.vy.abs() * 0.62;
+                toy.vx *= 0.84;
+                toy.bounces = toy.bounces.saturating_add(1);
+            } else {
+                toy.vy = 0.0;
+                toy.vx *= 0.85;
+            }
+        }
+
+        // Move companion slightly across the taskbar toward the toy
+        let dx = toy.x - center_x;
+        self.facing_right = dx >= 0.0;
+        let step = dx.signum() * (145.0 * phys_dt).min(dx.abs());
+        if step.abs() > 0.1 {
+            let min_x = area.left as f32 - self.pad_x as f32 + 6.0;
+            let max_x = (area.right - self.window_width()) as f32 + self.pad_x as f32 - 6.0;
+            self.pos_x = (self.pos_x + step).clamp(min_x, max_x.max(min_x));
+            toy.x -= step * 0.55;
+            moved = true;
+        }
+
+        let caught = toy.bounces >= 1 && (toy.x - center_x).abs() < 34.0 && (floor_local_y - toy.y).abs() < 42.0;
+        if caught {
+            self.toy_catch_sound_pending = true;
+            match toy.kind {
+                ToyKind::Ball => {
+                    self.enter_state(CompanionState::Happy, 3.0, area);
+                    self.trigger_squash(0.86, 1.18);
+                    self.spawn_burst(ParticleKind::Sparkle, 6);
+                    self.say_custom(tr("¡La atrapé! ¿Otra vez?"), 2.8);
+                }
+                ToyKind::Cookie => {
+                    self.enter_state(CompanionState::Snack, 5.5, area);
+                    self.trigger_squash(1.08, 0.92);
+                    self.spawn_burst(ParticleKind::Heart, 5);
+                    self.say(&manifest.phrases.snack, 3.0);
+                }
+            }
+            return moved;
+        }
+
+        if toy.life > 0.0 {
+            self.active_toy = Some(toy);
+        }
+        moved
+    }
+
+    pub fn trigger_wellness(&mut self, kind: WellnessKind, area: WorkArea) {
+        if self.closing {
+            return;
+        }
+        self.wellness_sound_pending = self.settings.wellness.play_sound;
+        match kind {
+            WellnessKind::Water => {
+                self.enter_state(CompanionState::Drinking, 8.0, area);
+                self.spawn_burst(ParticleKind::Sparkle, 4);
+            }
+            WellnessKind::EyeRest => {
+                self.enter_state(CompanionState::Relax, 8.0, area);
+                self.spawn_burst(ParticleKind::Heart, 3);
+            }
+            WellnessKind::Stretch => {
+                self.enter_state(CompanionState::Jump, 3.5, area);
+                self.trigger_squash(0.88, 1.15);
+                self.spawn_burst(ParticleKind::Sparkle, 5);
+            }
+        }
+        self.say_custom(kind.message(), 6.5);
+    }
+
+    pub fn apply_weather_alert(&mut self, kind: WeatherAlertKind, msg: &str, area: WorkArea) {
+        if self.closing {
+            return;
+        }
+        match kind {
+            WeatherAlertKind::Pollution | WeatherAlertKind::Rain => {
+                self.enter_state(CompanionState::Surprised, 3.2, area);
+            }
+            WeatherAlertKind::Sun | WeatherAlertKind::Cold => {
+                self.enter_state(CompanionState::Wave, 3.6, area);
+            }
+        }
+        self.spawn_burst(ParticleKind::Sparkle, 4);
+        self.say_custom(msg, 7.5);
+    }
+
+    fn spawn_weather_particle(&mut self) {
+        if self.particles.len() >= 32 {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        let w = self.window_width() as f32;
+        let x = rng.gen_range(18.0..(w - 18.0).max(20.0));
+        let y = rng.gen_range(14.0..(self.pad_top as f32 + 24.0));
+        let (kind, vx, vy, life, size, rgba, wobble_amp) = if self.weather_polluted {
+            (
+                ParticleKind::SmogHaze,
+                rng.gen_range(8.0..18.0),
+                rng.gen_range(6.0..16.0),
+                rng.gen_range(2.2..3.6),
+                rng.gen_range(6.0..11.0),
+                [195, 175, 130, 145],
+                8.0,
+            )
+        } else {
+            match self.weather_kind {
+                Some(WeatherKind::Rain | WeatherKind::Storm) => (
+                    ParticleKind::RainDrop,
+                    -28.0,
+                    rng.gen_range(210.0..280.0),
+                    rng.gen_range(0.65..1.05),
+                    rng.gen_range(9.0..14.0),
+                    [125, 195, 255, 200],
+                    0.0,
+                ),
+                Some(WeatherKind::Snow) => (
+                    ParticleKind::SnowFlake,
+                    rng.gen_range(-10.0..10.0),
+                    rng.gen_range(32.0..58.0),
+                    rng.gen_range(2.2..3.8),
+                    rng.gen_range(4.0..7.5),
+                    [235, 245, 255, 220],
+                    16.0,
+                ),
+                Some(WeatherKind::Clear) => (
+                    ParticleKind::SunRay,
+                    rng.gen_range(-8.0..8.0),
+                    rng.gen_range(-14.0..14.0),
+                    rng.gen_range(1.4..2.4),
+                    rng.gen_range(6.0..10.0),
+                    [255, 222, 110, 210],
+                    6.0,
+                ),
+                _ => return,
+            }
+        };
+        self.particles.push(Particle {
+            kind,
+            x,
+            y,
+            vx,
+            vy,
+            life,
+            max_life: life,
+            size,
+            rgba,
+            wobble_phase: rng.gen_range(0.0..TAU),
+            wobble_amp,
+        });
     }
 
     pub fn current_sprite(&self) -> (SpriteKey, bool) {
@@ -1987,6 +2288,10 @@ impl CompanionModel {
                         wobble_amp: rng.gen_range(6.0..12.0),
                     });
                 }
+                ParticleKind::RainDrop
+                | ParticleKind::SnowFlake
+                | ParticleKind::SunRay
+                | ParticleKind::SmogHaze => {}
             }
         }
     }
