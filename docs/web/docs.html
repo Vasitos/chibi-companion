@@ -35,6 +35,7 @@
     <p class="lead" data-i18n="docsPageLead">Referencia completa para creadores de packs (.chibipack), temas personalizados, licencias, instalación avanzada y mediciones de rendimiento.</p>
     <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem">
       <a class="soft" href="#docs" data-i18n="docsTitle">Documentación</a>
+      <a class="soft" href="#arquitectura" data-i18n="docsNavArch">Arquitectura Microkernel</a>
       <a class="soft" href="#crear-pack" data-i18n="docsNavPack">Guía de .chibipack y temas</a>
       <a class="soft" href="#generador" data-i18n="genTitle">Genera tu character.toml</a>
       <a class="soft" href="#benchmarks" data-i18n="docsNavBench">Mediciones técnicas</a>
@@ -107,6 +108,78 @@
           <p>Tu chibi te recuerda los próximos eventos con su burbuja desde cualquier enlace <code>.ics</code> (Google Calendar, Outlook, iCloud, Nextcloud o Proton). Solo lectura, con protección SSRF frente a direcciones locales.</p>
         </article>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Arquitectura Microkernel y Plugins ============ -->
+<section id="arquitectura" class="make">
+  <div class="wrap">
+    <div class="split-head">
+      <h2 data-i18n="archTitle">Arquitectura Microkernel y Extensiones</h2>
+      <p class="lead" data-i18n="archLead">Inspirada en VS Code: catálogo externo desacoplado (Vasitos/chibi-extensions), carga perezosa por eventos y sandbox de permisos explícitos con 0 CPU en reposo.</p>
+    </div>
+
+    <div class="arch-card">
+      <div class="arch-flow" id="arch-flow" role="group" data-i18n-aria="archDiagramAria" aria-label="Diagrama interactivo de arquitectura Microkernel">
+        <button type="button" class="arch-node" data-arch="catalog" aria-pressed="true">
+          <span class="arch-step">1 · Repo</span>
+          <b data-i18n="archN1Title">chibi-extensions</b>
+          <small data-i18n="archN1Sub">Catálogo externo SHA-256 sin compilar Rust</small>
+        </button>
+        <button type="button" class="arch-node" data-arch="manifest" aria-pressed="false">
+          <span class="arch-step">2 · Manifest</span>
+          <b data-i18n="archN2Title">extension.toml</b>
+          <small data-i18n="archN2Sub">Contribution points y permisos declarativos</small>
+        </button>
+        <button type="button" class="arch-node" data-arch="events" aria-pressed="false">
+          <span class="arch-step">3 · Lazy</span>
+          <b data-i18n="archN3Title">Activation Events</b>
+          <small data-i18n="archN3Sub">0 CPU hasta que ocurre un evento real</small>
+        </button>
+        <button type="button" class="arch-node" data-arch="sandbox" aria-pressed="false">
+          <span class="arch-step">4 · Host</span>
+          <b data-i18n="archN4Title">Capability Sandbox</b>
+          <small data-i18n="archN4Sub">PluginHost filtra cada acción por permiso</small>
+        </button>
+        <button type="button" class="arch-node" data-arch="engine" aria-pressed="false">
+          <span class="arch-step">5 · Core</span>
+          <b data-i18n="archN5Title">Companion Engine</b>
+          <small data-i18n="archN5Sub">Aplica burbuja, pose, partículas o juguete</small>
+        </button>
+      </div>
+
+      <div class="arch-detail" aria-live="polite">
+        <h3 id="arch-detail-title">chibi-extensions (Catálogo independiente)</h3>
+        <p id="arch-detail-body">Las extensiones (.chibipack, .chibitheme, .chibisound y .chibiext) viven en el repositorio independiente Vasitos/chibi-extensions. Cada cambio publica el catálogo en ~15 segundos sin recompilar el binario en Rust.</p>
+      </div>
+
+      <div class="arch-sim" id="arch-sim" role="group" data-i18n-aria="archSimAria" aria-label="Simulador de flujo Microkernel">
+        <span style="font-size:.88rem;color:var(--text-muted)" data-i18n="archSimLabel">Probar flujo:</span>
+        <button type="button" class="soft" data-sim="gaming" data-i18n="archSimGaming">Evento: gaming</button>
+        <button type="button" class="soft" data-sim="pomodoro" data-i18n="archSimPomo">Evento: pomodoro_finish</button>
+        <button type="button" class="soft" data-sim="blocked" data-i18n="archSimBlocked">Acción sin permiso</button>
+      </div>
+      <p class="arch-sim-out" id="arch-sim-out" role="status" data-i18n="archSimDefault">Haz clic en cualquier etapa del diagrama o simula un evento para ver cómo decide el Capability Sandbox.</p>
+    </div>
+
+    <div style="margin-top:1.25rem;display:grid;gap:.8rem">
+      <pre class="code"><code># Ejemplo mínimo de plugin sandboxed (.chibiext -> extension.toml)
+id = "dev-cheerleader"
+name = "Dev Cheerleader"
+version = "1.0.0"
+min_app_version = "3.15.0"
+capabilities = ["bubbles", "poses", "particles"]
+activation_events = ["on_activity:studying", "on_pomodoro_finish"]
+
+[[rules]]
+on = "on_pomodoro_finish"
+cooldown_secs = 30.0
+pose = "dance"
+phrases = ["¡Bloque completado! Te ganaste un buen descanso."]
+particles = "heart"
+particle_count = 6</code></pre>
+      <p><a class="soft" href="https://github.com/Vasitos/chibi-extensions" target="_blank" rel="noopener noreferrer" data-i18n="archRepoLink">Explorar repositorio oficial Vasitos/chibi-extensions →</a></p>
     </div>
   </div>
 </section>
