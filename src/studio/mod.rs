@@ -749,7 +749,8 @@ impl StudioApp {
                     .show(ui, |ui| {
                         for (label, value) in [
                             (tr("Versión"), format!("v{CURRENT_VERSION}")),
-                            (tr("Autores"), "Daves2126 · AagneyJLenis".to_owned()),
+                            (tr("Autores"), "Vasitos Corp".to_owned()),
+                            (tr("Creador"), "AagneyLenis".to_owned()),
                             (tr("Licencia"), "MIT".to_owned()),
                             (
                                 tr("Sistema"),

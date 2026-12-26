@@ -304,6 +304,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Minimizar Studio", "Minimize Studio", "Studioを最小化"),
     ("Información", "About", "アプリ情報"),
     ("Autores", "Authors", "作者"),
+    ("Creador", "Creator", "制作者"),
     ("Licencia", "License", "ライセンス"),
     ("Sitio web", "Website", "公式サイト"),
     ("Código fuente", "Source code", "ソースコード"),
