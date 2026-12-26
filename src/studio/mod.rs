@@ -815,7 +815,7 @@ impl StudioApp {
                 let ext_updates = self.extensions.pending_updates().len();
                 for (view, icon, text) in [
                     (View::Gallery, Icon::Gallery, tr("Galería")),
-                    (View::Extensions, Icon::Creator, tr("Extensiones")),
+                    (View::Extensions, Icon::Extensions, tr("Extensiones")),
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),

@@ -316,6 +316,7 @@ pub fn text_field(ui: &mut Ui, p: &ThemePalette, label: &str, value: &mut String
 #[derive(Clone, Copy)]
 pub enum Icon {
     Gallery,
+    Extensions,
     Editor,
     Creator,
     Link,
@@ -378,6 +379,14 @@ fn draw_floral_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Co
             }
             painter.circle_filled(c, 1.8, tint);
         }
+        Icon::Extensions => {
+            // 5-petal blossom for Extensions
+            for i in 0..5 {
+                let a = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                painter.circle_stroke(at(a.cos() * 4.6, a.sin() * 4.6), 2.5, line);
+            }
+            painter.circle_filled(c, 1.8, tint);
+        }
         Icon::Creator => {
             // Sprouting bud / leaf with plus spark
             painter.line_segment([at(0.0, 7.5), at(0.0, -3.5)], line);
@@ -386,10 +395,11 @@ fn draw_floral_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Co
             painter.circle_filled(at(0.0, -6.5), 1.6, tint);
         }
         Icon::Editor => {
-            // Botanical quill / petal pen
-            let pts = vec![at(-6.5, 6.5), at(-1.0, 2.0), at(6.5, -6.5), at(2.0, -1.0)];
-            painter.add(egui::Shape::closed_line(pts, line));
-            painter.circle_filled(at(-6.5, 6.5), 1.4, tint);
+            // Clean diagonal pen stem + tiny blossom tip (no acute miter joins)
+            painter.line_segment([at(-5.5, 5.5), at(4.5, -4.5)], line);
+            painter.line_segment([at(-6.5, 6.5), at(-2.5, 5.5)], line);
+            painter.line_segment([at(-6.5, 6.5), at(-5.5, 2.5)], line);
+            painter.circle_stroke(at(5.0, -5.0), 2.4, line);
         }
         Icon::Link => {
             // Twin blossoms linked by a vine
@@ -463,6 +473,13 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             let points = outline.map(|(x, y)| at(x, y)).to_vec();
             painter.add(egui::Shape::closed_line(points, line));
             painter.line_segment([at(0.8, -4.3), at(4.3, -0.8)], line);
+        }
+        Icon::Extensions => {
+            // Download / package box icon
+            painter.line_segment([at(0.0, -6.5), at(0.0, 3.0)], line);
+            painter.line_segment([at(-3.8, -0.5), at(0.0, 3.5)], line);
+            painter.line_segment([at(3.8, -0.5), at(0.0, 3.5)], line);
+            painter.line_segment([at(-6.5, 6.5), at(6.5, 6.5)], line);
         }
         Icon::Creator => {
             painter.circle_stroke(c, 8.0, line);
