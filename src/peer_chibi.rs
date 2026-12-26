@@ -317,6 +317,14 @@ impl PeerChibiModel {
             let (msg, kind) = match ev.reaction.as_str() {
                 "heart" => (trf("{0} envió un corazón ❤️", &[&self.name]), ParticleKind::Heart),
                 "cheer" => (trf("{0} te manda ánimos ✨", &[&self.name]), ParticleKind::Sparkle),
+                "toy_ball" => (
+                    trf("¡{0} lanzó la pelotita!", &[&self.name]),
+                    ParticleKind::Sparkle,
+                ),
+                "toy_cookie" => (
+                    trf("¡{0} compartió galletas!", &[&self.name]),
+                    ParticleKind::Heart,
+                ),
                 _ => (trf("{0} te saluda 👋", &[&self.name]), ParticleKind::Sparkle),
             };
             self.bubble_text = msg;
@@ -578,6 +586,23 @@ impl PeerChibiModel {
             }
         };
         (key, false)
+    }
+
+    /// Makes the linked peer chibi playfully react whenever a toy is tossed on screen.
+    pub fn react_to_toy(&mut self, kind: crate::state::ToyKind) {
+        if !self.visible {
+            return;
+        }
+        let (msg, pkind) = match kind {
+            crate::state::ToyKind::Ball => (tr("¡Pásala para acá!"), ParticleKind::Sparkle),
+            crate::state::ToyKind::Cookie => (tr("¡Yo también quiero galleta!"), ParticleKind::Heart),
+        };
+        self.bubble_text = msg.to_string();
+        self.bubble_timer = 4.2;
+        self.wave_boost_timer = 2.8;
+        self.squash_x = 0.86;
+        self.squash_y = 1.16;
+        self.spawn_burst(pkind, 5);
     }
 
     pub fn spawn_burst(&mut self, kind: ParticleKind, count: usize) {

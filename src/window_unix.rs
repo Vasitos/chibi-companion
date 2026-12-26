@@ -473,6 +473,19 @@ impl UnixApp {
             }
             MenuAction::SpawnToy(kind) => {
                 self.model.spawn_toy(kind, area);
+                if self.peer_model.visible {
+                    self.peer_model.react_to_toy(kind);
+                }
+                if self.link.is_connected() {
+                    let rx = match kind {
+                        crate::state::ToyKind::Ball => "toy_ball",
+                        crate::state::ToyKind::Cookie => "toy_cookie",
+                    };
+                    let act = self.model.current_activity_label().to_string();
+                    let st = self.model.link_state_key().to_string();
+                    self.link
+                        .send_reaction(rx, &act, &self.character.id, &st);
+                }
             }
             MenuAction::TriggerGesture(st, say) => {
                 self.model
@@ -1312,6 +1325,11 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     area,
                     announce_enabled,
                 );
+                if ev.reaction == "toy_ball" {
+                    self.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                } else if ev.reaction == "toy_cookie" {
+                    self.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                }
                 if is_chat && !self.model.should_dnd() {
                     play_event_sound(
                         self.model.settings.alarm_sound,

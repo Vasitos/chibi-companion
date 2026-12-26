@@ -602,6 +602,11 @@ unsafe fn on_tick() {
                     area,
                     announce_enabled,
                 );
+                if ev.reaction == "toy_ball" {
+                    rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                } else if ev.reaction == "toy_cookie" {
+                    rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                }
                 if is_chat && !rt.model.should_dnd() {
                     play_event_sound(
                         rt.model.settings.alarm_sound,
@@ -1728,9 +1733,27 @@ unsafe fn handle_menu_command(cmd: u32) {
 
                 CMD_TOY_BALL => {
                     rt.model.spawn_toy(crate::state::ToyKind::Ball, area);
+                    if rt.peer_model.visible {
+                        rt.peer_model.react_to_toy(crate::state::ToyKind::Ball);
+                    }
+                    if rt.link.is_connected() {
+                        let act = rt.model.current_activity_label().to_string();
+                        let st = rt.model.link_state_key().to_string();
+                        rt.link
+                            .send_reaction("toy_ball", &act, &rt.character.id, &st);
+                    }
                 }
                 CMD_TOY_COOKIE => {
                     rt.model.spawn_toy(crate::state::ToyKind::Cookie, area);
+                    if rt.peer_model.visible {
+                        rt.peer_model.react_to_toy(crate::state::ToyKind::Cookie);
+                    }
+                    if rt.link.is_connected() {
+                        let act = rt.model.current_activity_label().to_string();
+                        let st = rt.model.link_state_key().to_string();
+                        rt.link
+                            .send_reaction("toy_cookie", &act, &rt.character.id, &st);
+                    }
                 }
 
                 CMD_WAVE => {
