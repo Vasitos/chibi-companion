@@ -131,11 +131,23 @@ addEventListener('resize', () => {
 
 /* ================= Personajes ================= */
 
+function pickInitialCharacter() {
+  const ids = Object.keys(CHARACTERS);
+  let last = null;
+  try { last = sessionStorage.getItem('chibi-last-char'); } catch {}
+  const pool = ids.length > 1 && last ? ids.filter((id) => id !== last) : ids;
+  const chosen = pool[Math.floor(Math.random() * pool.length)];
+  try { sessionStorage.setItem('chibi-last-char', chosen); } catch {}
+  return chosen;
+}
+
+chibi.id = pickInitialCharacter();
+
 const cast = el('div', { className: 'cast-list' });
 $('#cast').append(cast);
 for (const [id, c] of Object.entries(CHARACTERS)) {
   cast.append(el('label', { title: c.name },
-    el('input', { type: 'radio', name: 'character', value: id, checked: id === 'drx-akali-elite' }),
+    el('input', { type: 'radio', name: 'character', value: id, checked: id === chibi.id }),
     el('img', { src: sprite(id, 'idle'), alt: '', width: 42, height: 42 }), c.name));
 }
 cast.addEventListener('change', (e) => setCharacter(e.target.value));
@@ -158,13 +170,17 @@ function fitName() {
   name.style.setProperty('--fit', `${size}px`);
 }
 
+function updateLandNote(id) {
+  $('#land-note').textContent = CHARACTERS[id].phrases.hard_land
+    ? 'A partir de 120 px, aterriza en cuclillas y se queja.'
+    : `${CHARACTERS[id].name} cae con rebote normal. Prueba con Akali para ver el aterrizaje ninja.`;
+}
+
 async function setCharacter(id) {
   paintName(id);
   await chibi.setCharacter(id);
   $('#dock img').src = sprite(id, 'idle');
-  $('#land-note').textContent = CHARACTERS[id].phrases.hard_land
-    ? 'A partir de 120 px, aterriza en cuclillas y se queja.'
-    : `${CHARACTERS[id].name} cae con rebote normal. Prueba con Akali para ver el aterrizaje ninja.`;
+  updateLandNote(id);
   renderStates();
   chibi.gesture('wave', 2.8, 'intro', { talk: 6 });
 }
@@ -771,6 +787,8 @@ setInterval(tellTime, 10000);
 
 setClockMode('pomodoro');
 paintName(chibi.id);
+$('#dock img').src = sprite(chibi.id, 'idle');
+updateLandNote(chibi.id);
 renderStates();
 if (store.get('chibi-docked')) setDocked(true);
 await chibi.setCharacter(chibi.id);
