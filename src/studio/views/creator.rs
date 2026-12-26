@@ -113,6 +113,7 @@ pub struct Creator {
     theme_animated_bg: bool,
     theme_icon_style: ThemeIconStyle,
     theme_corner_radius: u8,
+    theme_font_path: Option<PathBuf>,
     clean_white: bool,
     pose: SpriteKey,
     /// File stem (`idle`, `dance_1`…) -> source drawing.
@@ -142,6 +143,7 @@ impl Default for Creator {
             theme_animated_bg: false,
             theme_icon_style: ThemeIconStyle::Default,
             theme_corner_radius: 12,
+            theme_font_path: None,
             clean_white: true,
             pose: SpriteKey::Idle,
             images: BTreeMap::new(),
@@ -255,7 +257,12 @@ fn animations<'a>(
         .collect()
 }
 
-fn prepare(draft: &Path, images: &BTreeMap<String, PathBuf>, clean: bool) -> Result<(), String> {
+fn prepare(
+    draft: &Path,
+    images: &BTreeMap<String, PathBuf>,
+    clean: bool,
+    theme_font: Option<&Path>,
+) -> Result<(), String> {
     let _ = fs::remove_dir_all(draft);
     let sprites = draft.join("sprites");
     fs::create_dir_all(&sprites)
@@ -264,6 +271,19 @@ fn prepare(draft: &Path, images: &BTreeMap<String, PathBuf>, clean: bool) -> Res
         sprite_prep::prepare_image(source, stem, clean)?
             .save(sprites.join(format!("{stem}.png")))
             .map_err(|e| trf("No se pudo guardar {0}.png: {1}", &[&stem, &e]))?;
+    }
+    if let Some(font_src) = theme_font {
+        let ext = font_src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| e == "ttf" || e == "otf")
+            .unwrap_or_else(|| "ttf".to_string());
+        let theme_dir = draft.join("theme");
+        fs::create_dir_all(&theme_dir)
+            .map_err(|e| trf("No se puede escribir en {0}: {1}", &[&theme_dir.display(), &e]))?;
+        fs::copy(font_src, theme_dir.join(format!("font.{ext}")))
+            .map_err(|e| trf("No se pudo copiar la fuente: {0}", &[&e]))?;
     }
     Ok(())
 }
@@ -327,7 +347,15 @@ impl Creator {
                     && self.theme_motif != ThemeMotif::Default,
                 icon_style: self.theme_icon_style,
                 corner_radius: Some(self.theme_corner_radius.clamp(6, 18)),
-                font: None,
+                font: self.theme_font_path.as_deref().map(|p| {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .filter(|e| e == "ttf" || e == "otf")
+                        .unwrap_or_else(|| "ttf".to_string());
+                    format!("theme/font.{ext}")
+                }),
                 particle_colors: if self.theme_motif != ThemeMotif::Default {
                     vec![hex(self.theme_accent), hex(accent_hover)]
                 } else {
@@ -376,6 +404,11 @@ impl Creator {
 
     pub fn image_picked(&mut self, pose: SpriteKey, path: PathBuf) {
         self.images.insert(pose_stem(pose).to_string(), path);
+        self.prepared = false;
+    }
+
+    pub fn theme_font_picked(&mut self, path: PathBuf) {
+        self.theme_font_path = Some(path);
         self.prepared = false;
     }
 
@@ -528,7 +561,7 @@ impl Creator {
         });
     }
 
-    fn step_identity(&mut self, ui: &mut Ui, cx: &Cx) {
+    fn step_identity(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
         section(ui, tr("Paso 1 · Dale identidad a tu chibi"));
@@ -659,6 +692,29 @@ impl Creator {
                         ui.add_space(8.0);
                         ui.label(tr("Bordes:"));
                         ui.add(egui::Slider::new(&mut self.theme_corner_radius, 6..=18).suffix(" px"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Fuente (opcional):"));
+                        if ui
+                            .add_enabled(!cx.is_busy(), egui::Button::new(tr("Elegir fuente (.ttf/.otf)")))
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Elegir fuente (.ttf/.otf)"))
+                                .add_filter("Font", &["ttf", "otf"]);
+                            cx.pick(Purpose::CreatorThemeFont, dialog.pick_file());
+                        }
+                        if let Some(fp) = &self.theme_font_path {
+                            let fname = fp
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("font.ttf");
+                            muted(ui, &p, fname);
+                            if ui.small_button(tr("Quitar")).clicked() {
+                                self.theme_font_path = None;
+                                self.prepared = false;
+                            }
+                        }
                     });
                 }
             });
@@ -803,8 +859,12 @@ impl Creator {
                     } else {
                         let draft = cx.characters_dir.join(DRAFT_DIR);
                         let (images, clean) = (self.images.clone(), self.clean_white);
+                        let font_path = self
+                            .custom_theme_enabled
+                            .then(|| self.theme_font_path.clone())
+                            .flatten();
                         cx.background(tr("Limpiando fondo y preparando sprites…"), move || {
-                            Event::DraftReady(prepare(&draft, &images, clean))
+                            Event::DraftReady(prepare(&draft, &images, clean, font_path.as_deref()))
                         });
                     }
                 }
@@ -945,7 +1005,7 @@ mod tests {
 
         let (images, unknown) = scan_folder(&raw).unwrap();
         assert_eq!((images.len(), unknown), (3, 1));
-        prepare(&root.join(DRAFT_DIR), &images, true).unwrap();
+        prepare(&root.join(DRAFT_DIR), &images, true, None).unwrap();
         let creator = Creator {
             id: "nuevo".into(),
             name: "Nuevo".into(),
@@ -967,7 +1027,7 @@ mod tests {
 
         chibipack::export_chibipack(&entry.dir, &root.join("n.chibipack")).unwrap();
         // The id is taken now, so a second character must not replace it.
-        prepare(&root.join(DRAFT_DIR), &creator.images, true).unwrap();
+        prepare(&root.join(DRAFT_DIR), &creator.images, true, None).unwrap();
         assert!(install(&root, "nuevo", &creator.manifest()).is_err());
         let _ = fs::remove_dir_all(&root);
     }

@@ -970,6 +970,9 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Estándar", "Standard", "標準"),
     ("Floral", "Floral", "フローラル"),
     ("Bordes:", "Corners:", "角丸:"),
+    ("Fuente (opcional):", "Font (optional):", "フォント（任意）:"),
+    ("Elegir fuente (.ttf/.otf)", "Choose font (.ttf/.otf)", "フォントを選択 (.ttf/.otf)"),
+    ("No se pudo copiar la fuente: {0}", "Could not copy font: {0}", "フォントをコピーできませんでした: {0}"),
 ];
 
 #[cfg(test)]

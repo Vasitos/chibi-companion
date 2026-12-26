@@ -1,0 +1,122 @@
+import { STATES } from './states.js';
+import { buildToml, slug } from './toml.js';
+import { LANGS, STRINGS, detectLang } from './i18n.js';
+
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids);
+  return n;
+};
+const press = (list, active) => list.forEach((b) => b.setAttribute('aria-pressed', b === active));
+
+const savedLang = (() => { try { return localStorage.getItem('chibi-lang'); } catch { return null; } })();
+let lang = LANGS.includes(savedLang) ? savedLang : detectLang(navigator);
+const t = () => STRINGS[lang];
+
+const applyLanguage = (code, save = true) => {
+  if (!LANGS.includes(code)) return;
+  lang = code;
+  document.documentElement.lang = code;
+  if (save) try { localStorage.setItem('chibi-lang', code); } catch {}
+  const s = t();
+  for (const n of $$('[data-i18n]')) if (n.dataset.i18n in s) n.textContent = s[n.dataset.i18n];
+  for (const n of $$('[data-i18n-html]')) if (n.dataset.i18nHtml in s) n.innerHTML = s[n.dataset.i18nHtml];
+  for (const n of $$('[data-i18n-ph]')) if (n.dataset.i18nPh in s) n.placeholder = s[n.dataset.i18nPh];
+  for (const n of $$('[data-i18n-aria]')) if (n.dataset.i18nAria in s) n.setAttribute('aria-label', s[n.dataset.i18nAria]);
+  press($$('#lang-switch button'), $(`#lang-switch [data-lang="${code}"]`));
+};
+
+for (const b of $$('#lang-switch button')) {
+  b.addEventListener('click', () => applyLanguage(b.dataset.lang));
+}
+
+async function copy(text, button) {
+  const label = button.dataset.label ??= button.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = t().copied;
+  } catch {
+    button.textContent = t().copyFailed;
+  }
+  clearTimeout(button.timer);
+  button.timer = setTimeout(() => { button.textContent = label; }, 2200);
+}
+
+// Tabs
+{
+  const tabs = $$('[role=tab]');
+  const open = (tab, focus) => {
+    for (const tabBtn of tabs) {
+      const on = tabBtn === tab;
+      tabBtn.setAttribute('aria-selected', on);
+      tabBtn.tabIndex = on ? 0 : -1;
+      $(`#${tabBtn.getAttribute('aria-controls')}`).hidden = !on;
+    }
+    if (focus) tab.focus();
+  };
+  for (const [i, tabBtn] of tabs.entries()) {
+    tabBtn.addEventListener('click', () => {
+      open(tabBtn);
+      history.replaceState(null, '', `#${tabBtn.getAttribute('aria-controls')}`);
+    });
+    tabBtn.addEventListener('keydown', (e) => {
+      const to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      open(tabs[(to + tabs.length) % tabs.length], true);
+    });
+  }
+  const fromHash = () => {
+    const tab = tabs.find((tabBtn) => `#${tabBtn.getAttribute('aria-controls')}` === location.hash);
+    if (!tab) return;
+    open(tab);
+    $('#docs').scrollIntoView();
+  };
+  addEventListener('hashchange', fromHash);
+  addEventListener('load', fromHash);
+}
+
+// character.toml generator
+{
+  const form = $('#maker');
+  const DEFAULT_POSES = new Set(['idle', 'blink', 'wave', 'walk', 'happy', 'sleep', 'drag', 'study']);
+  const PHRASES = ['intro', 'happy', 'pet', 'drag', 'dance', 'hard_land'];
+  $('#pose-list').append(...[...STATES.map((s) => s.key), 'hard_land'].map((key) =>
+    el('label', { className: 'check' },
+      el('input', { type: 'checkbox', name: 'pose', value: key, checked: DEFAULT_POSES.has(key), disabled: key === 'idle' }),
+      el('span', { textContent: key }))));
+  let toml = '', id = '';
+  const highlight = (line) => {
+    if (line.startsWith('[')) return el('span', { className: 'tok-head', textContent: line });
+    const at = line.indexOf(' = ');
+    if (at < 0) return line;
+    return el('span', {}, el('span', { className: 'tok-key', textContent: line.slice(0, at + 3) }), el('span', { className: 'tok-str', textContent: line.slice(at + 3) }));
+  };
+  const render = () => {
+    const f = form.elements;
+    const poses = $$('[name=pose]:checked', form).map((i) => i.value);
+    toml = buildToml({
+      name: f.name.value.trim(), author: f.author.value.trim(), description: f.description.value.trim(),
+      size: f.size.value, musicSilent: f.musicSilent.checked, dance: f.danceAnim.checked, poses,
+      phrases: Object.fromEntries(PHRASES.map((k) => [k, f[k].value])),
+    });
+    id = slug(f.name.value);
+    $('#size-out').textContent = f.size.value;
+    $('#pose-count').textContent = poses.length;
+    $('#toml-path').textContent = `characters/${id}/character.toml`;
+    $('#toml').replaceChildren(...toml.trimEnd().split('\n').flatMap((l) => [highlight(l), '\n']));
+  };
+  form.addEventListener('input', render);
+  form.addEventListener('submit', (e) => e.preventDefault());
+  $('#copy-toml').addEventListener('click', (e) => copy(toml, e.currentTarget));
+  $('#save-toml').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([toml], { type: 'application/toml' }));
+    el('a', { href: url, download: 'character.toml' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  render();
+}
+
+applyLanguage(lang, false);

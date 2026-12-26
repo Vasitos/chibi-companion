@@ -779,106 +779,11 @@ $('#wipe input').addEventListener('input', (e) => $('#wipe').style.setProperty('
   const run = () => {
     clearInterval(timer);
     $('#anim-fps-out').textContent = comma(range.valueAsNumber, 1);
-    $('#anim-code').textContent = `[animations]\ndance = { frames = [\n${frames.map((f) => `  "sprites/${f}.png",`).join('\n')}\n], fps = ${range.valueAsNumber.toFixed(1)} }`;
     if (!reduced.matches) timer = setInterval(() => { if (!document.hidden) { i = (i + 1) % frames.length; paint(); } }, 1000 / range.valueAsNumber);
   };
   range.addEventListener('input', () => { if (reduced.matches) { i = (i + 1) % frames.length; paint(); } run(); });
   paint();
   run();
-}
-
-async function copy(text, button) {
-  const label = button.dataset.label ??= button.textContent;
-  try {
-    await navigator.clipboard.writeText(text);
-    button.textContent = t().copied;
-  } catch {
-    button.textContent = t().copyFailed;
-  }
-  clearTimeout(button.timer);
-  button.timer = setTimeout(() => { button.textContent = label; }, 2200);
-}
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-copy]');
-  if (b) copy($(`#${b.dataset.copy}`).textContent, b);
-});
-
-{
-  const form = $('#maker');
-  const DEFAULT_POSES = new Set(['idle', 'blink', 'wave', 'walk', 'happy', 'sleep', 'drag', 'study']);
-  const PHRASES = ['intro', 'happy', 'pet', 'drag', 'dance', 'hard_land'];
-  $('#pose-list').append(...[...STATES.map((s) => s.key), 'hard_land'].map((key) =>
-    el('label', { className: 'check' },
-      el('input', { type: 'checkbox', name: 'pose', value: key, checked: DEFAULT_POSES.has(key), disabled: key === 'idle' }),
-      el('span', { textContent: key }))));
-  let toml = '', id = '';
-  const highlight = (line) => {
-    if (line.startsWith('[')) return el('span', { className: 'tok-head', textContent: line });
-    const at = line.indexOf(' = ');
-    if (at < 0) return line;
-    return el('span', {}, el('span', { className: 'tok-key', textContent: line.slice(0, at + 3) }), el('span', { className: 'tok-str', textContent: line.slice(at + 3) }));
-  };
-  const render = () => {
-    const f = form.elements;
-    const poses = $$('[name=pose]:checked', form).map((i) => i.value);
-    toml = buildToml({
-      name: f.name.value.trim(), author: f.author.value.trim(), description: f.description.value.trim(),
-      size: f.size.value, musicSilent: f.musicSilent.checked, dance: f.danceAnim.checked, poses,
-      phrases: Object.fromEntries(PHRASES.map((k) => [k, f[k].value])),
-    });
-    id = slug(f.name.value);
-    $('#size-out').textContent = f.size.value;
-    $('#pose-count').textContent = poses.length;
-    $('#toml-path').textContent = `characters/${id}/character.toml`;
-    $('#toml').replaceChildren(...toml.trimEnd().split('\n').flatMap((l) => [highlight(l), '\n']));
-  };
-  form.addEventListener('input', render);
-  form.addEventListener('submit', (e) => e.preventDefault());
-  // La chibi prueba en voz alta la frase recién escrita.
-  form.addEventListener('change', (e) => {
-    const line = e.target.matches('textarea') && e.target.value.split('\n').find((l) => l.trim());
-    if (line) chibi.say(line.trim());
-  });
-  $('#copy-toml').addEventListener('click', (e) => copy(toml, e.currentTarget));
-  $('#save-toml').addEventListener('click', () => {
-    const url = URL.createObjectURL(new Blob([toml], { type: 'application/toml' }));
-    el('a', { href: url, download: 'character.toml' }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
-  render();
-}
-
-/* ================= Documentación ================= */
-
-{
-  const tabs = $$('[role=tab]');
-  const open = (tab, focus) => {
-    for (const t of tabs) {
-      const on = t === tab;
-      t.setAttribute('aria-selected', on);
-      t.tabIndex = on ? 0 : -1;
-      $(`#${t.getAttribute('aria-controls')}`).hidden = !on;
-    }
-    if (focus) tab.focus();
-  };
-  for (const [i, t] of tabs.entries()) {
-    t.addEventListener('click', () => { open(t); history.replaceState(null, '', `#${t.getAttribute('aria-controls')}`); });
-    t.addEventListener('keydown', (e) => {
-      const to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-      if (to === undefined) return;
-      e.preventDefault();
-      open(tabs[(to + tabs.length) % tabs.length], true);
-    });
-  }
-  // Cada tema se puede enlazar: #doc-link, #doc-calendario…
-  const fromHash = () => {
-    const tab = tabs.find((t) => `#${t.getAttribute('aria-controls')}` === location.hash);
-    if (!tab) return;
-    open(tab);
-    $('#docs').scrollIntoView();
-  };
-  addEventListener('hashchange', fromHash);
-  addEventListener('load', fromHash);
 }
 
 /* ================= Descargas ================= */

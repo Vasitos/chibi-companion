@@ -11,15 +11,22 @@ const root = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
 const exists = (p, from = root) => existsSync(new URL(p, from));
 
-// Rutas: todo lo que enlazan el HTML y el CSS existe, y cada #ancla tiene destino.
+// Rutas: todo lo que enlazan los HTML y el CSS existe, y cada #ancla tiene destino.
 const html = read('index.html');
-for (const [, p] of html.matchAll(/(?:src|href|srcset)="(\.\/[^"]+)"/g)) assert(exists(p), `falta ${p}`);
+const docsHtml = read('docs.html');
+for (const doc of [html, docsHtml]) {
+  for (const [, p] of doc.matchAll(/(?:src|href|srcset)="(\.\/[^"#]+)(?:#[^"]*)?"/g)) assert(exists(p), `falta ${p}`);
+  const docIds = [...doc.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(docIds).size, docIds.length, 'hay ids repetidos');
+  for (const [, id] of doc.matchAll(/href="#([^"]+)"/g)) assert(docIds.includes(id), `ancla sin destino: #${id}`);
+  for (const [, key] of doc.matchAll(/data-i18n(?:-html|-ph|-aria)?="([^"]+)"/g)) assert(key in STRINGS.es, `falta STRINGS.es.${key}`);
+}
 const css = read('css/site.css');
 for (const [, p] of css.matchAll(/url\(([^)]+)\)/g)) assert(exists(p, new URL('css/', root)), `falta ${p}`);
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
-assert.equal(new Set(ids).size, ids.length, 'hay ids repetidos');
-for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) assert(ids.includes(id), `ancla sin destino: #${id}`);
+const docsIds = [...docsHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
 for (const [, id] of read('js/app.js').matchAll(/\$\('#([\w-]+)'\)/g)) assert(ids.includes(id), `app.js busca #${id}`);
+for (const [, id] of read('js/docs.js').matchAll(/\$\('#([\w-]+)'\)/g)) assert(docsIds.includes(id), `docs.js busca #${id}`);
 
 // Sprites: cada pose resuelta y cada cuadro de animación tienen su archivo.
 assert.equal(STATES.length, 28);

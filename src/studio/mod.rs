@@ -69,6 +69,7 @@ pub enum Purpose {
     EditorSprite { pose: SpriteKey, frame: bool },
     CreatorFolder,
     CreatorPose(SpriteKey),
+    CreatorThemeFont,
     AlarmSound,
 }
 
@@ -617,6 +618,7 @@ impl StudioApp {
             }
             Purpose::CreatorFolder => self.creator.folder_picked(cx, &path),
             Purpose::CreatorPose(pose) => self.creator.image_picked(pose, path),
+            Purpose::CreatorThemeFont => self.creator.theme_font_picked(path),
             Purpose::AlarmSound => views::performance::alarm_picked(cx, &path),
         }
     }
