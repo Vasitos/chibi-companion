@@ -1,6 +1,6 @@
 name = "Rias"
 author = "Community Pack"
-version = "1.0.0"
+version = "1.0.1"
 description = "Chibi expresiva de Rias con 27 sprites completos: timidez, puchero, enfado, té, galletas, carrera, caída, música, estudio y modo gamer."
 default_size = 195
 music_silent = true
