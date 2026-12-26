@@ -8,6 +8,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("chibi-ram-" + [guid]::NewGuid())
 $exe = Join-Path $root 'ChibiCompanion.exe'
 $profiles = [ordered]@{
     balanced = @{}
+    optimized = @{preset='optimized'; max_sprite_px=224; sprite_cache_slots=4}
     eco = @{preset='eco'; max_sprite_px=256; sprite_cache_slots=4}
     ultra_eco = @{preset='ultra_eco'; max_sprite_px=192; sprite_cache_slots=3}
 }
@@ -17,7 +18,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\characters') -Destination $root -Recurse
     foreach ($name in $profiles.Keys) {
         $perf = $profiles[$name]
-        if ($name -ne 'balanced') {
+        if ($name -in 'eco', 'ultra_eco') {
             $perf += @{active_fps=30; idle_fps=12; sleep_fps=8; particles_enabled=$false
                        animations_enabled=$false; activity_poll_ms=3000}
         }

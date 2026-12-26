@@ -279,6 +279,8 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Elegir sonido de alarma", "Choose an alarm sound", "アラーム音を選ぶ"),
     ("El nombre de ese archivo tiene caracteres no válidos", "That file name has invalid characters", "ファイル名に使えない文字が含まれています"),
     ("Rendimiento", "Performance", "パフォーマンス"),
+    ("Optimizado", "Optimized", "最適化"),
+    ("Ahorra memoria y conserva las animaciones hasta 224 px", "Save memory and keep animations with sprites up to 224 px", "アニメーションを維持しながらスプライトを最大224pxに抑えてメモリを節約"),
     ("Ultra Eco", "Ultra Eco", "超エコ"),
     ("Menos memoria con sprites de hasta 192 px", "Save memory with sprites up to 192 px", "スプライトを最大192pxにしてメモリを節約"),
     ("Eco", "Eco", "エコ"),

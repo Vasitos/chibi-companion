@@ -421,7 +421,9 @@ impl StudioApp {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             Event::Quit => {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                if self.force_quit || self.allow_close() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             Event::UpdateStatus | Event::Picked(_, None) => {}
             Event::Picked(purpose, Some(path)) => self.picked(purpose, path),
@@ -482,18 +484,28 @@ impl StudioApp {
         if !close || self.force_quit {
             return;
         }
+        if !self.allow_close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+    }
+
+    fn allow_close(&mut self) -> bool {
         let pending = self.cx.busy.filter(|label| *label != LAUNCHING);
         if self.editor.has_unsaved_changes() {
             self.view = View::Editor;
             self.cx
                 .error(tr("Guarda o descarta los cambios antes de cerrar"));
+        } else if self.creator.has_unsaved_changes() {
+            self.view = View::Creator;
+            self.cx
+                .error(tr("Guarda o descarta los cambios antes de cerrar"));
         } else if let Some(label) = pending {
             self.cx
                 .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
-        } else if !self.installer.is_working() {
-            return;
+        } else {
+            return !self.installer.is_working();
         }
-        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        false
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -645,7 +657,9 @@ impl StudioApp {
     }
 
     fn can_restart(&self) -> bool {
-        !self.cx.is_busy() && !self.editor.has_unsaved_changes()
+        !self.cx.is_busy()
+            && !self.editor.has_unsaved_changes()
+            && !self.creator.has_unsaved_changes()
     }
 
     /// Hands over to the freshly installed version once nothing would be lost.
@@ -1052,14 +1066,8 @@ pub fn run() -> Result<(), String> {
     .map_err(|e| e.to_string());
     // Even if the window could not open, the companion must have time to appear.
     let _ = companion.join();
-    // Released first so that the Studio can be reopened right away.
+    // A tray quit or update must not launch a new companion on the way out.
     drop(instance);
-    // Only closing the window gets here on Windows; quitting ends the process earlier.
-    if cfg!(target_os = "windows") {
-        if let Err(e) = process::ensure_companion() {
-            eprintln!("Chibi Studio: {e}");
-        }
-    }
     result
 }
 

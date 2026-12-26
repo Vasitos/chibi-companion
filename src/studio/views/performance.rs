@@ -26,6 +26,11 @@ const PRESETS: &[(PerformancePreset, &str, &str)] = &[
         "Bajo consumo para equipos modestos",
     ),
     (
+        PerformancePreset::Optimized,
+        "Optimizado",
+        "Ahorra memoria y conserva las animaciones hasta 224 px",
+    ),
+    (
         PerformancePreset::Balanced,
         "Balanceado",
         "Recomendado para la mayoría",
@@ -499,6 +504,16 @@ fn percent(value: f32, base: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optimized_keeps_motion_and_bounds_memory() {
+        let settings = PerformanceConfig::default();
+        let optimized = settings.with_preset(PerformancePreset::Optimized);
+        let ultra = settings.with_preset(PerformancePreset::UltraEco);
+        assert!(optimized.animations_enabled && optimized.particles_enabled);
+        assert_eq!(estimate(&optimized, 190).ram_mib, 0.95703125);
+        assert_eq!(estimate(&ultra, 190).ram_mib, 0.5625);
+    }
 
     #[test]
     fn eco_is_estimated_cheaper_than_balanced() {

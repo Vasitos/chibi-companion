@@ -382,7 +382,7 @@ impl Renderer {
         character: &LoadedCharacter,
         argb_out: &mut [u32],
     ) {
-        self.render_to_argb_u32_with_overlay(model, character, argb_out, |_, _| {});
+        self.render_argb(model, character, argb_out, |_| {});
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -395,8 +395,19 @@ impl Renderer {
     ) where
         F: FnOnce(&mut Pixmap, Option<&TextFont>),
     {
+        self.render_argb(model, character, argb_out, |pm| overlay(pm, system_font()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn render_argb(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        argb_out: &mut [u32],
+        overlay: impl FnOnce(&mut Pixmap),
+    ) {
         let visible = self.render_scene(model, character);
-        overlay(&mut self.pixmap, system_font());
+        overlay(&mut self.pixmap);
         if !visible && self.pixmap.data().iter().all(|&b| b == 0) {
             argb_out.fill(0);
             return;

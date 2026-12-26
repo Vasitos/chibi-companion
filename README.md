@@ -70,7 +70,7 @@ La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desact
 
 ## Optimización de recursos (benchmarks reales `--release`)
 
-En Rendimiento, el perfil **Ultra Eco** limita los sprites a 192 px y conserva hasta tres poses además de la de reposo. Puede perder nitidez con personajes grandes. Consulta [cómo medir la RAM en Windows](docs/WINDOWS_RAM.md).
+En Rendimiento, **Optimizado** mantiene las animaciones con sprites de hasta 224 px. **Ultra Eco** limita los sprites a 192 px y conserva hasta tres poses además de la de reposo. Puede perder nitidez con personajes grandes. Consulta [cómo medir la RAM en Windows](docs/WINDOWS_RAM.md).
 
 Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `ab_glyph` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
 

@@ -133,29 +133,14 @@ mod backend {
     }
 }
 
-/// Native Win32 / Cocoa icon; events arrive on the main thread.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+/// Cocoa events arrive on the main thread.
+#[cfg(target_os = "macos")]
 mod backend {
     use super::*;
-    use std::cell::RefCell;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{
-        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    };
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-    thread_local! {
-        /// Kept where [`exit_process`] can drop it: Windows leaves a ghost icon behind
-        /// when a process ends without removing its own.
-        static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
-    }
-
-    pub struct Backend;
-
-    impl Drop for Backend {
-        fn drop(&mut self) {
-            TRAY.with(|t| t.borrow_mut().take());
-        }
-    }
+    pub type Backend = TrayIcon;
 
     fn menu() -> Result<Menu, String> {
         let menu = Menu::new();
@@ -172,13 +157,9 @@ mod backend {
     }
 
     /// Shows the menu in the current language.
-    pub fn refresh_menu(_tray: &TrayHandle) {
+    pub fn refresh_menu(tray: &TrayHandle) {
         if let Ok(menu) = menu() {
-            TRAY.with(|t| {
-                if let Some(tray) = &*t.borrow() {
-                    tray.set_menu(Some(Box::new(menu)));
-                }
-            });
+            tray._backend.set_menu(Some(Box::new(menu)));
         }
     }
 
@@ -189,34 +170,16 @@ mod backend {
             .with_tooltip(TOOLTIP)
             .with_icon(icon)
             .with_menu(Box::new(menu()?))
-            .with_menu_on_left_click(cfg!(target_os = "macos"))
+            .with_menu_on_left_click(true)
             .build()
             .map_err(|e| e.to_string())?;
-        TRAY.with(|t| *t.borrow_mut() = Some(tray));
-
-        let on_command = std::sync::Arc::new(on_command);
-        let on_click = std::sync::Arc::clone(&on_command);
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let index = event.id.0.parse::<usize>().ok();
             if let Some(Some((_, command))) = index.and_then(|i| MENU.get(i)) {
                 on_command(*command);
             }
         }));
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            let left_click = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            );
-            // On macOS a click already opens the menu.
-            if left_click && cfg!(target_os = "windows") {
-                on_click(TrayCommand::OpenStudio);
-            }
-        }));
-        Ok(Backend)
+        Ok(tray)
     }
 }
 

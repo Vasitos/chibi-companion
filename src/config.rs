@@ -41,6 +41,7 @@ use crate::theme::ThemeId;
 #[serde(rename_all = "snake_case")]
 pub enum PerformancePreset {
     UltraEco,
+    Optimized,
     Eco,
     #[default]
     Balanced,
@@ -84,6 +85,12 @@ impl PerformanceConfig {
     /// Applies `preset`; `Custom` keeps the current values as its starting point.
     pub fn with_preset(&self, preset: PerformancePreset) -> Self {
         match preset {
+            PerformancePreset::Optimized => Self {
+                preset,
+                max_sprite_px: 224,
+                sprite_cache_slots: 4,
+                ..Self::default()
+            },
             PerformancePreset::UltraEco => Self {
                 preset,
                 max_sprite_px: 192,

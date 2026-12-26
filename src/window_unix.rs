@@ -627,14 +627,13 @@ impl UnixApp {
             self.model.pos_x.round() as i32,
             self.model.pos_y.round() as i32,
         );
-        let menu_open = self.menu.is_open();
-        let snap = build_menu_snapshot(
+        let snap = self.menu.is_open().then(|| build_menu_snapshot(
             &self.available_characters,
             &self.character,
             &self.model,
             &self.link,
             &self.peer_model.name,
-        );
+        ));
         let palette = self.model.settings.theme.palette();
 
         if let Some(backend) = self.backend.as_mut() {
@@ -648,11 +647,13 @@ impl UnixApp {
             let renderer = &mut self.renderer;
             let menu = &self.menu;
             if backend.presenter.present(w, h, &mut |buf| {
-                renderer.render_to_argb_u32_with_overlay(model, character, buf, |pm, font| {
-                    if menu_open {
-                        menu.draw(pm, font, &snap, &palette);
-                    }
-                });
+                if let Some(snap) = &snap {
+                    renderer.render_to_argb_u32_with_overlay(model, character, buf, |pm, font| {
+                        menu.draw(pm, font, snap, &palette);
+                    });
+                } else {
+                    renderer.render_to_argb_u32(model, character, buf);
+                }
             }) {
                 self.last_frame_blank = hidden;
             }

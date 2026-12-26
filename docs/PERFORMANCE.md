@@ -4,7 +4,20 @@ Chibi Companion está diseñado para acompañarte todo el día en el escritorio 
 
 ---
 
-## Resumen de resultados medidos (`--release`)
+## Memoria del proceso
+
+Para medir en Windows consulta [la guía y el script de PowerShell](WINDOWS_RAM.md). La estimación de Studio incluye solo los píxeles de sprites en caché. El proceso también necesita superficies, fuentes, código y bibliotecas.
+
+| Perfil a 190 px | Lado máximo en caché | Poses además de la inicial | Techo de píxeles RGBA |
+| --- | ---: | ---: | ---: |
+| Balanceado | 285 px | 8 | 2,79 MiB |
+| Optimizado | 224 px | 4 | 0,96 MiB |
+| Eco | 256 px | 4 | 1,25 MiB |
+| Ultra Eco | 192 px | 3 | 0,56 MiB |
+
+Optimizado mantiene las animaciones y los FPS de Balanceado. Eco y Ultra Eco reducen los FPS y desactivan partículas y animaciones de varios cuadros. Las poses adicionales se descartan tras 30 segundos seguidos en la pose estática de reposo.
+
+## Resultados históricos de renderizado (`--release` con fontdue)
 
 Todos los valores siguientes provienen del benchmark reproducible incluido en el repositorio (`cargo run --release --example render_demos` en Linux x86_64). La línea base de RAM (`54.00 MiB`) corresponde a la fórmula analítica del modelo eager previo (`54 × 512 × 512 × 4 B` por 27 poses normales + 27 volteadas), mientras que `0.33 MiB`, `2.93 MiB`, las latencias de render y los intervalos adaptativos tras `model.tick()` son valores medidos directamente en `--release`:
 
@@ -28,14 +41,15 @@ Anteriormente, al cargar un personaje completo se precargaban en RAM hasta **54 
 
 Ahora `LoadedCharacter` implementa:
 - **Carga diferida (lazy)**: al cargar un pack solo se descubren las rutas en disco (`sprite_paths`) y se decodifica únicamente `SpriteKey::Idle`.
-- **Caché LRU acotado (`SpriteCache`)**: mantiene `Idle` siempre residente más un máximo de **8 poses recientes** (`max_entries = 8`, es decir, un techo de 9 pixmaps simultáneos). Cuando se solicita una pose nueva, se desaloja la menos usada recientemente.
-- **Reescalado adaptativo al tamaño de pantalla (`target_decode_px`)**: decodifica cada sprite a `((display_size * 3) / 2).clamp(256, 512)` píxeles. Para el tamaño por defecto (`195 px`), esto equivale a `292×292` en lugar de `512×512`, reduciendo el consumo de memoria por sprite en casi un 67% manteniendo nitidez en pantallas HiDPI. Si el usuario redimensiona el personaje, la caché actualiza `target_decode_px` y redecodifica automáticamente.
-- **Ícono de bandeja pre-escalado (Windows)**: `tray_rgba_64` se genera una sola vez a `64×64` (`Lanczos3`) al cargar el personaje, eliminando el buffer `idle_rgba_cache` a resolución completa.
+- **Caché LRU acotada**. Conserva la pose inicial y tantas poses recientes como permita el perfil. Elimina primero la menos usada.
+- **Resolución adaptable**. El lado máximo es el menor entre `((display_size * 3) / 2).clamp(256, 512)` y el límite del perfil. El primer sprite ya se carga al tamaño efectivo.
+- **Icono de bandeja en Windows**. Se reutiliza la imagen oficial de la aplicación a 64 × 64 px.
 
-### 2. Volteo por `Transform` y caché de glyphs `fontdue` (`src/renderer.rs`)
+### 2. Volteo por `Transform` y caché de glifos `ab_glyph` (`src/renderer.rs`)
 
 - **Cero duplicación de sprites volteados**: se eliminó `flip_horizontal` y el mapa de sprites invertidos. El volteo cuando el personaje camina o mira a la izquierda se aplica directamente en la matriz afín de `tiny-skia` (`flip_sign = -1.0` dentro de `post_scale`).
-- **Caché acotado de rasterización de fuentes**: rasterizar texto en cada frame (burbujas de diálogo y contador Pomodoro/Cronómetro) repetía trabajo de `fontdue`. Ahora `Renderer` mantiene un `GlyphCache` (`HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>`) limitado a `MAX_GLYPH_CACHE = 256` entradas, con recorte posterior al blitting para evitar desalojar caracteres a mitad de una burbuja. Con 28 glyphs cacheados en escena (burbuja + HUD Pomodoro), el tiempo medio por frame baja de **`740.2 µs`** a **`645.0 µs`** (**1.15× más rápido**).
+- **Texto bajo demanda**. Los renderizadores comparten la fuente. Cada uno conserva hasta 256 glifos tras dibujar. El respaldo japonés se carga cuando se necesita.
+- **Ventanas**. El chibi remoto reserva su superficie y su renderizador mientras se muestra. La mascota conserva la bandeja al cerrar Studio, lo que permite liberar la interfaz gráfica y volver a abrirla.
 
 ### 3. Cadencia de FPS adaptativa y omisión de frames en blanco (`src/state.rs`, `src/window.rs`, `src/window_unix.rs`)
 

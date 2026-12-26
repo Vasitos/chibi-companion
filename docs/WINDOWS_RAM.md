@@ -1,6 +1,6 @@
 # Pruebas de memoria en Windows
 
-Desde Linux, abre el PR en GitHub y entra en **Checks → Build & Test (Windows)**. El trabajo de Windows ejecuta los tests de Rust, compila en Release y registra tres perfiles de la mascota durante diez segundos cada uno. Los resultados están en **Measure Windows companion memory**. El ejecutor de CI usa compilación acelerada y un escritorio virtual. Sus números sirven para detectar fallos de arranque y cambios grandes.
+Desde Linux, abre el PR en GitHub y entra en **Checks → Build & Test (Windows)**. El trabajo de Windows ejecuta los tests de Rust, compila en Release y registra cuatro perfiles de la mascota durante diez segundos cada uno. Los resultados están en **Measure Windows companion memory**. El ejecutor de CI usa compilación acelerada y un escritorio virtual. Sus números sirven para detectar fallos de arranque y cambios grandes.
 
 ## Prueba local
 
@@ -25,6 +25,6 @@ No compares directamente estas columnas con la PSS de Linux ni las sumes. En el 
 
 1. Ejecuta `target\release\ChibiCompanion.exe`. Cierra Studio con la X. Comprueba que queda el proceso con `--companion`, que el icono de la bandeja sigue disponible y que permite reabrir Studio. Repite con cambios sin guardar en el editor y comprueba que pide guardarlos.
 2. Revisa globos en español, inglés y japonés, un nombre de personaje japonés, el menú y el cronómetro. Prueba escalas de pantalla del 100 % y 150 %.
-3. Alterna Balanceado, Eco y Ultra Eco. Comprueba animaciones en Balanceado y el cambio de nitidez a tamaños grandes. Verifica que Pomodoro mantiene el tiempo.
+3. Alterna Balanceado, Optimizado, Eco y Ultra Eco. Comprueba animaciones en Balanceado y el cambio de nitidez a tamaños grandes. Verifica que Pomodoro mantiene el tiempo.
 4. Conecta y desconecta un amigo en Chibi Link, vuelve a conectar al mismo personaje y prueba el arrastre. Observa la memoria y los objetos GDI durante 20 ciclos. Deben estabilizarse.
 5. Prepara una imagen grande, exporta e importa un paquete y verifica la transparencia, las skins y el resultado. Repite los cambios de personaje y de ventana durante diez minutos para observar la tendencia.
