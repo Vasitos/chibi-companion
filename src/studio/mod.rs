@@ -72,6 +72,7 @@ pub enum Purpose {
     CreatorThemeFont,
     ImportThemePack,
     ImportSoundPack,
+    ImportPlugin,
     AlarmSound,
 }
 
@@ -691,6 +692,24 @@ impl StudioApp {
                         let name = manifest.name.clone();
                         cx.update_settings(|s| s.active_sound_pack = Some(id.clone()));
                         cx.toast(trf("Pack de sonidos «{0}» importado y activado", &[&name]));
+                    }
+                    Err(e) => cx.error(e),
+                }
+            }
+            Purpose::ImportPlugin => {
+                match chibi_companion::plugin_host::import_plugin(
+                    &path,
+                    &chibi_companion::plugin_host::plugins_dir(),
+                ) {
+                    Ok(manifest) => {
+                        let id = manifest.id.clone();
+                        let name = manifest.name.clone();
+                        cx.update_settings(|s| {
+                            if !s.enabled_plugins.iter().any(|p| p == &id) {
+                                s.enabled_plugins.push(id.clone());
+                            }
+                        });
+                        cx.toast(trf("Plugin «{0}» importado y activado", &[&name]));
                     }
                     Err(e) => cx.error(e),
                 }

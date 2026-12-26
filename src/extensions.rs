@@ -13,9 +13,11 @@ use crate::http_client;
 use crate::i18n::{tr, trf};
 
 pub const OFFICIAL_CATALOG_URL: &str =
-    "https://github.com/Vasitos/chibi-companion/releases/download/extensions-catalog/extensions.json";
-const LEGACY_OFFICIAL_CATALOG_URL: &str =
-    "https://github.com/Vasitos/chibi-companion/releases/latest/download/extensions.json";
+    "https://github.com/Vasitos/chibi-extensions/releases/download/catalog/extensions.json";
+const FALLBACK_CATALOG_URLS: &[&str] = &[
+    "https://github.com/Vasitos/chibi-companion/releases/download/extensions-catalog/extensions.json",
+    "https://github.com/Vasitos/chibi-companion/releases/latest/download/extensions.json",
+];
 
 const USER_AGENT: &str = "ChibiCompanion-Extensions/1.0";
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
@@ -25,6 +27,8 @@ const MAX_PACK_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
 #[serde(default)]
 pub struct ExtensionEntry {
     pub id: String,
+    /// Extension kind: `"character"` (default), `"theme"`, `"sound"`, or `"plugin"`.
+    pub kind: String,
     pub name: String,
     pub author: String,
     pub version: String,
@@ -43,6 +47,7 @@ impl Default for ExtensionEntry {
     fn default() -> Self {
         Self {
             id: String::new(),
+            kind: "character".to_string(),
             name: String::new(),
             author: String::new(),
             version: "1.0".to_string(),
@@ -88,20 +93,18 @@ pub fn load_catalog(source: &str) -> Result<ExtensionCatalog, String> {
     }
     let json_text = if trimmed.starts_with("https://") || trimmed.starts_with("HTTPS://") {
         validate_safe_https_url(trimmed)?;
-        http_client::get_text(trimmed, USER_AGENT, MAX_CATALOG_BYTES, 15_000)
-            .or_else(|| {
-                if trimmed == OFFICIAL_CATALOG_URL {
-                    http_client::get_text(
-                        LEGACY_OFFICIAL_CATALOG_URL,
-                        USER_AGENT,
-                        MAX_CATALOG_BYTES,
-                        15_000,
-                    )
-                } else {
-                    None
+        let mut fetched = http_client::get_text(trimmed, USER_AGENT, MAX_CATALOG_BYTES, 15_000);
+        if fetched.is_none() && trimmed == OFFICIAL_CATALOG_URL {
+            for fallback in FALLBACK_CATALOG_URLS {
+                if let Some(txt) =
+                    http_client::get_text(fallback, USER_AGENT, MAX_CATALOG_BYTES, 15_000)
+                {
+                    fetched = Some(txt);
+                    break;
                 }
-            })
-            .ok_or_else(|| tr("No se pudo descargar el catálogo de extensiones").to_string())?
+            }
+        }
+        fetched.ok_or_else(|| tr("No se pudo descargar el catálogo de extensiones").to_string())?
     } else if trimmed.starts_with("http://") || trimmed.starts_with("HTTP://") {
         return Err(tr("Solo se permiten catálogos por HTTPS o archivos locales").to_string());
     } else {
@@ -263,6 +266,7 @@ mod tests {
             release_tag: "v1.0.0".into(),
             extensions: vec![ExtensionEntry {
                 id: "test-chibi".into(),
+                kind: "character".into(),
                 name: "Test Chibi".into(),
                 author: "Tester".into(),
                 version: "1.0".into(),

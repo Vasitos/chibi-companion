@@ -1064,6 +1064,19 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("¡Hora de tomar agua! Hidrátate un poquito.", "Time for water! Take a quick sip.", "お水の時間だよ！少し水分補給してね。"),
     ("¡La atrapé! ¿Otra vez?", "Caught it! Again?", "キャッチ！もう一回やる？"),
     ("¡Pausa activa! Estira la espalda, el cuello y los hombros.", "Active break! Stretch your back, neck and shoulders.", "アクティブ休憩！背中・首・肩を伸ばそう。"),
+    ("Archivo .chibiext no válido: {0}", "Invalid .chibiext file: {0}", "無効な .chibiext ファイル: {0}"),
+    ("Aún no hay plugins .chibiext instalados.", "No .chibiext plugins installed yet.", "まだ .chibiext プラグインは導入されていません。"),
+    ("El plugin supera el tamaño máximo (2 MiB)", "Plugin exceeds the maximum size (2 MiB)", "プラグインが最大サイズ（2 MiB）を超えています"),
+    ("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Importa un .chibiext arriba.", "External extensions with explicit permissions (bubbles, poses, particles, sounds or toys). Import a .chibiext above.", "明示的な権限（吹き出し・ポーズ・パーティクル・音・おもちゃ）で動作する外部拡張です。上から .chibiext を読み込めます。"),
+    ("Falta extension.toml en el archivo", "Missing extension.toml in archive", "アーカイブに extension.toml がありません"),
+    ("ID de plugin no válido", "Invalid plugin ID", "無効なプラグインIDです"),
+    ("Importar .chibiext", "Import .chibiext", ".chibiext を読み込む"),
+    ("Importar plugin", "Import plugin", "プラグインを読み込む"),
+    ("Plugin «{0}» eliminado", "Plugin “{0}” removed", "プラグイン「{0}」を削除しました"),
+    ("Plugin «{0}» importado y activado", "Plugin “{0}” imported and enabled", "プラグイン「{0}」を読み込み有効にしました"),
+    ("Plugins instalados (.chibiext)", "Installed plugins (.chibiext)", "導入済みプラグイン (.chibiext)"),
+    ("Ruta no permitida dentro del .chibiext", "Disallowed path inside .chibiext", ".chibiext 内に許可されていないパスがあります"),
+    ("extension.toml no válido: {0}", "Invalid extension.toml: {0}", "無効な extension.toml: {0}"),
 ];
 
 #[cfg(test)]

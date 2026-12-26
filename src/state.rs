@@ -10,6 +10,7 @@ use crate::config::{ActionPace, PerformanceConfig, Settings};
 use crate::i18n::{self, tr, trf};
 use crate::updater::{choose_announcer, Announcer};
 use crate::music::{ActivityKind, ActivityStatus};
+use crate::plugin_host::{PluginAction, PluginEvent, PluginHost};
 use crate::weather::{WeatherAlertKind, WeatherKind};
 use crate::wellness::{WellnessKind, WellnessTracker};
 
@@ -202,11 +203,16 @@ pub struct CompanionModel {
     pub weather_kind: Option<WeatherKind>,
     pub weather_polluted: bool,
     pub weather_particle_timer: f32,
+    pub plugins: PluginHost,
 }
 
 impl CompanionModel {
     pub fn new(settings: Settings, primary_area: WorkArea, manifest: &CharacterManifest) -> Self {
         let mut rng = rand::thread_rng();
+        let plugins = PluginHost::load_enabled(
+            &crate::plugin_host::plugins_dir(),
+            &settings.enabled_plugins,
+        );
         let mut m = Self {
             settings,
             pad_x: 76,
@@ -276,6 +282,7 @@ impl CompanionModel {
             weather_kind: None,
             weather_polluted: false,
             weather_particle_timer: 0.0,
+            plugins,
         };
         m.place_in_home_corner(primary_area);
         m.start_intro_wave(manifest);
@@ -708,7 +715,14 @@ impl CompanionModel {
         if self.settings.language != fresh.language {
             i18n::set_language(fresh.language);
         }
+        let plugins_changed = self.settings.enabled_plugins != fresh.enabled_plugins;
         self.settings.adopt_studio_fields(fresh);
+        if plugins_changed {
+            self.plugins.reload(
+                &crate::plugin_host::plugins_dir(),
+                &self.settings.enabled_plugins,
+            );
+        }
         if new_pace {
             self.restart_idle_wait();
         }
@@ -1792,6 +1806,30 @@ impl CompanionModel {
             }
         }
 
+        // Microkernel .chibiext plugin host dispatch (0 CPU when no plugins are enabled)
+        if !self.closing && self.plugins.active_count() > 0 {
+            let suppress = self.should_dnd()
+                || matches!(
+                    self.state,
+                    CompanionState::IntroWave
+                        | CompanionState::OutroWave
+                        | CompanionState::Drag
+                        | CompanionState::Fall
+                        | CompanionState::HardLand
+                );
+            let mut actions = self.plugins.dispatch(&PluginEvent::Tick {
+                clock_dt,
+                suppress,
+            });
+            if !suppress {
+                actions.extend(self.plugins.observe_activity(activity.kind));
+            }
+            if self.timer_just_finished {
+                actions.extend(self.plugins.dispatch(&PluginEvent::PomodoroFinished));
+            }
+            self.apply_plugin_actions(actions, area);
+        }
+
         // Wellness & active break reminders (wall-clock dt, zero overhead when disabled)
         if !self.closing {
             let suppress_wellness = self.should_dnd()
@@ -1851,6 +1889,18 @@ impl CompanionModel {
         });
 
         moved
+    }
+
+    pub fn apply_plugin_actions(&mut self, actions: Vec<PluginAction>, area: WorkArea) {
+        for action in actions {
+            match action {
+                PluginAction::Say { text, secs } => self.say_custom(&text, secs),
+                PluginAction::SetPose { state, secs } => self.enter_state(state, secs, area),
+                PluginAction::SpawnParticles { kind, count } => self.spawn_burst(kind, count),
+                PluginAction::PlaySound => self.wellness_sound_pending = true,
+                PluginAction::SpawnToy(kind) => self.spawn_toy(kind, area),
+            }
+        }
     }
 
     pub fn spawn_toy(&mut self, kind: ToyKind, area: WorkArea) {

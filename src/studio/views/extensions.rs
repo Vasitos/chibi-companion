@@ -13,6 +13,7 @@ use chibi_companion::extensions::{
     ExtensionEntry, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
+use chibi_companion::plugin_host;
 use chibi_companion::sound::{play_installed_sound_pack, play_sound_pack_manifest, SoundEvent};
 use chibi_companion::sound_packs;
 use chibi_companion::theme::parse_hex_rgb;
@@ -297,7 +298,20 @@ impl Extensions {
                             cx.pick(Purpose::ImportSoundPack, dialog.pick_file());
                         }
                     }
-                    ExtTab::Modules => {}
+                    ExtTab::Modules => {
+                        if ui
+                            .add_enabled(
+                                !cx.is_busy(),
+                                egui::Button::new(tr("Importar .chibiext")),
+                            )
+                            .clicked()
+                        {
+                            let dialog = rfd::AsyncFileDialog::new()
+                                .set_title(tr("Importar plugin"))
+                                .add_filter("Chibi extension", &[plugin_host::EXTENSION, "toml"]);
+                            cx.pick(Purpose::ImportPlugin, dialog.pick_file());
+                        }
+                    }
                 }
             });
         });
@@ -426,6 +440,9 @@ impl Extensions {
                                     muted(ui, &p, tr("Este catálogo no tiene personajes todavía."));
                                 }
                                 for ext in &cat.extensions {
+                                    if !ext.kind.is_empty() && ext.kind != "character" {
+                                        continue;
+                                    }
                                     ui.add_space(6.0);
                                     ui.separator();
                                     ui.add_space(6.0);
@@ -962,6 +979,72 @@ impl Extensions {
                 .changed()
             {
                 cx.update_settings(|s| s.toys_enabled = toys);
+            }
+        });
+        ui.add_space(10.0);
+
+        // 4. Installed .chibiext Plugins (VS Code-style Microkernel Extension Host)
+        let plugins_root = plugin_host::plugins_dir();
+        let installed_plugins = plugin_host::discover_plugins(&plugins_root);
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section(ui, tr("Plugins instalados (.chibiext)"));
+            muted(
+                ui,
+                &p,
+                tr("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Importa un .chibiext arriba."),
+            );
+            ui.add_space(6.0);
+            if installed_plugins.is_empty() {
+                muted(ui, &p, tr("Aún no hay plugins .chibiext instalados."));
+            } else {
+                for inst in installed_plugins {
+                    let id = inst.manifest.id.clone();
+                    let enabled = cx.settings.enabled_plugins.iter().any(|p| p == &id);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&inst.manifest.name).strong());
+                                if enabled {
+                                    badge(ui, tr("Activo"), success(&p));
+                                }
+                            });
+                            muted(
+                                ui,
+                                &p,
+                                format!("{} · v{}", inst.manifest.author, inst.manifest.version),
+                            );
+                            if !inst.manifest.description.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&inst.manifest.description)
+                                            .small()
+                                            .color(color(p.text_muted)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(tr("Quitar")).clicked() {
+                                cx.update_settings(|s| s.enabled_plugins.retain(|p| p != &id));
+                                let _ = plugin_host::remove_plugin(&plugins_root, &id);
+                                cx.toast(trf("Plugin «{0}» eliminado", &[&inst.manifest.name]));
+                            }
+                            let toggle_label = if enabled { tr("Desactivar") } else { tr("Activar") };
+                            if ui.button(toggle_label).clicked() {
+                                cx.update_settings(|s| {
+                                    if enabled {
+                                        s.enabled_plugins.retain(|p| p != &id);
+                                    } else if !s.enabled_plugins.iter().any(|p| p == &id) {
+                                        s.enabled_plugins.push(id.clone());
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
             }
         });
     }

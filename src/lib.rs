@@ -8,6 +8,7 @@ pub mod http_client;
 pub mod i18n;
 pub mod music;
 pub mod peer_chibi;
+pub mod plugin_host;
 pub mod process;
 pub mod release_notes;
 pub mod renderer;
