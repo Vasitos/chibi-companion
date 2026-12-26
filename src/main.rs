@@ -13,6 +13,8 @@ mod themed_menu;
 
 #[cfg(not(target_os = "windows"))]
 mod platform;
+#[cfg(not(target_os = "windows"))]
+mod unix_menu;
 
 #[cfg(target_os = "windows")]
 mod window;

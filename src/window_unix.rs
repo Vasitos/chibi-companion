@@ -42,10 +42,29 @@ use crate::dnd::DndController;
 use crate::music::WindowsActivityDetector;
 use crate::renderer::Renderer;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
-use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
+use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
+use crate::unix_menu::{MenuAction, MenuSnapshot, UnixContextMenu};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
+
+fn build_menu_snapshot<'a>(
+    characters: &'a [CharacterEntry],
+    character: &'a LoadedCharacter,
+    model: &'a CompanionModel,
+) -> MenuSnapshot<'a> {
+    MenuSnapshot {
+        characters,
+        active_character_id: &character.id,
+        active_character_name: &character.manifest.name,
+        active_theme: model.settings.theme,
+        study_mode: model.study_mode,
+        study_running: model.study_running,
+        size_px: model.settings.size,
+        gravity: model.settings.gravity,
+        autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
+    }
+}
 
 struct UnixApp {
     window: Option<Rc<Window>>,
@@ -62,6 +81,7 @@ struct UnixApp {
 
     last_tick: Instant,
     last_frame_blank: bool,
+    menu: UnixContextMenu,
     last_click_time: Option<Instant>,
     cursor_local: (f32, f32),
     left_down: bool,
@@ -108,7 +128,7 @@ impl UnixApp {
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
 
         eprintln!(
-            "Chibi Companion iniciado: {} ({} personajes disponibles). Controles: clic central o tecla N = cambiar personaje | clic derecho = Modo Estudio | Q/Esc = salir",
+            "Chibi Companion iniciado: {} ({} personajes disponibles). Controles: clic derecho = menu completo | clic central o N = siguiente personaje | Q/Esc = salir",
             character.manifest.name,
             available_characters.len()
         );
@@ -126,6 +146,7 @@ impl UnixApp {
             link,
             last_tick: Instant::now(),
             last_frame_blank: false,
+            menu: UnixContextMenu::new(),
             last_click_time: None,
             cursor_local: (0.0, 0.0),
             left_down: false,
@@ -158,8 +179,93 @@ impl UnixApp {
         }
     }
 
+    fn execute_menu_action(&mut self, action: MenuAction) {
+        let area = self.current_work_area();
+        match action {
+            MenuAction::SelectCharacter(id) => {
+                if let Some(entry) = self.available_characters.iter().find(|c| c.id == id) {
+                    if let Some(loaded) = load_character(entry) {
+                        self.character = loaded;
+                        self.model.settings.active_character = self.character.id.clone();
+                        self.model.settings.save();
+                        self.model.trigger_gesture(
+                            CompanionState::Wave,
+                            true,
+                            area,
+                            &self.character.manifest,
+                        );
+                    }
+                }
+            }
+            MenuAction::ReloadCharacters => {
+                let dir = resolve_characters_dir();
+                self.available_characters = discover_characters(&dir);
+                self.model.show_important_bubble(
+                    &format!("{} personajes cargados", self.available_characters.len()),
+                    2.4,
+                    ParticleKind::Sparkle,
+                );
+            }
+            MenuAction::StartPomodoro => self.model.start_pomodoro(area),
+            MenuAction::StartCountdown => {
+                let secs = (self.model.settings.timer_mins.clamp(1, 180) as f32) * 60.0;
+                self.model.start_countdown(secs, area);
+            }
+            MenuAction::StartStopwatch => self.model.start_stopwatch(area),
+            MenuAction::ToggleStudyPause => self.model.toggle_study_pause(),
+            MenuAction::ResetStudy => self.model.reset_study_timer(),
+            MenuAction::StopStudy => self.model.stop_study_mode(area),
+            MenuAction::SelectTheme(theme) => {
+                self.model.settings.theme = theme;
+                self.model.settings.save();
+                self.model.show_important_bubble(
+                    &format!("Tema: {}", theme.display_name()),
+                    2.4,
+                    ParticleKind::Sparkle,
+                );
+            }
+            MenuAction::TriggerGesture(st, say) => {
+                self.model
+                    .trigger_gesture(st, say, area, &self.character.manifest);
+            }
+            MenuAction::SetSize(px) => {
+                self.model.set_size(px, area);
+                self.model.settings.save();
+                let nw = self.model.window_width().max(1) as u32;
+                let nh = self.model.window_height().max(1) as u32;
+                if let Some(win) = &self.window {
+                    let _ = win.request_inner_size(PhysicalSize::new(nw, nh));
+                }
+                self.menu.update_canvas(nw as f32, nh as f32);
+            }
+            MenuAction::ToggleGravity => {
+                self.model.settings.gravity = !self.model.settings.gravity;
+                self.model.settings.save();
+                let msg = if self.model.settings.gravity {
+                    "Gravedad activada"
+                } else {
+                    "Gravedad desactivada"
+                };
+                self.model.say_custom(msg, 2.0);
+            }
+            MenuAction::ToggleAutostart => {
+                let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
+                if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
+                    let msg = if next {
+                        "Inicio automatico activado"
+                    } else {
+                        "Inicio automatico desactivado"
+                    };
+                    self.model.say_custom(msg, 2.5);
+                }
+            }
+            MenuAction::GoHome => self.model.place_in_home_corner(area),
+            MenuAction::Quit => self.model.request_graceful_exit(&self.character.manifest),
+        }
+    }
+
     fn present_frame(&mut self) {
-        let hidden = self.model.is_visually_hidden();
+        let hidden = self.model.is_visually_hidden() && !self.menu.is_open();
         if hidden && self.last_frame_blank {
             return;
         }
@@ -167,11 +273,26 @@ impl UnixApp {
         let w = self.model.window_width().max(1) as u32;
         let h = self.model.window_height().max(1) as u32;
         self.renderer.resize(w, h);
+        self.menu.update_canvas(w as f32, h as f32);
 
         let target_pos = (
             self.model.pos_x.round() as i32,
             self.model.pos_y.round() as i32,
         );
+        let menu_open = self.menu.is_open();
+        let snap = MenuSnapshot {
+            characters: &self.available_characters,
+            active_character_id: &self.character.id,
+            active_character_name: &self.character.manifest.name,
+            active_theme: self.model.settings.theme,
+            study_mode: self.model.study_mode,
+            study_running: self.model.study_running,
+            size_px: self.model.settings.size,
+            gravity: self.model.settings.gravity,
+            autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
+        };
+        let palette = self.model.settings.theme.palette();
+
         if let Some(backend) = self.backend.as_mut() {
             if !self.drag_active && target_pos != self.last_outer_pos {
                 backend.overlay.set_position(target_pos.0, target_pos.1);
@@ -181,8 +302,13 @@ impl UnixApp {
             let model = &self.model;
             let character = &self.character;
             let renderer = &mut self.renderer;
+            let menu = &self.menu;
             if backend.presenter.present(w, h, &mut |buf| {
-                renderer.render_to_argb_u32(model, character, buf);
+                renderer.render_to_argb_u32_with_overlay(model, character, buf, |pm, font| {
+                    if menu_open {
+                        menu.draw(pm, font, &snap, &palette);
+                    }
+                });
             }) {
                 self.last_frame_blank = hidden;
             }
@@ -210,19 +336,6 @@ impl UnixApp {
                 area,
                 &self.character.manifest,
             );
-        }
-    }
-
-    fn cycle_study_mode(&mut self) {
-        let area = self.current_work_area();
-        match self.model.study_mode {
-            StudyTimerMode::Off => self.model.start_pomodoro(area),
-            StudyTimerMode::PomodoroFocus | StudyTimerMode::PomodoroBreak => {
-                let secs = (self.model.settings.timer_mins.clamp(1, 180) as f32) * 60.0;
-                self.model.start_countdown(secs, area);
-            }
-            StudyTimerMode::Countdown => self.model.start_stopwatch(area),
-            StudyTimerMode::Stopwatch => self.model.stop_study_mode(area),
         }
     }
 }
@@ -300,6 +413,22 @@ impl ApplicationHandler for UnixApp {
                 if self.model.closing {
                     return;
                 }
+                if self.menu.is_open() {
+                    let snap = build_menu_snapshot(
+                        &self.available_characters,
+                        &self.character,
+                        &self.model,
+                    );
+                    let changed =
+                        self.menu
+                            .on_cursor_moved(self.cursor_local.0, self.cursor_local.1, &snap);
+                    if changed {
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
+                        }
+                    }
+                    return;
+                }
                 if self.left_down && !self.drag_active {
                     let dist = (self.cursor_local.0 - self.drag_start_local.0).abs()
                         + (self.cursor_local.1 - self.drag_start_local.1).abs();
@@ -350,12 +479,34 @@ impl ApplicationHandler for UnixApp {
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     if !self.model.closing {
+                        if self.menu.is_open() {
+                            return;
+                        }
                         self.left_down = true;
                         self.drag_active = false;
                         self.drag_start_local = self.cursor_local;
                     }
                 }
                 (MouseButton::Left, ElementState::Released) => {
+                    if self.menu.is_open() {
+                        let snap = build_menu_snapshot(
+                            &self.available_characters,
+                            &self.character,
+                            &self.model,
+                        );
+                        let action = self.menu.on_left_click(
+                            self.cursor_local.0,
+                            self.cursor_local.1,
+                            &snap,
+                        );
+                        if let Some(act) = action {
+                            self.execute_menu_action(act);
+                        }
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
+                        }
+                        return;
+                    }
                     if !self.left_down {
                         return;
                     }
@@ -394,7 +545,12 @@ impl ApplicationHandler for UnixApp {
                     }
                 }
                 (MouseButton::Right, ElementState::Released) if !self.model.closing => {
-                    self.cycle_study_mode();
+                    let w = self.model.window_width().max(1) as f32;
+                    let h = self.model.window_height().max(1) as f32;
+                    self.menu.toggle(w, h);
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
                 }
                 (MouseButton::Middle, ElementState::Released) if !self.model.closing => {
                     self.cycle_character();
@@ -412,7 +568,14 @@ impl ApplicationHandler for UnixApp {
                 let area = self.current_work_area();
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
-                        self.model.request_graceful_exit(&self.character.manifest);
+                        if self.menu.is_open() {
+                            self.menu.close();
+                            if let Some(win) = &self.window {
+                                win.request_redraw();
+                            }
+                        } else {
+                            self.model.request_graceful_exit(&self.character.manifest);
+                        }
                     }
                     Key::Named(NamedKey::Space) => {
                         self.model.toggle_study_pause();

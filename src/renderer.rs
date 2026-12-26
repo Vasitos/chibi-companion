@@ -193,13 +193,28 @@ impl Renderer {
         character: &LoadedCharacter,
         argb_out: &mut [u32],
     ) {
-        let Some(src_bytes) = self.render_rgba_frame(model, character) else {
+        self.render_to_argb_u32_with_overlay(model, character, argb_out, |_, _| {});
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn render_to_argb_u32_with_overlay<F>(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        argb_out: &mut [u32],
+        overlay: F,
+    ) where
+        F: FnOnce(&mut Pixmap, Option<&Font>),
+    {
+        let visible = self.render_scene(model, character);
+        overlay(&mut self.pixmap, self.font.as_ref());
+        if !visible && self.pixmap.data().iter().all(|&b| b == 0) {
             argb_out.fill(0);
             return;
-        };
+        }
 
-        // Premultiplied RGBA -> ARGB u32 (`0xAARRGGBB`) for softbuffer
-        for (sp, dp) in src_bytes.chunks_exact(4).zip(argb_out.iter_mut()) {
+        // Premultiplied RGBA -> ARGB u32 (`0xAARRGGBB`) for Wayland/softbuffer
+        for (sp, dp) in self.pixmap.data().chunks_exact(4).zip(argb_out.iter_mut()) {
             *dp = ((sp[3] as u32) << 24)
                 | ((sp[0] as u32) << 16)
                 | ((sp[1] as u32) << 8)
