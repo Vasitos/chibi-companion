@@ -1005,10 +1005,22 @@ intro = ["Hello!"]
             "jump.png",
             "wink.png",
             "shy.png",
+            "pout.png",
+            "angry.png",
             "surprised.png",
+            "sleep.png",
+            "relax.png",
             "drinking.png",
+            "snack.png",
             "drag.png",
             "climb.png",
+            "music.png",
+            "popcorn.png",
+            "study.png",
+            "gaming.png",
+            "dance_1.png",
+            "dance_2.png",
+            "hard_land.png",
         ];
         for file in expected_files {
             let p = dir.join("sprites").join(file);

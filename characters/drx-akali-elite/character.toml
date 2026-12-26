@@ -1,7 +1,7 @@
 name = "DRX Akali (Elite)"
 author = "Community Pack"
-version = "1.0.0"
-description = "Chibi de DRX Akali (Chroma Elite Worlds 2022): asesina rebelde sin maestro, paleta dorada, blanca y azul marino, cabello cian y 14 sprites expresivos con actitud afilada y tsundere."
+version = "1.1.0"
+description = "Chibi de DRX Akali (Chroma Elite Worlds 2022): asesina rebelde sin maestro con 26 sprites exclusivos, baile animado multiframe y aterrizaje ninja ante caídas altas."
 default_size = 195
 music_silent = true
 
@@ -16,19 +16,30 @@ happy = "sprites/happy.png"
 jump = "sprites/jump.png"
 wink = "sprites/wink.png"
 shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
 surprised = "sprites/surprised.png"
-sleep = "sprites/blink.png"
-relax = "sprites/sitting_idle.png"
+cry = "sprites/pout.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
 drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
 drag = "sprites/drag.png"
 fall = "sprites/drag.png"
 climb = "sprites/climb.png"
-hard_land = "sprites/surprised.png"
+music = "sprites/music.png"
+music_hype = "sprites/dance_1.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/study.png"
+peek = "sprites/surprised.png"
+gaming = "sprites/gaming.png"
+dance = "sprites/dance_1.png"
+hard_land = "sprites/hard_land.png"
 
 [animations]
-dance = { frames = ["sprites/jump.png", "sprites/wink.png", "sprites/happy.png", "sprites/wave.png"], fps = 4.0 }
+dance = { frames = ["sprites/dance_1.png", "sprites/dance_2.png", "sprites/jump.png", "sprites/wink.png"], fps = 4.5 }
 walk = { frames = ["sprites/walk.png", "sprites/run.png"], fps = 3.5 }
-hard_land = { frames = ["sprites/surprised.png", "sprites/climb.png"], fps = 3.0 }
 
 [phrases]
 intro = [
