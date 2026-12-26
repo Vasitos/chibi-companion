@@ -863,9 +863,7 @@ jobs:
           | --- | --- |
           | Prepare | \`${RES_PREPARE}\` |
           | Windows (x86_64) | \`${RES_WIN}\` |
-          | macOS (Universal2) | \`${RES_MAC}\` |
           | Ubuntu (.deb) | \`${RES_UBUNTU}\` |
-          | Fedora (.rpm) | \`${RES_FEDORA}\` |
           | Arch Linux (.pkg.tar.zst) | \`${RES_ARCH}\` |
           | Publish | \`${RES_PUBLISH}\` |
 

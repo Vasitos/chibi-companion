@@ -1574,8 +1574,17 @@ mod tests {
         for row in pixmap.pixels().chunks(200) {
             assert!(row[..6].iter().chain(&row[194..]).all(|p| p.alpha() == 0));
         }
-        // The pill's right padding, clear of its rounded corners, holds no text.
-        let padding = |y: usize| &pixmap.pixels()[y * 200 + 184..y * 200 + 190];
+        // Locate the pill's actual right edge (font-width independent) and confirm the
+        // inner right padding strip clear of its border holds no glyph ink.
+        let mid_row = &pixmap.pixels()[12 * 200..13 * 200];
+        let right_edge = mid_row
+            .iter()
+            .rposition(|p| p.alpha() > 0)
+            .expect("pill should be drawn");
+        assert!(right_edge < 194, "pill must stay inside the 6px margin");
+        let pad_start = right_edge.saturating_sub(6);
+        let pad_end = right_edge.saturating_sub(2);
+        let padding = |y: usize| &pixmap.pixels()[y * 200 + pad_start..y * 200 + pad_end];
         assert!((9..15).all(|y| padding(y).iter().all(|p| *p == padding(12)[0])));
     }
 
