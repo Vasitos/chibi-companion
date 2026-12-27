@@ -1431,9 +1431,14 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
                 self.model.settings.save();
             }
+            let merged_peers = crate::peer_chibi::merge_local_and_online_peers(
+                &self.model.settings,
+                &self.available_characters,
+                &active_peers,
+            );
             self.peers.sync(
                 self.link.is_connected(),
-                &active_peers,
+                &merged_peers,
                 self.model.settings.size,
                 self.model.pos_x,
                 self.model.window_width(),

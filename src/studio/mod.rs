@@ -367,7 +367,7 @@ impl Cx {
     /// Makes a character the active one and puts it on screen right away.
     pub fn activate(&mut self, id: &str, name: &str) {
         let (id, name) = (id.to_string(), name.to_string());
-        if self.update_settings(|s| s.active_character = id.clone()) {
+        if self.update_settings(|s| s.set_primary_character(&id)) {
             self.background(LAUNCHING, move || {
                 let shown = process::replace_companion(&id);
                 Event::Companion(shown.map(|_| trf("{0} ya está en pantalla", &[&name])))

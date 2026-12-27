@@ -25,6 +25,44 @@ use crate::state::{CompanionModel, DesktopToy, Particle, ParticleKind, ToyKind, 
 const GRAVITY_PX_S2: f32 = 1650.0;
 /// Shorter than a round between two players, so everyone gets to answer.
 const GAME_LINE_SECS: f32 = 2.8;
+/// Prefix used to distinguish local Multi-Chibi slots from online Chibi Link friends.
+pub const LOCAL_COMPANION_PREFIX: &str = "local:";
+
+pub fn is_local_companion_sid(sid: &str) -> bool {
+    sid.starts_with(LOCAL_COMPANION_PREFIX)
+}
+
+pub fn local_companion_char_id(sid: &str) -> Option<&str> {
+    sid.strip_prefix(LOCAL_COMPANION_PREFIX)
+}
+
+/// Merges online Chibi Link friends with local Multi-Chibi extra characters into one unified
+/// lightweight slot list. Online friends keep real `PeerStatus`; local extras get synthetic
+/// `"local:<char_id>"` slots so they work identically offline or online.
+pub fn merge_local_and_online_peers(
+    settings: &Settings,
+    available: &[CharacterEntry],
+    online: &[PeerStatus],
+) -> Vec<PeerStatus> {
+    let mut merged: Vec<PeerStatus> = online.to_vec();
+    for extra_id in settings.effective_extra_characters() {
+        let Some(entry) = available
+            .iter()
+            .find(|c| c.id.eq_ignore_ascii_case(&extra_id))
+        else {
+            continue;
+        };
+        merged.push(PeerStatus {
+            sid: format!("{LOCAL_COMPANION_PREFIX}{}", entry.id),
+            name: entry.name.clone(),
+            activity_label: String::new(),
+            char_id: entry.id.clone(),
+            state_key: "idle".to_string(),
+            last_seen: Some(Instant::now()),
+        });
+    }
+    merged
+}
 
 /// Pill-sized version of the labels from `CompanionModel::current_activity_label`.
 fn short_activity(label: &str) -> Option<&str> {
@@ -84,7 +122,8 @@ impl<V: Default> PeerGroup<V> {
         }
     }
 
-    /// Adds, updates and removes chibis so that there is exactly one per friend online.
+    /// Adds, updates and removes chibis so that there is exactly one per online friend
+    /// plus any local Multi-Chibi extra companions configured in Chibi Studio.
     pub fn sync(
         &mut self,
         connected: bool,
@@ -94,12 +133,17 @@ impl<V: Default> PeerGroup<V> {
         my_win_w: i32,
         area: WorkArea,
     ) {
-        let online = |sid: &str| peers.iter().any(|p| p.sid == sid && p.is_online());
-        self.slots.retain(|s| connected && online(&s.model.sid));
-        if !connected {
-            return;
-        }
-        for peer in peers.iter().filter(|p| p.is_online()) {
+        let keep = |sid: &str| {
+            if is_local_companion_sid(sid) {
+                peers.iter().any(|p| p.sid == sid)
+            } else {
+                connected && peers.iter().any(|p| p.sid == sid && p.is_online())
+            }
+        };
+        self.slots.retain(|s| keep(&s.model.sid));
+        for peer in peers.iter().filter(|p| {
+            is_local_companion_sid(&p.sid) || (connected && p.is_online())
+        }) {
             let index = self.slots.iter().position(|s| s.model.sid == peer.sid);
             let index = index.unwrap_or_else(|| {
                 let mut model = PeerChibiModel::new(size);
@@ -115,9 +159,10 @@ impl<V: Default> PeerGroup<V> {
                 });
                 self.slots.len() - 1
             });
+            let active = is_local_companion_sid(&peer.sid) || connected;
             self.slots[index]
                 .model
-                .sync_peer_status(true, peer, my_x, my_win_w, area);
+                .sync_peer_status(active, peer, my_x, my_win_w, area);
         }
     }
 
@@ -322,6 +367,9 @@ impl<V: Default> PeerGroup<V> {
         const RETRY_INTERVAL: Duration = Duration::from_secs(20);
         let mut reqs = Vec::new();
         for slot in &self.slots {
+            if is_local_companion_sid(&slot.model.sid) {
+                continue;
+            }
             let cid = slot.model.char_id.trim();
             if cid.is_empty() {
                 continue;
@@ -483,6 +531,8 @@ pub struct PeerChibiModel {
     /// Set by the games linked chibis play.
     pub ball: Option<DesktopToy>,
     pub play_pose: Option<(SpriteKey, bool)>,
+    /// Autonomous pose timer used only by local Multi-Chibi extra companions.
+    local_pose_timer: f32,
 }
 
 impl PeerChibiModel {
@@ -529,6 +579,7 @@ impl PeerChibiModel {
             particle_spawn_timer: 0.0,
             ball: None,
             play_pose: None,
+            local_pose_timer: 8.0,
         }
     }
 
@@ -681,6 +732,7 @@ impl PeerChibiModel {
             return;
         }
 
+        let is_local = is_local_companion_sid(&peer.sid);
         let just_appeared = !self.visible;
         self.visible = true;
         if !peer.sid.is_empty() {
@@ -692,11 +744,19 @@ impl PeerChibiModel {
         if !peer.char_id.is_empty() {
             self.char_id = peer.char_id.clone();
         }
-        if !peer.state_key.is_empty() {
-            self.state_key = peer.state_key.clone();
-        }
-        if !peer.activity_label.is_empty() {
-            self.activity_label = peer.activity_label.clone();
+        if is_local {
+            self.activity_label.clear();
+            if just_appeared {
+                self.state_key = "idle".to_string();
+                self.local_pose_timer = rand::thread_rng().gen_range(9.0..18.0);
+            }
+        } else {
+            if !peer.state_key.is_empty() {
+                self.state_key = peer.state_key.clone();
+            }
+            if !peer.activity_label.is_empty() {
+                self.activity_label = peer.activity_label.clone();
+            }
         }
 
         if just_appeared {
@@ -777,7 +837,11 @@ impl PeerChibiModel {
         self.wave_boost_timer = 2.4;
         self.squash_x = 0.90;
         self.squash_y = 1.12;
-        self.bubble_text = format!("{} • {}", self.name, tr(&self.activity_label));
+        if is_local_companion_sid(&self.sid) {
+            self.bubble_text = format!("{} ✨", self.name);
+        } else {
+            self.bubble_text = format!("{} • {}", self.name, tr(&self.activity_label));
+        }
         self.bubble_timer = 4.5;
         self.spawn_burst(ParticleKind::Heart, 4);
     }
@@ -888,6 +952,35 @@ impl PeerChibiModel {
             }
         } else {
             self.is_blinking = false;
+        }
+
+        // Autonomous gentle pose variety for local Multi-Chibi extra companions.
+        if is_local_companion_sid(&self.sid)
+            && !self.dragging
+            && !self.falling
+            && self.play_pose.is_none()
+        {
+            self.local_pose_timer -= dt;
+            if self.local_pose_timer <= 0.0 {
+                const LOCAL_POSES: &[&str] = &[
+                    "idle",
+                    "sitting_idle",
+                    "happy",
+                    "wave",
+                    "wink",
+                    "relax",
+                    "drinking",
+                    "snack",
+                    "curious",
+                    "sleep",
+                ];
+                let mut rng = rand::thread_rng();
+                let next = LOCAL_POSES[rng.gen_range(0..LOCAL_POSES.len())];
+                self.state_key = next.to_string();
+                self.local_pose_timer = rng.gen_range(14.0..32.0);
+                self.squash_x = 0.94;
+                self.squash_y = 1.06;
+            }
         }
 
         if self.dragging {
