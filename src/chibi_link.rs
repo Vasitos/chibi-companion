@@ -74,6 +74,9 @@ pub struct LinkConfig {
     pub announce_peer_activity: bool,
     /// Linked chibis play together on their own.
     pub mini_games: bool,
+    /// Opt-in: let linked friends see your private/custom chibi strictly in RAM (view-only,
+    /// never saved to disk or exportable).
+    pub share_private_preview: bool,
 }
 
 impl Default for LinkConfig {
@@ -88,6 +91,7 @@ impl Default for LinkConfig {
             max_group_peers: MAX_GROUP_PEERS as u8,
             announce_peer_activity: true,
             mini_games: true,
+            share_private_preview: false,
         }
     }
 }
@@ -110,6 +114,7 @@ impl LinkConfig {
             max_group_peers: other.max_group_peers,
             announce_peer_activity: other.announce_peer_activity,
             mini_games: other.mini_games,
+            share_private_preview: other.share_private_preview,
             ..self.clone()
         };
         same_peer == *other
@@ -254,6 +259,10 @@ pub fn publish_one_shot(
         char_id: sanitize_short(char_id, 40),
         // Studio does not know the live pose; empty keeps the one friends already see.
         state: String::new(),
+        pk: String::new(),
+        pi: 0,
+        pt: 0,
+        pd: String::new(),
     };
     let wire = encrypt_payload(&key, &payload)
         .ok_or_else(|| tr("No se pudo cifrar el mensaje").to_string())?;
@@ -272,12 +281,34 @@ pub enum TxFeedback {
     ChatFailed,
 }
 
+/// Decrypted ephemeral view-only pose image received from a linked friend.
+/// Held strictly in RAM and discarded when the peer disconnects.
+#[derive(Debug, Clone)]
+pub struct IncomingPreviewImage {
+    pub sender_sid: String,
+    pub char_id: String,
+    pub pose_key: String,
+    pub png_bytes: Vec<u8>,
+}
+
+/// Request from a linked friend asking for a view-only RAM preview of our private character.
+#[derive(Debug, Clone)]
+pub struct IncomingPreviewRequest {
+    pub char_id: String,
+    pub pose_key: String,
+}
+
+const PREVIEW_CHUNK_RAW_BYTES: usize = 1800;
+const PREVIEW_MAX_BYTES: usize = 44 * 1024;
+const PREVIEW_MAX_CHUNKS: u16 = 26;
+const PREVIEW_MAX_STAGED: usize = 8;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WirePayload {
     v: u8,
     sid: String,
     name: String,
-    kind: String, // "hello" | "presence" | "msg"
+    kind: String, // "hello" | "presence" | "msg" | "react" | "preview_req" | "preview_chunk"
     act: String,
     text: String,
     ts: i64,
@@ -285,6 +316,99 @@ struct WirePayload {
     char_id: String,
     #[serde(default)]
     state: String,
+    /// Optional pose key for `preview_req` / `preview_chunk`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pk: String,
+    /// Chunk index (0-based) for `preview_chunk`.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pi: u16,
+    /// Total chunks for `preview_chunk`.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pt: u16,
+    /// Base64url-encoded slice of the compact PNG preview for `preview_chunk`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pd: String,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+struct StagedPreview {
+    total: u16,
+    chunks: BTreeMap<u16, Vec<u8>>,
+    started: Instant,
+}
+
+struct PreviewAssembler {
+    staged: BTreeMap<(String, String, String), StagedPreview>,
+}
+
+impl PreviewAssembler {
+    fn new() -> Self {
+        Self {
+            staged: BTreeMap::new(),
+        }
+    }
+
+    fn ingest(&mut self, sender_sid: &str, payload: &WirePayload) -> Option<IncomingPreviewImage> {
+        let char_id = sanitize_short(&payload.char_id, 40);
+        let pose_key = sanitize_short(&payload.pk, 24);
+        if char_id.is_empty()
+            || pose_key.is_empty()
+            || payload.pt == 0
+            || payload.pt > PREVIEW_MAX_CHUNKS
+            || payload.pi >= payload.pt
+        {
+            return None;
+        }
+        let chunk = URL_SAFE_NO_PAD.decode(payload.pd.trim()).ok()?;
+        if chunk.is_empty() || chunk.len() > PREVIEW_CHUNK_RAW_BYTES + 64 {
+            return None;
+        }
+        self.staged
+            .retain(|_, st| st.started.elapsed() < Duration::from_secs(35));
+        let key = (sender_sid.to_string(), char_id.clone(), pose_key.clone());
+        if !self.staged.contains_key(&key) && self.staged.len() >= PREVIEW_MAX_STAGED {
+            if let Some(oldest) = self
+                .staged
+                .iter()
+                .min_by_key(|(_, st)| st.started)
+                .map(|(k, _)| k.clone())
+            {
+                self.staged.remove(&oldest);
+            }
+        }
+        let entry = self.staged.entry(key.clone()).or_insert_with(|| StagedPreview {
+            total: payload.pt,
+            chunks: BTreeMap::new(),
+            started: Instant::now(),
+        });
+        if entry.total != payload.pt {
+            entry.total = payload.pt;
+            entry.chunks.clear();
+            entry.started = Instant::now();
+        }
+        entry.chunks.insert(payload.pi, chunk);
+        if entry.chunks.len() == entry.total as usize {
+            let st = self.staged.remove(&key)?;
+            let total_len: usize = st.chunks.values().map(Vec::len).sum();
+            if total_len == 0 || total_len > PREVIEW_MAX_BYTES {
+                return None;
+            }
+            let mut png_bytes = Vec::with_capacity(total_len);
+            for idx in 0..st.total {
+                png_bytes.extend_from_slice(st.chunks.get(&idx)?);
+            }
+            return Some(IncomingPreviewImage {
+                sender_sid: sender_sid.to_string(),
+                char_id,
+                pose_key,
+                png_bytes,
+            });
+        }
+        None
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -591,6 +715,8 @@ pub struct ChibiLinkClient {
     relay_base: String,
     peers: Arc<Mutex<BTreeMap<String, PeerStatus>>>,
     inbox: Arc<Mutex<VecDeque<IncomingLinkEvent>>>,
+    preview_inbox: Arc<Mutex<VecDeque<IncomingPreviewImage>>>,
+    preview_requests: Arc<Mutex<VecDeque<IncomingPreviewRequest>>>,
     tx_feedback: Arc<Mutex<VecDeque<TxFeedback>>>,
     stream_ready: Arc<AtomicBool>,
     stream_just_opened: Arc<AtomicBool>,
@@ -623,6 +749,8 @@ impl ChibiLinkClient {
             relay_base: DEFAULT_RELAY_URL.to_string(),
             peers: Arc::new(Mutex::new(BTreeMap::new())),
             inbox: Arc::new(Mutex::new(VecDeque::new())),
+            preview_inbox: Arc::new(Mutex::new(VecDeque::new())),
+            preview_requests: Arc::new(Mutex::new(VecDeque::new())),
             tx_feedback: Arc::new(Mutex::new(VecDeque::new())),
             stream_ready: Arc::new(AtomicBool::new(false)),
             stream_just_opened: Arc::new(AtomicBool::new(false)),
@@ -681,6 +809,97 @@ impl ChibiLinkClient {
         self.inbox.lock().ok()?.pop_front()
     }
 
+    pub fn pop_preview_image(&self) -> Option<IncomingPreviewImage> {
+        self.preview_inbox.lock().ok()?.pop_front()
+    }
+
+    pub fn pop_preview_request(&self) -> Option<IncomingPreviewRequest> {
+        self.preview_requests.lock().ok()?.pop_front()
+    }
+
+    /// Asks linked peers for a strictly in-RAM view-only preview of a private character pose.
+    pub fn send_preview_request(&self, target_char_id: &str, pose_key: &str) -> bool {
+        if !self.is_connected() {
+            return false;
+        }
+        let cid = sanitize_short(target_char_id, 40);
+        let pk = sanitize_short(pose_key, 24);
+        if cid.is_empty() || pk.is_empty() {
+            return false;
+        }
+        let (Some(key), Some(tx)) = (self.key, self.tx_sender.as_ref()) else {
+            return false;
+        };
+        let payload = WirePayload {
+            v: 1,
+            sid: self.session_id.clone(),
+            name: sanitize_short(&self.cfg.nickname, 24),
+            kind: "preview_req".to_string(),
+            act: String::new(),
+            text: String::new(),
+            ts: unix_now(),
+            char_id: cid,
+            state: String::new(),
+            pk,
+            pi: 0,
+            pt: 0,
+            pd: String::new(),
+        };
+        let Some(wire) = encrypt_payload(&key, &payload) else {
+            return false;
+        };
+        tx.send(TxJob { wire, is_chat: false }).is_ok()
+    }
+
+    /// Streams an E2EE compact PNG pose preview in small chunks for view-only RAM rendering.
+    pub fn send_private_pose_preview(&self, char_id: &str, pose_key: &str, png_bytes: &[u8]) -> bool {
+        if !self.is_connected() || !self.cfg.share_private_preview {
+            return false;
+        }
+        if png_bytes.is_empty() || png_bytes.len() > PREVIEW_MAX_BYTES {
+            return false;
+        }
+        let cid = sanitize_short(char_id, 40);
+        let pk = sanitize_short(pose_key, 24);
+        if cid.is_empty() || pk.is_empty() {
+            return false;
+        }
+        let (Some(key), Some(tx)) = (self.key, self.tx_sender.as_ref()) else {
+            return false;
+        };
+        let chunks: Vec<&[u8]> = png_bytes.chunks(PREVIEW_CHUNK_RAW_BYTES).collect();
+        if chunks.is_empty() || chunks.len() > PREVIEW_MAX_CHUNKS as usize {
+            return false;
+        }
+        let total = chunks.len() as u16;
+        let nick = sanitize_short(&self.cfg.nickname, 24);
+        let now = unix_now();
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let payload = WirePayload {
+                v: 1,
+                sid: self.session_id.clone(),
+                name: nick.clone(),
+                kind: "preview_chunk".to_string(),
+                act: String::new(),
+                text: String::new(),
+                ts: now,
+                char_id: cid.clone(),
+                state: String::new(),
+                pk: pk.clone(),
+                pi: idx as u16,
+                pt: total,
+                pd: URL_SAFE_NO_PAD.encode(chunk),
+            };
+            let Some(wire) = encrypt_payload(&key, &payload) else {
+                return false;
+            };
+            if tx.send(TxJob { wire, is_chat: false }).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
     #[allow(dead_code)]
     pub fn pop_tx_feedback(&self) -> Option<TxFeedback> {
         self.tx_feedback.lock().ok()?.pop_front()
@@ -701,6 +920,12 @@ impl ChibiLinkClient {
         self.peer_needs_reply.store(false, Ordering::Relaxed);
         if let Ok(mut p) = self.peers.lock() {
             p.clear();
+        }
+        if let Ok(mut q) = self.preview_inbox.lock() {
+            q.clear();
+        }
+        if let Ok(mut q) = self.preview_requests.lock() {
+            q.clear();
         }
         if let Ok(mut q) = self.tx_feedback.lock() {
             q.clear();
@@ -768,6 +993,8 @@ impl ChibiLinkClient {
         let cancel_bg = Arc::clone(&self.cancel_handle);
         let peers_bg = Arc::clone(&self.peers);
         let inbox_bg = Arc::clone(&self.inbox);
+        let preview_inbox_bg = Arc::clone(&self.preview_inbox);
+        let preview_req_bg = Arc::clone(&self.preview_requests);
         let ready_bg = Arc::clone(&self.stream_ready);
         let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
@@ -785,6 +1012,7 @@ impl ChibiLinkClient {
             .name("chibi-link-rx".to_string())
             .spawn(move || {
                 let mut seen_nonces = SeenNonceCache::new();
+                let mut preview_asm = PreviewAssembler::new();
                 let mut last_msg_id: Option<String> = None;
                 let mut opened_at = 0i64;
                 let mut backoff_ms = 1200u64;
@@ -833,6 +1061,35 @@ impl ChibiLinkClient {
                             else {
                                 return;
                             };
+                            if payload.kind == "preview_chunk" {
+                                if payload.sid != my_sid {
+                                    if let Some(img) = preview_asm.ingest(&payload.sid, &payload) {
+                                        if let Ok(mut q) = preview_inbox_bg.lock() {
+                                            if q.len() < 12 {
+                                                q.push_back(img);
+                                            }
+                                        }
+                                    }
+                                }
+                                return;
+                            }
+                            if payload.kind == "preview_req" {
+                                if payload.sid != my_sid && env.time >= opened_at {
+                                    let cid = sanitize_short(&payload.char_id, 40);
+                                    let pk = sanitize_short(&payload.pk, 24);
+                                    if !cid.is_empty() && !pk.is_empty() {
+                                        if let Ok(mut q) = preview_req_bg.lock() {
+                                            if q.len() < 12 {
+                                                q.push_back(IncomingPreviewRequest {
+                                                    char_id: cid,
+                                                    pose_key: pk,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                                return;
+                            }
                             let Ok(mut peers) = peers_bg.lock() else {
                                 return;
                             };
@@ -1007,6 +1264,10 @@ impl ChibiLinkClient {
             ts: unix_now(),
             char_id: sanitize_short(char_id, 40),
             state: sanitize_short(state_key, 24),
+            pk: String::new(),
+            pi: 0,
+            pt: 0,
+            pd: String::new(),
         };
         let Some(wire) = encrypt_payload(&key, &payload) else {
             return false;
@@ -1052,6 +1313,10 @@ mod tests {
             ts: now,
             char_id: "lenis".into(),
             state: "gaming".into(),
+            pk: String::new(),
+            pi: 0,
+            pt: 0,
+            pd: String::new(),
         };
         let wire = encrypt_payload(&key, &msg).expect("encrypts");
         assert!(!wire.contains("Juan"));
@@ -1088,6 +1353,10 @@ mod tests {
             ts: unix_now(),
             char_id: "kiku".into(),
             state: "idle".into(),
+            pk: String::new(),
+            pi: 0,
+            pt: 0,
+            pd: String::new(),
         }
     }
 
@@ -1138,6 +1407,37 @@ mod tests {
     #[test]
     fn rejects_weak_pairing_codes() {
         assert!(derive_topic_and_key("12345").is_err());
+    }
+
+    #[test]
+    fn reassembles_chunked_ephemeral_preview_in_ram_only() {
+        let fake_png: Vec<u8> = (0..4200).map(|i| (i % 251) as u8).collect();
+        let chunks: Vec<&[u8]> = fake_png.chunks(PREVIEW_CHUNK_RAW_BYTES).collect();
+        assert_eq!(chunks.len(), 3);
+        let mut asm = PreviewAssembler::new();
+        let mut out = None;
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let p = WirePayload {
+                v: 1,
+                sid: "d-friend".into(),
+                name: "Lenis".into(),
+                kind: "preview_chunk".into(),
+                act: String::new(),
+                text: String::new(),
+                ts: unix_now(),
+                char_id: "lenis".into(),
+                state: String::new(),
+                pk: "idle".into(),
+                pi: idx as u16,
+                pt: 3,
+                pd: URL_SAFE_NO_PAD.encode(chunk),
+            };
+            out = asm.ingest("d-friend", &p);
+        }
+        let img = out.expect("assembled after final chunk");
+        assert_eq!(img.char_id, "lenis");
+        assert_eq!(img.pose_key, "idle");
+        assert_eq!(img.png_bytes, fake_png);
     }
 
     #[test]

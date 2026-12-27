@@ -5,23 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "En Linux con Wayland, el chibi ya no falla al cerrarse ni al cambiar de personaje.",
-  "Salir desde la bandeja ahora cierra Chibi Studio aunque la ventana esté minimizada.",
-  "Al reiniciar para actualizar, la versión anterior ya no se queda abierta en segundo plano."
+  "Chibi Link ahora permite mostrar tus chibis privados a tus amigos cifrados E2EE y solo en memoria RAM (sin guardarse en disco ni poderse copiar).",
+  "Nuevo menú de clic derecho más compacto y rápido: las opciones de configuración (temas, alarmas, calendario, tamaño y detecciones) ahora viven ordenadas en Chibi Studio.",
+  "Nueva integración opcional con modelos de IA (OpenRouter gratis, Gemini AI Studio, Ollama/LM Studio o cualquier API compatible con OpenAI) para diálogos dinámicos, chat directo y memoria local opcional.",
+  "Sprites completos (28/28) para Reizon y nuevos personajes en el catálogo de extensiones: Raiden Mei, Klein Moretti y Amon."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "On Linux with Wayland, your chibi no longer crashes when it closes or when you switch characters.",
-  "Quitting from the tray now closes Chibi Studio even while its window is minimized.",
-  "After restarting to update, the old version no longer stays open in the background."
+  "Chibi Link can now display your private custom chibis to friends via E2EE in RAM only (view-only, never saved to disk or exportable).",
+  "Streamlined right-click menu for faster daily actions, with themes, alarms, calendar, size, and detection toggles neatly organized inside Chibi Studio.",
+  "New optional AI (LLM) integration supporting OpenRouter free models, Gemini AI Studio, local Ollama/LM Studio, and any OpenAI-compatible API (with or without API key) for dynamic dialogue and local memory.",
+  "Complete 28-sprite set for Reizon plus new Raiden Mei, Klein Moretti, and Amon packs in the Extensions catalog."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "Linux の Wayland で、ちびの終了時やキャラクター切り替え時にクラッシュしなくなりました。",
-  "ウィンドウを最小化していても、トレイから Chibi Studio を終了できるようになりました。",
-  "更新のために再起動したあと、古いバージョンがバックグラウンドに残らなくなりました。"
+  "Chibi Link で非公開のカスタムちびをE2EE暗号化し、友達の画面にRAM上のみの閲覧専用として表示できるようになりました（ディスク保存や持ち帰り不可）。",
+  "右クリックメニューを日常操作中心にスリム化し、テーマ・アラーム・カレンダー・サイズ・自動検出設定を Chibi Studio に整理しました。",
+  "OpenRouter無料モデル・Gemini AI Studio・ローカルモデル（Ollama / LM Studio）や任意のOpenAI互換APIに対応したAI（LLM）連携を追加し、自然な会話とローカル記憶が利用できます。",
+  "Reizon の28種フルスプライトを完成させ、拡張カタログに Raiden Mei・Klein Moretti・Amon を追加しました。"
 ]

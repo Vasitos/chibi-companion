@@ -37,7 +37,7 @@ use crate::calendar::{
 };
 use crate::character::{
     discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
-    CharacterEntry, LoadedCharacter,
+    CharacterEntry, LoadedCharacter, SpriteKey,
 };
 use crate::chibi_link::{
     generate_pairing_code, save_group_snapshot, ChibiLinkClient, GroupMessageEntry,
@@ -47,10 +47,11 @@ use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
     prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
-    prompt_other_calendar_wizard, prompt_pomodoro_times, show_themed_info_dialog,
+    prompt_llm_chat, prompt_other_calendar_wizard, prompt_pomodoro_times, show_themed_info_dialog,
 };
 use crate::dnd::DndController;
 use crate::i18n::{tr, trf};
+use crate::llm::LlmCompanionClient;
 use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::{PeerChibiModel, PeerGroup, PeerSlot};
 use crate::process::{spawn_self, STUDIO_FLAG};
@@ -158,6 +159,7 @@ const CMD_HOME: u32 = 402;
 const CMD_QUIT: u32 = 403;
 const CMD_OPEN_STUDIO: u32 = 404;
 const CMD_QUIT_ALL: u32 = 405;
+const CMD_LLM_CHAT: u32 = 406;
 
 const CMD_CHAR_BASE: u32 = 1000;
 
@@ -254,6 +256,9 @@ struct AppRuntime {
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
     link: ChibiLinkClient,
+    llm: LlmCompanionClient,
+    shared_preview_char: Option<String>,
+    shared_preview_poses: std::collections::HashSet<SpriteKey>,
     tray_icon: Option<HICON>,
     last_tick: Instant,
     current_timer_ms: u32,
@@ -381,6 +386,9 @@ pub fn run_app() {
             calendar,
             weather,
             link,
+            llm: LlmCompanionClient::new(),
+            shared_preview_char: None,
+            shared_preview_poses: std::collections::HashSet::new(),
             tray_icon,
             last_tick: Instant::now(),
             current_timer_ms: 16,
@@ -577,12 +585,63 @@ unsafe fn on_tick() {
                 }
             }
 
+            // Optional LLM replies (zero overhead when disabled)
+            if let Some(reply) = rt.llm.pop_reply() {
+                if !rt.model.should_dnd() {
+                    let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
+                    let kind = if reply.from_user_chat {
+                        ParticleKind::Heart
+                    } else {
+                        ParticleKind::Sparkle
+                    };
+                    rt.model.show_important_bubble(&reply.text, dur, kind);
+                }
+            }
+
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
             // to that friend's own chibi in `peers`!
             let act_label = rt.model.current_activity_label();
             let state_key = rt.model.link_state_key();
             rt.link
                 .maybe_publish_presence(act_label, &rt.character.id, state_key);
+
+            // Private chibi view-only RAM preview: respond to friend requests & stream new poses once.
+            if rt.link.is_connected() && rt.model.settings.chibi_link.share_private_preview {
+                if rt.shared_preview_char.as_deref() != Some(rt.character.id.as_str()) {
+                    rt.shared_preview_char = None;
+                    rt.shared_preview_poses.clear();
+                }
+                while let Some(req) = rt.link.pop_preview_request() {
+                    if req.char_id.eq_ignore_ascii_case(&rt.character.id) {
+                        rt.shared_preview_char = Some(rt.character.id.clone());
+                        if let Some(key) = SpriteKey::from_name(&req.pose_key) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(key, 144) {
+                                rt.link.send_private_pose_preview(
+                                    &rt.character.id,
+                                    &req.pose_key,
+                                    &png,
+                                );
+                                rt.shared_preview_poses.insert(key);
+                            }
+                        }
+                    }
+                }
+                if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str()) {
+                    if let Some(cur_key) = SpriteKey::from_name(state_key) {
+                        if rt.shared_preview_poses.insert(cur_key) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 144) {
+                                rt.link.send_private_pose_preview(
+                                    &rt.character.id,
+                                    state_key,
+                                    &png,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else {
+                while rt.link.pop_preview_request().is_some() {}
+            }
             if let Some(fb) = rt.link.pop_tx_feedback() {
                 match fb {
                     TxFeedback::ChatDelivered => {
@@ -687,6 +746,20 @@ unsafe fn on_tick() {
 
             rt.peers
                 .load_characters(&mut rt.available_characters, &rt.model.settings);
+            while let Some(preview) = rt.link.pop_preview_image() {
+                rt.peers.apply_ephemeral_preview(
+                    &preview.sender_sid,
+                    &preview.char_id,
+                    &preview.pose_key,
+                    &preview.png_bytes,
+                    &rt.model.settings,
+                );
+            }
+            if rt.link.is_connected() {
+                for (cid, pose) in rt.peers.collect_preview_requests(&rt.available_characters) {
+                    rt.link.send_preview_request(&cid, &pose);
+                }
+            }
             rt.peers
                 .tick_games(dt, &mut rt.model, &rt.character.manifest.phrases.play, rt.link.my_sid(), area);
             for slot in &mut rt.peers.slots {
@@ -795,8 +868,64 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
         rt.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
     }
     let new_language = rt.model.settings.language != fresh.language;
+    let prev_size = rt.model.settings.size;
+    let prev_top = rt.model.settings.always_on_top;
+    let prev_cal = (
+        rt.model.settings.calendar_enabled,
+        rt.model.settings.calendar_ics_urls.clone(),
+        rt.model.settings.calendar_custom_dates.clone(),
+    );
     if rt.model.adopt_studio_settings(&fresh) {
         rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+    }
+    if rt.model.settings.size != prev_size {
+        let area = current_work_area(&rt.model);
+        rt.model.set_size(rt.model.settings.size, area);
+        for slot in &mut rt.peers.slots {
+            let p_area = peer_work_area(&slot.model);
+            slot.model.set_size(rt.model.settings.size, p_area);
+        }
+    }
+    if rt.model.settings.always_on_top != prev_top {
+        let insert_after = if rt.model.settings.always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        let _ = SetWindowPos(
+            rt.hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        for slot in &rt.peers.slots {
+            if let Some(phwnd) = slot.view.hwnd {
+                let _ = SetWindowPos(
+                    phwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    let next_cal = (
+        rt.model.settings.calendar_enabled,
+        rt.model.settings.calendar_ics_urls.clone(),
+        rt.model.settings.calendar_custom_dates.clone(),
+    );
+    if next_cal != prev_cal {
+        rt.calendar.update_config(CalendarConfig {
+            ics_sources: rt.model.settings.calendar_ics_urls.clone(),
+            custom_dates: rt.model.settings.calendar_custom_dates.clone(),
+            enabled: rt.model.settings.calendar_enabled,
+        });
     }
     if let (true, Some(icon)) = (new_language, rt.tray_icon) {
         add_or_update_tray_icon(rt.hwnd, icon, &rt.character.manifest.name, true);
@@ -951,6 +1080,15 @@ unsafe fn on_lbutton_up() {
                 rt.model.on_drag_release(area);
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
+                if rt.model.settings.llm.enabled && rt.model.settings.llm.dynamic_bubbles {
+                    let act = rt.model.current_activity_label().to_string();
+                    rt.llm.request_reactive_bubble(
+                        &rt.model.settings.llm,
+                        &rt.character.manifest,
+                        &act,
+                        "the user clicked or petted you affectionately",
+                    );
+                }
             }
             sync_timer(rt);
         }
@@ -1003,17 +1141,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     let menu = mb.create_submenu();
     let chars_menu = mb.create_submenu();
-    let theme_menu = mb.create_submenu();
-    let sound_menu = mb.create_submenu();
     let study_menu = mb.create_submenu();
     let pomo_menu = mb.create_submenu();
     let timer_menu = mb.create_submenu();
-    let cal_menu = mb.create_submenu();
     let link_menu = mb.create_submenu();
     let gestures = mb.create_submenu();
     let toys_menu = mb.create_submenu();
-    let pace_menu = mb.create_submenu();
-    let sizes = mb.create_submenu();
 
     // Custom character switcher
     for (idx, entry) in chars.iter().enumerate() {
@@ -1027,57 +1160,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
     if !chars.is_empty() {
         mb.add_separator(chars_menu);
     }
-    mb.add_item(chars_menu, CMD_OPEN_CHARS_DIR, tr("Abrir carpeta characters/"), false);
     mb.add_item(chars_menu, CMD_RELOAD_CHARS, tr("Recargar personajes"), false);
-
-    // Theme & color palette submenu with live color preview swatches!
-    for (idx, theme_id) in ThemeId::ALL.iter().enumerate() {
-        let p = theme_id.palette();
-        mb.add_swatch_item(
-            theme_menu,
-            CMD_THEME_BASE + idx as u32,
-            theme_id.display_name(),
-            settings.theme == *theme_id,
-            p.accent,
-        );
-    }
-
-    // Alarm & notification sounds submenu
-    for (idx, preset) in AlarmSoundPreset::ALL.iter().enumerate() {
-        let label = if *preset == AlarmSoundPreset::Custom && !settings.custom_alarm_path.is_empty()
-        {
-            let fname = std::path::Path::new(&settings.custom_alarm_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(tr("personalizado"));
-            trf("Personalizado ({0})", &[&fname])
-        } else {
-            preset.display_name().to_string()
-        };
-        mb.add_item(
-            sound_menu,
-            CMD_SOUND_PRESET_BASE + idx as u32,
-            &label,
-            settings.alarm_sound == *preset,
-        );
-    }
-    mb.add_separator(sound_menu);
-    mb.add_item(
-        sound_menu,
-        CMD_SOUND_PICK_CUSTOM,
-        tr("Elegir archivo (.wav / .mp3)..."),
-        false,
-    );
-    mb.add_item(sound_menu, CMD_SOUND_TEST, tr("Probar sonido actual"), false);
-    mb.add_separator(sound_menu);
-    mb.add_item(sound_menu, CMD_SOUND_VOL_40, tr("Volumen suave (40%)"), settings.alarm_volume <= 50);
-    mb.add_item(
-        sound_menu,
-        CMD_SOUND_VOL_75,
-        tr("Volumen normal (75%)"),
-        (51..=85).contains(&settings.alarm_volume),
-    );
-    mb.add_item(sound_menu, CMD_SOUND_VOL_100, tr("Volumen alto (100%)"), settings.alarm_volume > 85);
+    mb.add_item(chars_menu, CMD_OPEN_STUDIO, tr("Gestionar en Chibi Studio…"), false);
 
     // Pomodoro submenu
     let pomo_cur_label = trf("Iniciar ({0} / {1} min)", &[&settings.pomodoro_focus_mins, &settings.pomodoro_break_mins]);
@@ -1136,21 +1220,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
         tr("Modo No Molestar en Pomodoro"),
         settings.pomodoro_dnd,
     );
+    mb.add_item(study_menu, CMD_CAL_VIEW, tr("Ver próximos eventos"), false);
 
-    // Calendar submenu (friendly Google Calendar assistant + Outlook/iCloud + local .ics + manual dates)
-    mb.add_item(cal_menu, CMD_CAL_VIEW, tr("Ver próximos eventos"), false);
-    mb.add_separator(cal_menu);
-    mb.add_item(cal_menu, CMD_CAL_GOOGLE, tr("Vincular Google Calendar..."), false);
-    mb.add_item(cal_menu, CMD_CAL_OTHER_ICS, tr("Vincular Outlook / iCloud / otro..."), false);
-    mb.add_item(cal_menu, CMD_CAL_LOCAL_ICS, tr("Importar archivo .ics local..."), false);
-    mb.add_item(cal_menu, CMD_CAL_ADD_DATE, tr("Agregar fecha importante..."), false);
-    mb.add_separator(cal_menu);
-    mb.add_item(cal_menu, CMD_CAL_TOGGLE, tr("Recordatorios activos"), settings.calendar_enabled);
-    if !settings.calendar_ics_urls.is_empty() {
-        mb.add_item(cal_menu, CMD_CAL_CLEAR_ICS, tr("Quitar calendarios vinculados"), false);
-    }
-
-    // Chibi Link submenu (remembers last connected peer & 1-click online toggle!)
+    // Compact Chibi Link submenu (advanced setup lives cleanly in Chibi Studio -> Chibi Link)
     let saved_link = settings.chibi_link.has_saved_connection();
     let last_peer = settings.chibi_link.last_peer_name.trim();
     let (status_line, status_dot) = if link_connected {
@@ -1173,13 +1245,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_separator(link_menu);
     if saved_link {
         let toggle_label = if link_connected {
-            if !last_peer.is_empty() {
-                trf("Modo online encendido ({0})", &[&last_peer])
-            } else {
-                tr("Modo online encendido (auto-reconectar)").to_string()
-            }
+            tr("Apagar modo online").to_string()
         } else if !last_peer.is_empty() {
-            trf("Reconectar con {0} (Encender online)", &[&last_peer])
+            trf("Reconectar con {0}", &[&last_peer])
         } else {
             tr("Encender online (última conexión)").to_string()
         };
@@ -1189,18 +1257,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         mb.add_item(link_menu, CMD_LINK_SEND_MSG, tr("Enviar mensaje al otro chibi..."), false);
     }
     mb.add_separator(link_menu);
-    mb.add_item(link_menu, CMD_LINK_NEW_CODE, tr("Generar código nuevo..."), false);
-    mb.add_item(link_menu, CMD_LINK_CONNECT, tr("Conectar con código / otro amigo..."), false);
-    mb.add_separator(link_menu);
-    mb.add_item(
-        link_menu,
-        CMD_LINK_SECURITY_INFO,
-        tr("Acerca de la conexión y seguridad..."),
-        false,
-    );
-    if saved_link {
-        mb.add_item(link_menu, CMD_LINK_FORGET, tr("Olvidar última conexión"), false);
-    }
+    mb.add_item(link_menu, CMD_OPEN_STUDIO, tr("Configurar Chibi Link en Studio…"), false);
 
     // Toys & Mini-interactions submenu
     mb.add_item(toys_menu, CMD_TOY_BALL, tr("Lanzar pelotita"), false);
@@ -1208,59 +1265,27 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_item(toys_menu, CMD_TOY_YARN, tr("Lanzar ovillo"), false);
     mb.add_item(toys_menu, CMD_TOY_WATERING_CAN, tr("Lanzar regadera"), false);
 
-    // Rich Gestures & Actions submenu (expanded with Rias-inspired poses!)
+    // Streamlined Quick Gestures submenu (top 10 fun daily poses)
     mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
-    mb.add_item(gestures, CMD_JUMP, tr("Saltar de alegría"), false);
+    mb.add_item(gestures, CMD_DANCE, tr("Bailar"), false);
     mb.add_item(gestures, CMD_HAPPY, tr("Muy feliz"), false);
     mb.add_item(gestures, CMD_WINK, tr("Guiño / pose coqueta"), false);
     mb.add_item(gestures, CMD_SHY, tr("Sonrojarse (tímida)"), false);
     mb.add_item(gestures, CMD_POUT, tr("Hacer puchero"), false);
-    mb.add_item(gestures, CMD_ANGRY, tr("Enojarse"), false);
-    mb.add_item(gestures, CMD_CRY, tr("Triste / llorar"), false);
     mb.add_separator(gestures);
     mb.add_item(gestures, CMD_DRINKING, tr("Tomar té"), false);
     mb.add_item(gestures, CMD_SNACK, tr("Comer galleta"), false);
-    mb.add_item(gestures, CMD_RELAX, tr("Acostarse relajada"), false);
-    mb.add_item(gestures, CMD_SLEEP, tr("Tomar siestita"), false);
-    mb.add_item(gestures, CMD_DANCE, tr("Bailar"), false);
-    mb.add_item(gestures, CMD_WALK, tr("Dar un paseo"), false);
-    mb.add_item(gestures, CMD_RUN, tr("Correr rápido"), false);
-    mb.add_separator(gestures);
-    mb.add_item(gestures, CMD_MUSIC_MANUAL, tr("Audífonos (música)"), false);
-    mb.add_item(gestures, CMD_POPCORN_MANUAL, tr("Sentarse con palomitas"), false);
-    mb.add_item(gestures, CMD_PEEK_MANUAL, tr("Espiar chat"), false);
-    mb.add_item(gestures, CMD_STUDY_POSE_MANUAL, tr("Pose de estudio"), false);
     mb.add_item(gestures, CMD_GAMING_MANUAL, tr("Modo gamer"), false);
+    mb.add_item(gestures, CMD_SLEEP, tr("Tomar siestita"), false);
 
-    // Time-based action pace submenu
-    for (idx, pace) in ActionPace::ALL.iter().enumerate() {
-        mb.add_item(
-            pace_menu,
-            CMD_PACE_BASE + idx as u32,
-            pace.display_name(),
-            settings.action_pace == *pace,
-        );
-    }
-
-    // Sizes submenu
-    let size_items = [
-        (CMD_SIZE_SM, 145, tr("Pequeña (145 px)")),
-        (CMD_SIZE_MD, 190, tr("Mediana (190 px)")),
-        (CMD_SIZE_LG, 235, tr("Grande (235 px)")),
-        (CMD_SIZE_XL, 285, tr("Extra grande (285 px)")),
-    ];
-    for (id, px, label) in size_items {
-        mb.add_item(sizes, id, label, settings.size == px);
-    }
-
-    // Root menu
+    // Streamlined Root menu (only daily high-frequency actions; all configuration lives in Chibi Studio!)
     mb.add_submenu(menu, chars_menu, tr("Cambiar personaje"));
-    mb.add_submenu(menu, theme_menu, tr("Tema y paleta de color"));
-    mb.add_submenu(menu, sound_menu, tr("Sonidos y alarmas"));
+    if settings.llm.enabled {
+        mb.add_item(menu, CMD_LLM_CHAT, tr("Hablar con el chibi (IA)..."), false);
+    }
     mb.add_submenu(menu, study_menu, tr("Estudio y reloj"));
-    mb.add_submenu(menu, cal_menu, tr("Calendario y fechas"));
-    mb.add_submenu(menu, link_menu, tr("Chibi Link (Conectar otro PC)"));
-    mb.add_submenu(menu, gestures, tr("Gestos y acciones"));
+    mb.add_submenu(menu, link_menu, "Chibi Link");
+    mb.add_submenu(menu, gestures, tr("Gestos rápidos"));
     mb.add_submenu(menu, toys_menu, tr("Juguetes y juegos"));
     if !plugin_commands.is_empty() {
         let plugins_menu = mb.create_submenu();
@@ -1269,31 +1294,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
         }
         mb.add_submenu(menu, plugins_menu, tr("Plugins"));
     }
-    mb.add_separator(menu);
-
-    mb.add_item(menu, CMD_TOGGLE_AUTO_MUSIC, tr("Detectar música"), settings.auto_music);
-    mb.add_item(
-        menu,
-        CMD_TOGGLE_AUTO_ACTIVITY,
-        tr("Detectar juegos, series y estudio"),
-        settings.auto_activity,
-    );
-    mb.add_item(menu, CMD_TOGGLE_AUTO_MOVE, tr("Movimiento automático"), settings.auto_move);
-    mb.add_submenu(menu, pace_menu, tr("Ritmo de acciones"));
-    mb.add_item(menu, CMD_TOGGLE_TOP, tr("Siempre encima"), settings.always_on_top);
-    mb.add_item(menu, CMD_TOGGLE_GRAVITY, tr("Gravedad al borde"), settings.gravity);
-    mb.add_item(menu, CMD_TOGGLE_BUBBLES, tr("Mensajitos bonitos"), settings.show_bubbles);
-    mb.add_item(
-        menu,
-        CMD_TOGGLE_AUTOSTART,
-        tr("Iniciar con Windows"),
-        is_autostart_enabled(AUTOSTART_KEY_NAME),
-    );
-    mb.add_submenu(menu, sizes, tr("Tamaño"));
 
     mb.add_separator(menu);
-    mb.add_item(menu, CMD_OPEN_STUDIO, tr("Abrir Chibi Studio"), false);
+    mb.add_item(menu, CMD_OPEN_STUDIO, tr("Abrir Chibi Studio (Ajustes)"), false);
     mb.add_item(menu, CMD_HOME, tr("Volver a la esquina"), false);
+    mb.add_separator(menu);
     mb.add_item(menu, CMD_QUIT, tr("Despedirse y cerrar"), false);
     mb.add_item(menu, CMD_QUIT_ALL, tr("Salir completamente"), false);
 
@@ -1329,6 +1334,36 @@ unsafe fn handle_menu_command(cmd: u32) {
             })
             .unwrap_or_else(|| ThemeId::Dark.palette())
     });
+
+    if cmd == CMD_LLM_CHAT {
+        let info = APP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|rt| (rt.hwnd, rt.character.manifest.name.clone()))
+        });
+        if let Some((hwnd, name)) = info {
+            if let Some(msg) = prompt_llm_chat(hwnd, cur_pal, &name) {
+                APP.with(|cell| {
+                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                        let act = rt.model.current_activity_label().to_string();
+                        if rt.llm.send_user_chat(
+                            &rt.model.settings.llm,
+                            &rt.character.manifest,
+                            &act,
+                            &msg,
+                        ) {
+                            rt.model.show_important_bubble(
+                                tr("Pensando…"),
+                                2.5,
+                                ParticleKind::Sparkle,
+                            );
+                        }
+                    }
+                });
+            }
+        }
+        return;
+    }
 
     if cmd == CMD_STUDY_POMODORO_CUSTOM {
         let info = APP.with(|cell| {

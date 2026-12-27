@@ -33,23 +33,53 @@ mod imp {
     }
 
     pub fn parse_url_parts(url: &str) -> Option<(String, u16, String)> {
-        let rest = url
+        let (host, port, path, _secure) = parse_url_parts_with_scheme(url)?;
+        Some((host, port, path))
+    }
+
+    pub fn parse_url_parts_with_scheme(url: &str) -> Option<(String, u16, String, bool)> {
+        let (rest, secure, default_port) = if let Some(r) = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("HTTPS://"))
             .or_else(|| url.strip_prefix("wss://"))
-            .or_else(|| url.strip_prefix("WSS://"))?;
+            .or_else(|| url.strip_prefix("WSS://"))
+        {
+            (r, true, 443u16)
+        } else if let Some(r) = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("HTTP://"))
+        {
+            (r, false, 80u16)
+        } else {
+            return None;
+        };
         let (host_port, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
-        let (host, port) = match host_port.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(443)),
-            None => (host_port.to_string(), 443),
+        let (host, port) = if host_port.starts_with('[') {
+            match host_port.find(']') {
+                Some(end) => {
+                    let h = &host_port[1..end];
+                    let tail = &host_port[end + 1..];
+                    let p = tail
+                        .strip_prefix(':')
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(default_port);
+                    (h.to_string(), p)
+                }
+                None => return None,
+            }
+        } else {
+            match host_port.rsplit_once(':') {
+                Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(default_port)),
+                None => (host_port.to_string(), default_port),
+            }
         };
         if host.is_empty() {
             return None;
         }
-        Some((host, port, path.to_string()))
+        Some((host, port, path.to_string(), secure))
     }
 
     struct HInternet(*mut c_void);
@@ -275,6 +305,121 @@ mod imp {
     impl Drop for PersistentPoster {
         fn drop(&mut self) {
             self.reset_handles();
+        }
+    }
+
+    pub fn post_json(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        body: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<String, String> {
+        let (host, port, path, secure) = parse_url_parts_with_scheme(url)
+            .ok_or_else(|| tr("URL de API no válida").to_string())?;
+        unsafe {
+            let ua_w = to_wide(user_agent);
+            let h_session = HInternet(WinHttpOpen(
+                PCWSTR(ua_w.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return Err(tr("No se pudo iniciar la conexión HTTP").to_string());
+            }
+            let t = timeout_ms.max(1500);
+            let _ = WinHttpSetTimeouts(h_session.0, t, t, t, t);
+
+            let host_w = to_wide(&host);
+            let h_conn = HInternet(WinHttpConnect(
+                h_session.0,
+                PCWSTR(host_w.as_ptr()),
+                port,
+                0,
+            ));
+            if h_conn.0.is_null() {
+                return Err(tr("No se pudo conectar con el servidor").to_string());
+            }
+
+            let verb_w = to_wide("POST");
+            let path_w = to_wide(&path);
+            let flags = if secure {
+                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH
+            } else {
+                WINHTTP_FLAG_REFRESH
+            };
+            let h_req = HInternet(WinHttpOpenRequest(
+                h_conn.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ));
+            if h_req.0.is_null() {
+                return Err(tr("No se pudo crear la petición HTTP").to_string());
+            }
+
+            let mut hdr_str = String::from(
+                "Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\nX-Title: Chibi Companion\r\nHTTP-Referer: https://vasitos.github.io/chibi-companion/\r\n",
+            );
+            if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+                hdr_str.push_str("Authorization: Bearer ");
+                hdr_str.push_str(tok);
+                hdr_str.push_str("\r\n");
+            }
+            let hdrs = to_wide(&hdr_str);
+            let hdr_slice = &hdrs[..hdrs.len() - 1];
+            let bytes = body.as_bytes();
+
+            if WinHttpSendRequest(
+                h_req.0,
+                Some(hdr_slice),
+                Some(bytes.as_ptr() as *const c_void),
+                bytes.len() as u32,
+                bytes.len() as u32,
+                0,
+            )
+            .is_err()
+            {
+                return Err(tr("No se pudo enviar la petición al modelo IA").to_string());
+            }
+            if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
+                return Err(tr("Sin respuesta del modelo IA").to_string());
+            }
+
+            let status = query_status_code(h_req.0).unwrap_or(0);
+            let mut out = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while out.len() < max_bytes {
+                let mut avail: u32 = 0;
+                if WinHttpQueryDataAvailable(h_req.0, &mut avail).is_err() || avail == 0 {
+                    break;
+                }
+                let to_read = (avail as usize).min(chunk.len()).min(max_bytes - out.len()) as u32;
+                let mut read: u32 = 0;
+                if WinHttpReadData(
+                    h_req.0,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    to_read,
+                    &mut read,
+                )
+                .is_err()
+                    || read == 0
+                {
+                    break;
+                }
+                out.extend_from_slice(&chunk[..read as usize]);
+            }
+            let text = String::from_utf8_lossy(&out).to_string();
+            if !(200..300).contains(&status) {
+                return Err(trf("El servidor respondió {0}", &[&status]));
+            }
+            Ok(text)
         }
     }
 
@@ -827,6 +972,42 @@ mod imp {
         }
     }
 
+    pub fn post_json(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        body: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<String, String> {
+        let t = Duration::from_millis(timeout_ms.max(1500) as u64);
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(t)
+            .timeout_write(t)
+            .timeout_read(t)
+            .user_agent(user_agent)
+            .build();
+        let mut req = agent
+            .post(url)
+            .set("Content-Type", "application/json; charset=utf-8")
+            .set("Accept", "application/json")
+            .set("X-Title", "Chibi Companion")
+            .set("HTTP-Referer", "https://vasitos.github.io/chibi-companion/");
+        if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.set("Authorization", &format!("Bearer {tok}"));
+        }
+        let resp = req.send_string(body).map_err(|e| match e {
+            ureq::Error::Status(code, _) => trf("El servidor respondió {0}", &[&code]),
+            ureq::Error::Transport(tr_e) => trf("Error de red: {0}", &[&tr_e.kind()]),
+        })?;
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take(max_bytes as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
     pub fn get_text(
         url: &str,
         user_agent: &str,
@@ -923,6 +1104,17 @@ mod imp {
 }
 
 pub use imp::{PersistentPoster, StreamCancelHandle};
+
+pub fn post_json(
+    url: &str,
+    bearer_token: Option<&str>,
+    user_agent: &str,
+    body: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+) -> Result<String, String> {
+    imp::post_json(url, bearer_token, user_agent, body, max_bytes, timeout_ms)
+}
 
 pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {
     get_text_as(url, user_agent, "*/*", max_bytes, timeout_ms)

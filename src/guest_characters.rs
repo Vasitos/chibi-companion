@@ -54,6 +54,19 @@ impl GuestCharacters {
         self.guests.keys().map(String::as_str)
     }
 
+    /// True once `char_id` was checked against bundled packs and extension catalogs and
+    /// is not publicly available (meaning it is a private custom pack on the friend's PC).
+    pub fn is_unavailable(&self, char_id: &str) -> bool {
+        let id = char_id.to_ascii_lowercase();
+        matches!(
+            self.guests.get(&id),
+            Some(Guest {
+                state: State::Unavailable(_),
+                ..
+            })
+        )
+    }
+
     /// The borrowed character once downloaded. The first call starts the download.
     pub fn get(&mut self, char_id: &str, repos: &[String]) -> Option<&CharacterEntry> {
         // The id comes from the friend and becomes a folder name.

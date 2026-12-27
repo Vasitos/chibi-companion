@@ -86,6 +86,27 @@ pub fn parse_duration_seconds(input: &str) -> Option<f32> {
     Some((mins * 60.0).clamp(5.0, 180.0 * 60.0))
 }
 
+pub fn prompt_llm_chat(owner: HWND, palette: ThemePalette, char_name: &str) -> Option<String> {
+    let title = trf("Hablar con {0} (IA)", &[&char_name]);
+    let (msg, _) = run_themed_form_dialog(
+        owner,
+        palette,
+        &title,
+        Some(tr("Escribe lo que quieras decirle a tu chibi. Responderá usando tu modelo IA configurado.")),
+        tr("Tu mensaje:"),
+        "",
+        None,
+        tr("Enviar"),
+        None,
+    )?;
+    let trimmed = msg.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub fn prompt_pomodoro_times(
     owner: HWND,
     palette: ThemePalette,

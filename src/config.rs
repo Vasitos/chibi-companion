@@ -34,6 +34,7 @@ pub fn is_portable_mode() -> bool {
 use crate::calendar::CustomImportantDate;
 use crate::chibi_link::LinkConfig;
 use crate::i18n::{tr, trf, Language};
+use crate::llm::LlmConfig;
 use crate::sound::AlarmSoundPreset;
 use crate::theme::ThemeId;
 use crate::weather::WeatherConfig;
@@ -276,6 +277,8 @@ pub struct Settings {
     pub calendar_ics_urls: Vec<String>,
     pub calendar_custom_dates: Vec<CustomImportantDate>,
     pub chibi_link: LinkConfig,
+    /// Optional local or commercial OpenAI-compatible LLM integration (off by default).
+    pub llm: LlmConfig,
     pub performance: PerformanceConfig,
     /// Saved under a new name: it used to be off by default, and that old value is not a
     /// choice the user made.
@@ -351,6 +354,7 @@ impl Default for Settings {
             calendar_ics_urls: Vec::new(),
             calendar_custom_dates: Vec::new(),
             chibi_link: LinkConfig::default(),
+            llm: LlmConfig::default(),
             performance: PerformanceConfig::default(),
             release_studio_on_minimize: true,
             auto_check_updates: true,
@@ -461,6 +465,17 @@ impl Settings {
         self.release_studio_on_minimize = fresh.release_studio_on_minimize;
         self.theme = fresh.theme;
         self.use_character_theme = fresh.use_character_theme;
+        self.size = fresh.size;
+        self.auto_move = fresh.auto_move;
+        self.always_on_top = fresh.always_on_top;
+        self.gravity = fresh.gravity;
+        self.show_bubbles = fresh.show_bubbles;
+        self.auto_music = fresh.auto_music;
+        self.auto_activity = fresh.auto_activity;
+        self.calendar_enabled = fresh.calendar_enabled;
+        self.calendar_ics_urls = fresh.calendar_ics_urls.clone();
+        self.calendar_custom_dates = fresh.calendar_custom_dates.clone();
+        self.llm = fresh.llm.clone();
         self.active_theme_pack = fresh.active_theme_pack.clone();
         self.active_sound_pack = fresh.active_sound_pack.clone();
         self.wellness = fresh.wellness.clone();

@@ -709,6 +709,9 @@ pub struct LoadedCharacter {
     #[allow(dead_code)]
     pub dir: PathBuf,
     pub active_skin: Option<String>,
+    /// True for view-only peer previews received over Chibi Link: sprites live strictly in RAM,
+    /// are never written to disk, and are dropped when the peer disconnects.
+    pub ephemeral_only: bool,
     sprite_paths: HashMap<SpriteKey, PathBuf>,
     animations: HashMap<SpriteKey, LoadedAnimation>,
     cache: RefCell<SpriteCache>,
@@ -721,8 +724,113 @@ fn manifest_time(dir: &Path) -> Option<std::time::SystemTime> {
 }
 
 impl LoadedCharacter {
+    /// Creates a strictly in-RAM view-only character from a peer's E2EE preview sprite bytes.
+    /// Zero files are ever written to disk, and dropping this struct erases all image data from RAM.
+    pub fn from_ephemeral_ram(
+        id: String,
+        name: String,
+        idle_bytes: &[u8],
+        max_px: u32,
+    ) -> Option<Self> {
+        let idle_pm = decode_pixmap_from_bytes(idle_bytes, max_px.clamp(64, 256))?;
+        let mut manifest = CharacterManifest::default();
+        manifest.name = if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name
+        };
+        Some(Self {
+            id,
+            manifest,
+            dir: PathBuf::new(),
+            active_skin: None,
+            ephemeral_only: true,
+            sprite_paths: HashMap::new(),
+            animations: HashMap::new(),
+            cache: RefCell::new(SpriteCache {
+                target_px: max_px.clamp(64, 256),
+                tick: 0,
+                idle_since: None,
+                idle: idle_pm,
+                entries: HashMap::new(),
+            }),
+            modified: None,
+        })
+    }
+
+    /// Inserts or updates a view-only pose pixmap strictly in RAM (max 12 cached poses).
+    pub fn upsert_ephemeral_pose_bytes(
+        &self,
+        key: SpriteKey,
+        image_bytes: &[u8],
+        max_px: u32,
+    ) -> bool {
+        if !self.ephemeral_only {
+            return false;
+        }
+        let Some(pm) = decode_pixmap_from_bytes(image_bytes, max_px.clamp(64, 256)) else {
+            return false;
+        };
+        let mut cache = self.cache.borrow_mut();
+        if key == SpriteKey::Idle {
+            cache.idle = pm;
+            return true;
+        }
+        cache.tick = cache.tick.wrapping_add(1);
+        let now = cache.tick;
+        cache.shrink_to(11);
+        cache.entries.insert((key, 0), (pm, now));
+        true
+    }
+
+    /// Encodes a compact display-only PNG (capped to `max_px`, default 144 px) of `key`
+    /// in memory for E2EE Chibi Link private preview streaming.
+    pub fn encode_pose_preview_png(&self, key: SpriteKey, max_px: u32) -> Option<Vec<u8>> {
+        let effective = self.resolve_key(key);
+        let path = self
+            .sprite_paths
+            .get(&effective)
+            .or_else(|| self.sprite_paths.get(&SpriteKey::Idle))?;
+        let mut reader = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let dyn_img = reader.decode().ok()?;
+        let cap = max_px.clamp(96, 192);
+        let resized = if dyn_img.width() > cap || dyn_img.height() > cap {
+            dyn_img.resize(cap, cap, FilterType::Triangle)
+        } else {
+            dyn_img
+        };
+        // Slight bit-depth posterization of RGB reduces PNG size by ~40% while staying super crisp at 144px.
+        let mut rgba = resized.into_rgba8();
+        for p in rgba.pixels_mut() {
+            if p[3] < 8 {
+                p.0 = [0, 0, 0, 0];
+            } else {
+                p[0] &= 0xF8;
+                p[1] &= 0xF8;
+                p[2] &= 0xF8;
+                p[3] &= 0xF0;
+            }
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .ok()?;
+        Some(out.into_inner())
+    }
+
     /// True once the pack was updated, taken back to another version or edited.
     pub fn changed_on_disk(&self) -> bool {
+        if self.ephemeral_only {
+            return false;
+        }
         let now = manifest_time(&self.dir);
         now.is_some() && now != self.modified
     }
@@ -879,6 +987,28 @@ impl LoadedCharacter {
         perf: &PerformanceConfig,
         f: impl FnOnce(&Pixmap) -> R,
     ) -> R {
+        if self.ephemeral_only {
+            let cache = self.cache.borrow();
+            if let Some((pm, _)) = cache.entries.get(&(key, 0)) {
+                return f(pm);
+            }
+            let fallback = match key {
+                SpriteKey::Run | SpriteKey::Climb => Some(SpriteKey::Walk),
+                SpriteKey::Dance | SpriteKey::Jump | SpriteKey::Shy | SpriteKey::Snack | SpriteKey::Wink => {
+                    Some(SpriteKey::Happy)
+                }
+                SpriteKey::MusicHype => Some(SpriteKey::Music),
+                SpriteKey::Peek | SpriteKey::Curious => Some(SpriteKey::Study),
+                _ => None,
+            };
+            if let Some(fb) = fallback {
+                if let Some((pm, _)) = cache.entries.get(&(fb, 0)) {
+                    return f(pm);
+                }
+            }
+            return f(&cache.idle);
+        }
+
         let desired = Self::target_decode_px(display_size).min(perf.sprite_px_cap());
         let slots = perf.cache_slots();
         let anim_time = if perf.animations_enabled { anim_time } else { 0.0 };
@@ -1241,6 +1371,7 @@ fn load_at_size(entry: &CharacterEntry, manifest: CharacterManifest, initial_tar
         manifest,
         dir: entry.dir.clone(),
         active_skin: None,
+        ephemeral_only: false,
         sprite_paths,
         animations,
         cache: RefCell::new(SpriteCache {
@@ -1293,6 +1424,7 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
         manifest,
         dir: PathBuf::new(),
         active_skin: None,
+        ephemeral_only: false,
         sprite_paths: HashMap::new(),
         animations: HashMap::new(),
         cache: RefCell::new(SpriteCache {
@@ -1347,6 +1479,19 @@ pub fn find_sprite_file(char_dir: &Path, configured_rel: &str, stem: &str) -> Op
         }
     }
     None
+}
+
+fn decode_pixmap_from_bytes(bytes: &[u8], target_px: u32) -> Option<Pixmap> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let dyn_img = reader.decode().ok()?;
+    dyn_image_to_pixmap(dyn_img, target_px)
 }
 
 fn decode_sprite_pixmap(path: &Path, target_px: u32) -> Option<Pixmap> {

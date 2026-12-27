@@ -98,6 +98,7 @@ impl ThemedMenuBuilder {
         let _ = AppendMenuW(menu, MF_OWNERDRAW, id as usize, PCWSTR(idx as *const u16));
     }
 
+    #[allow(dead_code)]
     pub unsafe fn add_swatch_item(
         &self,
         menu: HMENU,

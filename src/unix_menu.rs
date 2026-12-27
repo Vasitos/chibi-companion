@@ -183,7 +183,6 @@ impl UnixContextMenu {
         match self.page {
             MenuPage::Root => {
                 let char_label = truncate_label(snap.active_character_name, 14);
-                let theme_label = truncate_label(snap.active_theme.display_name(), 13);
                 let mut items = vec![
                     MenuItem {
                         label: trf("Personaje: {0}", &[&char_label]),
@@ -191,20 +190,6 @@ impl UnixContextMenu {
                         submenu: true,
                         danger: false,
                         effect: ItemEffect::Navigate(MenuPage::Characters),
-                    },
-                    MenuItem {
-                        label: trf("Tema: {0}", &[&theme_label]),
-                        active: false,
-                        submenu: true,
-                        danger: false,
-                        effect: ItemEffect::Navigate(MenuPage::Themes),
-                    },
-                    MenuItem {
-                        label: tr("Sonidos y alarmas").to_string(),
-                        active: snap.active_sound != AlarmSoundPreset::Silent,
-                        submenu: true,
-                        danger: false,
-                        effect: ItemEffect::Navigate(MenuPage::Sounds),
                     },
                     MenuItem {
                         label: tr("Estudio y reloj").to_string(),
@@ -225,7 +210,7 @@ impl UnixContextMenu {
                         effect: ItemEffect::Navigate(MenuPage::ChibiLink),
                     },
                     MenuItem {
-                        label: tr("Gestos y poses").to_string(),
+                        label: tr("Gestos rápidos").to_string(),
                         active: false,
                         submenu: true,
                         danger: false,
@@ -239,14 +224,7 @@ impl UnixContextMenu {
                         effect: ItemEffect::Navigate(MenuPage::Toys),
                     },
                     MenuItem {
-                        label: tr("Ajustes").to_string(),
-                        active: false,
-                        submenu: true,
-                        danger: false,
-                        effect: ItemEffect::Navigate(MenuPage::Settings),
-                    },
-                    MenuItem {
-                        label: tr("Abrir Chibi Studio").to_string(),
+                        label: tr("Abrir Chibi Studio (Ajustes)").to_string(),
                         active: false,
                         submenu: false,
                         danger: false,
@@ -268,7 +246,7 @@ impl UnixContextMenu {
                     },
                 ];
                 if !snap.plugin_commands.is_empty() {
-                    let after_toys = 7;
+                    let after_toys = 5;
                     items.insert(
                         after_toys,
                         MenuItem {
@@ -1068,9 +1046,9 @@ mod tests {
         };
         let mut menu = UnixContextMenu::new();
         let root = menu.build_items(&snap);
-        assert_eq!(root.len(), 12);
-        assert!(matches!(root[6].effect, ItemEffect::Navigate(MenuPage::Toys)));
-        assert!(matches!(root[7].effect, ItemEffect::Navigate(MenuPage::Plugins)));
+        assert_eq!(root.len(), 9);
+        assert!(matches!(root[4].effect, ItemEffect::Navigate(MenuPage::Toys)));
+        assert!(matches!(root[5].effect, ItemEffect::Navigate(MenuPage::Plugins)));
         menu.page = MenuPage::Plugins;
         assert!(matches!(
             &menu.build_items(&snap)[1].effect,

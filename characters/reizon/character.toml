@@ -1,26 +1,43 @@
 name = "Reizon"
 author = "ReizonTw / Community Pack"
-version = "1.0.1"
-description = "Lobo chibi gris plateado con mechón morado, rayas azules, espíritu gamer y súper amigable."
+version = "1.1.0"
+description = "Lobo chibi gris plateado con mechón morado, rayas azules, 28 poses completas, espíritu gamer y súper amigable."
 default_size = 195
 music_silent = true
 
 [sprites]
 idle = "sprites/idle.png"
 blink = "sprites/blink.png"
-wave = "sprites/idle.png"
-walk = "sprites/happy.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
 happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
 sleep = "sprites/sleep.png"
-wink = "sprites/peek.png"
-drag = "sprites/happy.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
 music = "sprites/music.png"
-music_hype = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
 popcorn = "sprites/popcorn.png"
 study = "sprites/study.png"
-curious = "sprites/peek.png"
+curious = "sprites/curious.png"
 peek = "sprites/peek.png"
 gaming = "sprites/gaming.png"
+
+[animations]
+dance = { frames = ["sprites/happy.png", "sprites/wink.png", "sprites/jump.png", "sprites/wave.png"], fps = 4.2 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/music.png", "sprites/happy.png"], fps = 3.8 }
 
 [theme]
 name = "Moonlit Wolf"

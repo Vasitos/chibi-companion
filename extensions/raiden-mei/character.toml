@@ -1,0 +1,101 @@
+name = "Raiden Mei"
+author = "Community Pack"
+version = "1.0.0"
+description = "Raiden Mei en versión chibi (traje APHO blanco y violeta), serena, elegante y atenta: 28 poses completas, frases fieles a su personalidad y tema Herrscher Violet."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[animations]
+dance = { frames = ["sprites/happy.png", "sprites/wink.png", "sprites/jump.png", "sprites/wave.png"], fps = 4.0 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/music.png", "sprites/happy.png"], fps = 3.8 }
+
+[theme]
+name = "Herrscher Violet"
+is_dark = true
+motif = "sparkles"
+animated_background = true
+icon_style = "default"
+corner_radius = 14
+particle_colors = ["#A78BFA", "#C4B5FD", "#E9D5FF", "#818CF8"]
+bg = "#13111C"
+surface = "#1E1A2E"
+hover = "#2D2745"
+border = "#52467A"
+text = "#F5F3FF"
+text_muted = "#C4B5FD"
+accent = "#A78BFA"
+accent_hover = "#C4B5FD"
+accent_text = "#13101E"
+bubble_bg = "#1A1729"
+bubble_border = "#A78BFA"
+bubble_text = "#F5F3FF"
+
+[license]
+id = "community-fan-nc"
+name = "Fan Pack (No comercial)"
+holder = "Community Pack"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario fan-made de Raiden Mei para uso personal y no comercial dentro de Chibi Companion."
+
+[phrases]
+intro = ["Capitán, ya estoy aquí contigo.", "Buenas, ¿cómo va tu día hoy?", "Siempre puedes contar conmigo~"]
+outro = ["Descansa bien, nos vemos pronto.", "Hasta luego, cuídate mucho~", "Estaré aquí cuando vuelvas."]
+wave = ["Aquí estoy si me necesitas.", "Ánimo, lo estás haciendo muy bien~", "Hola, Capitán~"]
+happy = ["Me alegra mucho verte así~", "Qué momento tan tranquilo.", "Qué buen trabajo~"]
+wink = ["Todo está bajo control.", "Con elegancia y calma~", "Fácil, ¿verdad?"]
+dance = ["Un poco de ritmo no hace daño~", "¡Qué buena melodía!", "A disfrutar un momento~"]
+pet = ["E-eh… gracias, me da un poco de pena~", "Mmm… qué cálido.", "Solo por esta vez, ¿sí?"]
+drag = ["¡Cuidado! Me vas a despeinar…", "Por favor, bájame con calma.", "¡Ey, no tan rápido!"]
+wake = ["Mmm… creo que cerré los ojos un segundo.", "Disculpa, ya estoy atenta."]
+peek_caught = ["¿Eh? Solo verificaba que estuvieras bien…", "N-no estaba espiando, lo prometo~"]
+angry = ["Basta ya, no abuses de mi paciencia.", "Si sigues así, caerá un rayo~", "Hmph… qué travieso eres."]
+pout = ["Podrías prestarme un poco de atención…", "Hmph… luego no pidas bento casero.", "Mmmph…"]
+snack = ["Preparé unas galletas, ¿quieres?", "Un pequeño descanso dulce~", "Mmm, quedaron en su punto."]
+tea = ["Un té caliente siempre aclara la mente~", "Tómate un respiro conmigo.", "Qué aroma tan sereno~"]
+ball_ready = ["Cuando gustes, lánzala.", "Estoy lista~", "Con calma, la atrapo."]
+ball_throw = ["Ahí va~", "A ver si la atrapas.", "Un pase limpio~"]
+ball_catch = ["La tengo.", "Buen lanzamiento~", "Sin problema~"]
+ball_win = ["Fue una ronda muy divertida~", "¿Hacemos otra?"]
+game_invite = ["¿Jugamos piedra, papel o tijera?", "¿Una ronda rápida para despejarnos?"]
+game_accept = ["Acepto el reto~", "No me contendré."]
+game_win = ["Parece que gané esta vez~", "Buena partida."]
+game_lose = ["Bien jugado… quiero la revancha.", "Me sorprendiste esta vez~"]
+tag_chase = ["No escaparás del relámpago~", "¡Allá voy!"]
+tag_run = ["Intenta alcanzarme~", "¡Casi!"]
+dance_off = ["Veamos si sigues mi ritmo~", "Elegancia ante todo."]
+versus = ["Concentración total.", "Esta ronda es nuestra."]
+movie = ["¿Me pasas unas palomitas?", "Qué historia tan interesante~"]

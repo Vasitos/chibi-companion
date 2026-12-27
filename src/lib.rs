@@ -8,6 +8,7 @@ pub mod extensions;
 pub mod guest_characters;
 pub mod http_client;
 pub mod i18n;
+pub mod llm;
 pub mod mini_games;
 pub mod music;
 pub mod peer_chibi;

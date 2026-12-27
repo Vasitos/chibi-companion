@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use chibi_companion::calendar::{validate_safe_https_url, CustomImportantDate};
 use chibi_companion::character::LoadedCharacter;
 use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
+use chibi_companion::llm::{self, LlmConfig, UserMemory, LLM_PRESETS};
 use chibi_companion::process::usage::{Monitor, Usage};
 use chibi_companion::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use chibi_companion::theme::ThemeId;
@@ -12,8 +14,8 @@ use chibi_companion::updater::{UpdateStatus, CURRENT_VERSION};
 use eframe::egui::{self, RichText, Slider, Ui};
 
 use crate::studio::theme_bridge::color;
-use crate::studio::widgets::{card, chip, muted, primary, section, title};
-use crate::studio::{Cx, Purpose};
+use crate::studio::widgets::{card, chip, muted, primary, section, text_field, title};
+use crate::studio::{Cx, Event, Purpose};
 
 const PRESETS: &[(PerformancePreset, &str, &str)] = &[
     (
@@ -54,6 +56,13 @@ pub struct Performance {
     volume: Option<u8>,
     monitor: Monitor,
     paused: bool,
+    /// Inline calendar form drafts (moved cleanly from right-click menu into Studio).
+    cal_url_input: String,
+    cal_date_name: String,
+    cal_date_day: String,
+    /// Optional LLM configuration draft.
+    llm_draft: LlmConfig,
+    llm_show_key: bool,
 }
 
 impl Performance {
@@ -63,6 +72,11 @@ impl Performance {
             volume: None,
             monitor: Monitor::default(),
             paused: false,
+            cal_url_input: String::new(),
+            cal_date_name: String::new(),
+            cal_date_day: String::new(),
+            llm_draft: settings.llm.clone(),
+            llm_show_key: false,
         }
     }
 
@@ -273,8 +287,11 @@ impl Performance {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                 card(&p).show(ui, |ui| language(ui, cx));
                 card(&p).show(ui, |ui| autostart_card(ui, cx));
+                card(&p).show(ui, |ui| behavior_and_window_card(ui, cx));
                 card(&p).show(ui, |ui| theme_picker(ui, cx));
                 card(&p).show(ui, |ui| action_pace(ui, cx));
+                card(&p).show(ui, |ui| self.llm_card(ui, cx));
+                card(&p).show(ui, |ui| self.calendar_card(ui, cx));
                 card(&p).show(ui, |ui| shortcuts_card(ui, cx));
                 card(&p).show(ui, |ui| self.alarm(ui, cx));
                 card(&p).show(ui, |ui| updates(ui, cx));
@@ -361,6 +378,246 @@ impl Performance {
                 .add_filter("Audio", &["wav", "mp3"]);
             cx.pick(Purpose::AlarmSound, dialog.pick_file());
         }
+    }
+
+    fn llm_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("IA y diálogos dinámicos (LLM opcional)"));
+        muted(
+            ui,
+            &p,
+            tr("Conecta un modelo local (Ollama, LM Studio) o una API externa para diálogos naturales y personalizados. Si está apagado, usa solo las frases clásicas sin tráfico de red."),
+        );
+        ui.add_space(4.0);
+
+        let mut enabled = cx.settings.llm.enabled;
+        if ui
+            .checkbox(&mut enabled, tr("Activar modelo IA (LLM)"))
+            .changed()
+        {
+            self.llm_draft.enabled = enabled;
+            cx.update_settings(|s| s.llm.enabled = enabled);
+        }
+
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.add_space(4.0);
+            muted(ui, &p, tr("Plantillas rápidas:"));
+            ui.horizontal_wrapped(|ui| {
+                for preset in LLM_PRESETS {
+                    let selected = self.llm_draft.endpoint_url.trim() == preset.endpoint_url;
+                    if chip(ui, &p, preset.label, selected, false).clicked() {
+                        self.llm_draft.endpoint_url = preset.endpoint_url.to_string();
+                        self.llm_draft.model = preset.default_model.to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            text_field(
+                ui,
+                &p,
+                tr("URL de API (OpenAI-compatible, local o HTTPS)"),
+                &mut self.llm_draft.endpoint_url,
+            );
+            text_field(ui, &p, tr("Modelo"), &mut self.llm_draft.model);
+
+            ui.label(tr("API Key (opcional — déjala vacía en modelos locales)"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.llm_draft.api_key)
+                        .password(!self.llm_show_key)
+                        .desired_width((ui.available_width() - 96.0).max(160.0)),
+                );
+                if ui
+                    .button(if self.llm_show_key {
+                        tr("Ocultar")
+                    } else {
+                        tr("Mostrar")
+                    })
+                    .clicked()
+                {
+                    self.llm_show_key = !self.llm_show_key;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to(tr("API Key gratis (OpenRouter)"), "https://openrouter.ai/keys");
+                ui.hyperlink_to(tr("API Key (Gemini AI Studio)"), "https://aistudio.google.com/apikey");
+            });
+            ui.add_space(4.0);
+            text_field(
+                ui,
+                &p,
+                tr("Personalidad extra (opcional)"),
+                &mut self.llm_draft.custom_persona,
+            );
+            ui.checkbox(
+                &mut self.llm_draft.dynamic_bubbles,
+                tr("Usar IA para los globos de diálogo al interactuar"),
+            );
+            ui.checkbox(
+                &mut self.llm_draft.learn_from_user,
+                tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
+            );
+            ui.add_space(6.0);
+
+            let dirty = self.llm_draft != cx.settings.llm;
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled_ui(dirty, |ui| primary(ui, &p, tr("Guardar IA")))
+                    .inner
+                    .clicked()
+                {
+                    match llm::validate_llm_endpoint(&self.llm_draft.endpoint_url) {
+                        Ok(norm) => {
+                            self.llm_draft.endpoint_url = norm;
+                            let saved_cfg = self.llm_draft.clone();
+                            if cx.update_settings(|s| s.llm = saved_cfg) {
+                                cx.toast(tr("Configuración de IA guardada"));
+                            }
+                        }
+                        Err(e) => cx.error(e),
+                    }
+                }
+                if ui
+                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Probar conexión")))
+                    .clicked()
+                {
+                    let cfg = self.llm_draft.clone();
+                    cx.background(tr("Probando modelo IA…"), move || {
+                        Event::LlmTested(llm::test_connection(&cfg))
+                    });
+                }
+                if ui.button(tr("Borrar memoria local")).clicked() {
+                    UserMemory::clear_file();
+                    cx.toast(tr("Memoria local de IA borrada"));
+                }
+            });
+        });
+    }
+
+    fn calendar_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Calendario y fechas importantes"));
+        let mut enabled = cx.settings.calendar_enabled;
+        if ui
+            .checkbox(&mut enabled, tr("Recordatorios activos"))
+            .changed()
+        {
+            cx.update_settings(|s| s.calendar_enabled = enabled);
+        }
+        muted(
+            ui,
+            &p,
+            tr("Vincula enlaces .ics de Google Calendar, Outlook o iCloud, o agrega fechas personales."),
+        );
+        ui.add_space(4.0);
+
+        // Existing .ics URLs
+        let mut remove_url_idx: Option<usize> = None;
+        for (i, url) in cx.settings.calendar_ics_urls.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let short: String = url.chars().take(52).collect();
+                muted(ui, &p, format!("• {short}…"));
+                if ui.small_button(tr("Quitar")).clicked() {
+                    remove_url_idx = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove_url_idx {
+            cx.update_settings(|s| {
+                if i < s.calendar_ics_urls.len() {
+                    s.calendar_ics_urls.remove(i);
+                }
+            });
+        }
+
+        text_field(ui, &p, tr("Enlace .ics (HTTPS)"), &mut self.cal_url_input);
+        ui.horizontal_wrapped(|ui| {
+            let can_add = !self.cal_url_input.trim().is_empty();
+            if ui
+                .add_enabled(can_add, egui::Button::new(tr("Agregar calendario")))
+                .clicked()
+            {
+                match validate_safe_https_url(&self.cal_url_input) {
+                    Ok(url) => {
+                        self.cal_url_input.clear();
+                        cx.update_settings(|s| {
+                            if !s.calendar_ics_urls.contains(&url) {
+                                s.calendar_ics_urls.push(url);
+                            }
+                            s.calendar_enabled = true;
+                        });
+                        cx.toast(tr("Calendario vinculado"));
+                    }
+                    Err(e) => cx.error(e),
+                }
+            }
+            ui.hyperlink_to(
+                tr("Abrir Google Calendar"),
+                "https://calendar.google.com/calendar/u/0/r/settings",
+            );
+        });
+
+        ui.add_space(6.0);
+        let mut remove_date_idx: Option<usize> = None;
+        for (i, d) in cx.settings.calendar_custom_dates.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} · {}", d.date, d.title));
+                if ui.small_button(tr("Quitar")).clicked() {
+                    remove_date_idx = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove_date_idx {
+            cx.update_settings(|s| {
+                if i < s.calendar_custom_dates.len() {
+                    s.calendar_custom_dates.remove(i);
+                }
+            });
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cal_date_name)
+                    .hint_text(tr("Evento (ej. Cumpleaños)"))
+                    .desired_width(180.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cal_date_day)
+                    .hint_text("DD/MM")
+                    .desired_width(72.0),
+            );
+            if ui.button(tr("Agregar fecha")).clicked() {
+                let name = self.cal_date_name.trim().to_string();
+                let parts: Vec<u32> = self
+                    .cal_date_day
+                    .trim()
+                    .split(['/', '-'])
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .collect();
+                if !name.is_empty()
+                    && parts.len() == 2
+                    && (1..=31).contains(&parts[0])
+                    && (1..=12).contains(&parts[1])
+                {
+                    let (day, month) = (parts[0], parts[1]);
+                    self.cal_date_name.clear();
+                    self.cal_date_day.clear();
+                    cx.update_settings(|s| {
+                        s.calendar_custom_dates.push(CustomImportantDate {
+                            date: format!("{month:02}-{day:02}"),
+                            title: name,
+                            yearly: true,
+                        });
+                        s.calendar_enabled = true;
+                    });
+                    cx.toast(tr("Fecha importante guardada"));
+                } else {
+                    cx.error(tr("Usa un nombre y fecha válida en formato DD/MM"));
+                }
+            }
+        });
     }
 
     fn limits(&mut self, ui: &mut Ui, cx: &Cx) {
@@ -491,6 +748,72 @@ fn play_alarm(cx: &Cx) {
         s.alarm_volume,
         SoundEvent::TimerDone,
     );
+}
+
+fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Comportamiento y tamaño"));
+    muted(
+        ui,
+        &p,
+        tr("Controles de escritorio y detecciones automáticas del chibi."),
+    );
+    ui.add_space(4.0);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Tamaño"));
+        for (label, px) in [
+            (tr("Pequeña (145 px)"), 145),
+            (tr("Mediana (190 px)"), 190),
+            (tr("Grande (235 px)"), 235),
+            (tr("Extra grande (285 px)"), 285),
+        ] {
+            let selected = (cx.settings.size - px).abs() <= 10;
+            if chip(ui, &p, label, selected, false).clicked() && !selected {
+                cx.update_settings(|s| s.size = px);
+            }
+        }
+    });
+    ui.add_space(6.0);
+
+    let mut auto_music = cx.settings.auto_music;
+    let mut auto_activity = cx.settings.auto_activity;
+    let mut auto_move = cx.settings.auto_move;
+    let mut always_on_top = cx.settings.always_on_top;
+    let mut gravity = cx.settings.gravity;
+    let mut show_bubbles = cx.settings.show_bubbles;
+    let mut changed = false;
+
+    changed |= ui
+        .checkbox(&mut auto_music, tr("Detectar música"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut auto_activity, tr("Detectar juegos, series y estudio"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut auto_move, tr("Movimiento automático"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut always_on_top, tr("Siempre encima"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut gravity, tr("Gravedad al borde"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut show_bubbles, tr("Mensajitos bonitos"))
+        .changed();
+
+    if changed {
+        cx.update_settings(|s| {
+            s.auto_music = auto_music;
+            s.auto_activity = auto_activity;
+            s.auto_move = auto_move;
+            s.always_on_top = always_on_top;
+            s.gravity = gravity;
+            s.show_bubbles = show_bubbles;
+        });
+    }
 }
 
 fn autostart_card(ui: &mut Ui, cx: &mut Cx) {
@@ -923,6 +1246,11 @@ mod tests {
             volume: None,
             monitor: Monitor::default(),
             paused: false,
+            cal_url_input: String::new(),
+            cal_date_name: String::new(),
+            cal_date_day: String::new(),
+            llm_draft: LlmConfig::default(),
+            llm_show_key: false,
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);

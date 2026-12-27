@@ -47,6 +47,8 @@ pub struct PeerSlot<V> {
     /// missing; never ours, which would make them look like us.
     pub character: Option<LoadedCharacter>,
     loaded_from: Option<PathBuf>,
+    /// Character ID currently held strictly in RAM as a view-only private preview.
+    ephemeral_char_id: Option<String>,
     pub view: V,
 }
 
@@ -63,6 +65,8 @@ pub struct PeerGroup<V> {
     /// Lines said in the current game.
     spoken: Vec<String>,
     guests: GuestCharacters,
+    /// Tracks `(sid, char_id, pose_key)` already requested from a friend for RAM preview.
+    requested_previews: std::collections::HashSet<(String, String, String)>,
     last_scan: Instant,
 }
 
@@ -74,6 +78,7 @@ impl<V: Default> PeerGroup<V> {
             schedule: Schedule::default(),
             spoken: Vec::new(),
             guests: GuestCharacters::new(crate::process::runtime_dir().join(".link-guests")),
+            requested_previews: std::collections::HashSet::new(),
             last_scan: Instant::now(),
         }
     }
@@ -104,6 +109,7 @@ impl<V: Default> PeerGroup<V> {
                     model,
                     character: None,
                     loaded_from: None,
+                    ephemeral_char_id: None,
                     view: V::default(),
                 });
                 self.slots.len() - 1
@@ -280,8 +286,19 @@ impl<V: Default> PeerGroup<V> {
                 self.guests.get(id, &settings.extension_repos)
             };
             let dir = entry.map(|e| e.dir.as_path());
+            // Keep an already-received in-RAM private preview intact as long as the friend
+            // is still using that same private character and it hasn't been installed locally.
+            if dir.is_none()
+                && slot
+                    .ephemeral_char_id
+                    .as_deref()
+                    .is_some_and(|eid| !id.is_empty() && eid.eq_ignore_ascii_case(id))
+            {
+                continue;
+            }
             if slot.character.is_none() || slot.loaded_from.as_deref() != dir {
                 slot.loaded_from = dir.map(Path::to_path_buf);
+                slot.ephemeral_char_id = None;
                 slot.character = Some(
                     entry
                         .and_then(|e| load_for_settings(e, settings))
@@ -290,6 +307,88 @@ impl<V: Default> PeerGroup<V> {
             }
         }
         self.guests.keep_only(&borrowed);
+        self.requested_previews
+            .retain(|(sid, _, _)| self.slots.iter().any(|s| s.model.sid == *sid));
+    }
+
+    /// Returns `(char_id, pose_key)` preview requests for online friends using a private
+    /// character that is neither installed locally nor present in the extension store.
+    pub fn collect_preview_requests(
+        &mut self,
+        available: &[CharacterEntry],
+    ) -> Vec<(String, String)> {
+        let mut reqs = Vec::new();
+        for slot in &self.slots {
+            let cid = slot.model.char_id.trim();
+            if cid.is_empty() {
+                continue;
+            }
+            let lower = cid.to_lowercase();
+            let installed = available
+                .iter()
+                .any(|c| c.id.to_lowercase() == lower || c.name.to_lowercase() == lower);
+            if installed || !self.guests.is_unavailable(cid) {
+                continue;
+            }
+            // Always request `idle` first so the friend's private chibi appears immediately.
+            let idle_k = (slot.model.sid.clone(), lower.clone(), "idle".to_string());
+            if self.requested_previews.insert(idle_k) {
+                reqs.push((cid.to_string(), "idle".to_string()));
+            }
+            let pose = slot.model.state_key.trim().to_lowercase();
+            if !pose.is_empty() && pose != "idle" && SpriteKey::from_name(&pose).is_some() {
+                let pose_k = (slot.model.sid.clone(), lower, pose.clone());
+                if self.requested_previews.insert(pose_k) {
+                    reqs.push((cid.to_string(), pose));
+                }
+            }
+        }
+        reqs
+    }
+
+    /// Applies a decrypted E2EE private sprite strictly in RAM for view-only display.
+    /// Never writes anything to disk or registers the character in `available`.
+    pub fn apply_ephemeral_preview(
+        &mut self,
+        sender_sid: &str,
+        char_id: &str,
+        pose_key: &str,
+        png_bytes: &[u8],
+        settings: &Settings,
+    ) {
+        let Some(key) = SpriteKey::from_name(pose_key) else {
+            return;
+        };
+        let Some(slot) = self.slots.iter_mut().find(|s| s.model.sid == sender_sid) else {
+            return;
+        };
+        if !slot.model.char_id.eq_ignore_ascii_case(char_id) {
+            return;
+        }
+        let max_px = settings.performance.sprite_px_cap().min(224);
+        let matches_ephemeral = slot
+            .ephemeral_char_id
+            .as_deref()
+            .is_some_and(|eid| eid.eq_ignore_ascii_case(char_id));
+        if matches_ephemeral {
+            if let Some(ch) = &slot.character {
+                ch.upsert_ephemeral_pose_bytes(key, png_bytes, max_px);
+                return;
+            }
+        }
+        if let Some(ch) = LoadedCharacter::from_ephemeral_ram(
+            char_id.to_string(),
+            slot.model.name.clone(),
+            png_bytes,
+            max_px,
+        ) {
+            if key != SpriteKey::Idle {
+                ch.upsert_ephemeral_pose_bytes(key, png_bytes, max_px);
+            }
+            slot.loaded_from = None;
+            slot.ephemeral_char_id = Some(char_id.to_string());
+            slot.character = Some(ch);
+        }
     }
 
     /// Frame interval for all chibis: ours, or faster while any friend is moving.

@@ -1,8 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use chibi_companion::{
-    calendar, character, chibi_link, config, i18n, music, peer_chibi, process, renderer, sound,
-    sprite_prep, state, theme, updater, weather,
+    calendar, character, chibi_link, config, i18n, llm, music, peer_chibi, process, renderer,
+    sound, sprite_prep, state, theme, updater, weather,
 };
 #[cfg(target_os = "windows")]
 mod dialogs;

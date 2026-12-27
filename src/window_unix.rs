@@ -36,13 +36,14 @@ use crate::platform::{create_unix_backend, UnixDisplayBackend};
 use crate::calendar::{CalendarConfig, CalendarMonitor};
 use crate::character::{
     discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
-    CharacterEntry, LoadedCharacter,
+    CharacterEntry, LoadedCharacter, SpriteKey,
 };
 use crate::chibi_link::{
     save_group_snapshot, ChibiLinkClient, GroupMessageEntry, GroupPeerSummary, GroupSnapshot,
 };
 use crate::config::{ActionPace, Settings, SettingsWatcher};
 use crate::dnd::DndController;
+use crate::llm::LlmCompanionClient;
 use crate::music::WindowsActivityDetector;
 use crate::peer_chibi::{PeerGroup, PeerSlot};
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
@@ -166,6 +167,9 @@ struct UnixApp {
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
     link: ChibiLinkClient,
+    llm: LlmCompanionClient,
+    shared_preview_char: Option<String>,
+    shared_preview_poses: std::collections::HashSet<SpriteKey>,
     settings_watcher: SettingsWatcher,
     updates: UpdateMonitor,
 
@@ -247,6 +251,9 @@ impl UnixApp {
             calendar,
             weather,
             link,
+            llm: LlmCompanionClient::new(),
+            shared_preview_char: None,
+            shared_preview_poses: std::collections::HashSet::new(),
             settings_watcher: SettingsWatcher::default(),
             updates,
             last_tick: Instant::now(),
@@ -553,8 +560,36 @@ impl UnixApp {
             self.activity = WindowsActivityDetector::start(poll, Duration::from_millis(3000));
         }
         let translate = self.model.settings.language != fresh.language;
+        let prev_size = self.model.settings.size;
+        let prev_cal = (
+            self.model.settings.calendar_enabled,
+            self.model.settings.calendar_ics_urls.clone(),
+            self.model.settings.calendar_custom_dates.clone(),
+        );
         if self.model.adopt_studio_settings(&fresh) {
             self.link.reconfigure(self.model.settings.chibi_link.clone());
+        }
+        if self.model.settings.size != prev_size {
+            let area = self.current_work_area();
+            self.model.set_size(self.model.settings.size, area);
+            let nw = self.model.window_width().max(1) as u32;
+            let nh = self.model.window_height().max(1) as u32;
+            if let Some(win) = &self.window {
+                let _ = win.request_inner_size(PhysicalSize::new(nw, nh));
+            }
+            self.menu.update_canvas(nw as f32, nh as f32);
+        }
+        let next_cal = (
+            self.model.settings.calendar_enabled,
+            self.model.settings.calendar_ics_urls.clone(),
+            self.model.settings.calendar_custom_dates.clone(),
+        );
+        if next_cal != prev_cal {
+            self.calendar.update_config(CalendarConfig {
+                ics_sources: self.model.settings.calendar_ics_urls.clone(),
+                custom_dates: self.model.settings.calendar_custom_dates.clone(),
+                enabled: self.model.settings.calendar_enabled,
+            });
         }
         if translate {
             if let Some(tray) = &self.tray {
@@ -1314,10 +1349,59 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
 
+            if let Some(reply) = self.llm.pop_reply() {
+                if !self.model.should_dnd() {
+                    let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
+                    let kind = if reply.from_user_chat {
+                        ParticleKind::Heart
+                    } else {
+                        ParticleKind::Sparkle
+                    };
+                    self.model.show_important_bubble(&reply.text, dur, kind);
+                }
+            }
+
             let act_label = self.model.current_activity_label();
             let state_key = self.model.link_state_key();
             self.link
                 .maybe_publish_presence(act_label, &self.character.id, state_key);
+
+            if self.link.is_connected() && self.model.settings.chibi_link.share_private_preview {
+                if self.shared_preview_char.as_deref() != Some(self.character.id.as_str()) {
+                    self.shared_preview_char = None;
+                    self.shared_preview_poses.clear();
+                }
+                while let Some(req) = self.link.pop_preview_request() {
+                    if req.char_id.eq_ignore_ascii_case(&self.character.id) {
+                        self.shared_preview_char = Some(self.character.id.clone());
+                        if let Some(key) = SpriteKey::from_name(&req.pose_key) {
+                            if let Some(png) = self.character.encode_pose_preview_png(key, 144) {
+                                self.link.send_private_pose_preview(
+                                    &self.character.id,
+                                    &req.pose_key,
+                                    &png,
+                                );
+                                self.shared_preview_poses.insert(key);
+                            }
+                        }
+                    }
+                }
+                if self.shared_preview_char.as_deref() == Some(self.character.id.as_str()) {
+                    if let Some(cur_key) = SpriteKey::from_name(state_key) {
+                        if self.shared_preview_poses.insert(cur_key) {
+                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 144) {
+                                self.link.send_private_pose_preview(
+                                    &self.character.id,
+                                    state_key,
+                                    &png,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else {
+                while self.link.pop_preview_request().is_some() {}
+            }
 
             // Read before the friend list: a sender is always in it by the time their event is.
             let events: Vec<_> = std::iter::from_fn(|| self.link.pop_event()).collect();
@@ -1405,6 +1489,20 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 &mut self.available_characters,
                 &self.model.settings,
             );
+            while let Some(preview) = self.link.pop_preview_image() {
+                self.peers.apply_ephemeral_preview(
+                    &preview.sender_sid,
+                    &preview.char_id,
+                    &preview.pose_key,
+                    &preview.png_bytes,
+                    &self.model.settings,
+                );
+            }
+            if self.link.is_connected() {
+                for (cid, pose) in self.peers.collect_preview_requests(&self.available_characters) {
+                    self.link.send_preview_request(&cid, &pose);
+                }
+            }
             self.peers.tick_games(
                 dt,
                 &mut self.model,

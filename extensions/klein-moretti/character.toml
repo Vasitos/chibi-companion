@@ -1,0 +1,101 @@
+name = "Klein Moretti"
+author = "Community Pack"
+version = "1.0.0"
+description = "Klein Moretti en versión chibi victoriana con sombrero de copa y bastón (Lord of the Mysteries): 28 poses completas, frases fieles a Backlund y tema Gray Fog."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[animations]
+dance = { frames = ["sprites/happy.png", "sprites/wink.png", "sprites/jump.png", "sprites/wave.png"], fps = 4.0 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/music.png", "sprites/happy.png"], fps = 3.8 }
+
+[theme]
+name = "Gray Fog Victorian"
+is_dark = true
+motif = "stars"
+animated_background = true
+icon_style = "default"
+corner_radius = 12
+particle_colors = ["#D4AF37", "#E5D3B3", "#94A3B8", "#CBD5E1"]
+bg = "#141418"
+surface = "#1F2026"
+hover = "#2C2E36"
+border = "#4B4E5C"
+text = "#F4F1EA"
+text_muted = "#B6B2A8"
+accent = "#D4AF37"
+accent_hover = "#E6C75A"
+accent_text = "#141418"
+bubble_bg = "#1B1C22"
+bubble_border = "#D4AF37"
+bubble_text = "#F4F1EA"
+
+[license]
+id = "community-fan-nc"
+name = "Fan Pack (No comercial)"
+holder = "Community Pack"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario fan-made de Klein Moretti para uso personal y no comercial dentro de Chibi Companion."
+
+[phrases]
+intro = ["Buenas tardes. ¿Todo tranquilo por aquí?", "La niebla gris está despejada hoy~", "Alabado sea El Tonto… digo, ¡hola!"]
+outro = ["Que tengas un descanso sereno.", "Nos vemos pronto, cuida tu billetera~", "Hasta la próxima reunión."]
+wave = ["Un placer acompañarte hoy.", "Recuerda descansar de vez en cuando.", "Saludos de un caballero de Backlund~"]
+happy = ["¡Hoy la adivinación salió excelente!", "Qué buena racha, casi como encontrar libras de oro~", "Me alegra mucho verte avanzar."]
+wink = ["Todo según el guion… más o menos.", "Un pequeño truco de vidente~", "Confía en mi intuición."]
+dance = ["Un vals improvisado no hace daño~", "¡Buen ritmo!", "Incluso un caballero puede celebrar~"]
+pet = ["¡E-ey, cuidado con el sombrero de copa!", "Mmm… supongo que se siente bien.", "Solo no arrugues el sombrero, por favor~"]
+drag = ["¡Cuidado! ¡Se me va a caer el bastón!", "Oye, esto no es muy elegante…", "¡Bájame suavemente, por favor!"]
+wake = ["Mmm… creo que soñé con un monóculo… ¡qué susto!", "Ya estoy despierto y alerta."]
+peek_caught = ["Solo estaba… practicando mi observación de vidente.", "No vi nada, palabra de caballero~"]
+angry = ["Hasta un caballero tiene un límite.", "¡Deja de agitarme o perderé el sombrero!", "Hmph… esto merece una queja formal."]
+pout = ["Podrías invitarme al menos un pan dulce…", "Hmph… ni una taza de té me das.", "A veces me siento ignorado…"]
+snack = ["Nada supera un buen postre de Backlund~", "Mmm… qué delicia dulce.", "Un pequeño lujo bien merecido."]
+tea = ["Té negro de Desi Bay, caliente y reconfortante~", "Una pausa con té siempre aclara la mente.", "Qué aroma tan distinguido~"]
+ball_ready = ["Lánzala, mi coordinación es excelente.", "Listo para atrapar~"]
+ball_throw = ["¡Ahí va un pase elegante!", "A ver si sigues la trayectoria~"]
+ball_catch = ["¡Atrapada sin soltar el sombrero!", "Limpio y preciso~"]
+ball_win = ["Una partida muy entretenida~", "¿Jugamos otra ronda?"]
+game_invite = ["¿Una partida rápida de piedra, papel o tijera?", "¿Probamos tu suerte hoy?"]
+game_accept = ["Acepto, pero sin usar adivinación~", "Veamos quién gana."]
+game_win = ["La fortuna me sonríe hoy~", "Buena partida, amigo."]
+game_lose = ["¡Vaya! Me ganaste limpiamente.", "Tendré que pedir revancha~"]
+tag_chase = ["¡No escaparás tan fácil!", "¡Allá voy!"]
+tag_run = ["¡Con permiso, caballero apurado!", "¡Casi me alcanzas!"]
+dance_off = ["Veamos tu estilo de baile~", "¡Que comience el espectáculo!"]
+versus = ["Concentración absoluta.", "Esta ronda será memorable."]
+movie = ["¿Palomitas y una buena historia? Me apunto~", "Qué trama tan intrigante…"]

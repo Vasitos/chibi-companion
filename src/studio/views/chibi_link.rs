@@ -150,6 +150,23 @@ impl ChibiLink {
             cx.update_settings(|s| s.chibi_link.mini_games = games);
         }
         muted(ui, &p, tr("Piedra, papel o tijera, atrapadas, duelos de baile o pelota. Si los dos juegan, escuchan música o ven algo a la vez, sus chibis también. No interrumpen mientras estudias."));
+        ui.add_space(4.0);
+        let mut share_priv = self.draft.share_private_preview;
+        if ui
+            .checkbox(
+                &mut share_priv,
+                tr("Mostrar mi chibi privado a mis amigos (solo vista en RAM)"),
+            )
+            .changed()
+        {
+            self.draft.share_private_preview = share_priv;
+            cx.update_settings(|s| s.chibi_link.share_private_preview = share_priv);
+        }
+        muted(
+            ui,
+            &p,
+            tr("Si usas un personaje privado o no publicado, tus amigos podrán verlo en su pantalla cifrado E2EE y solo en memoria RAM: nunca se guarda en disco ni pueden quedárselo."),
+        );
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
             text_field(
                 ui,
@@ -320,6 +337,7 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
         max_group_peers: draft.effective_max_peers() as u8,
         announce_peer_activity: draft.announce_peer_activity,
         mini_games: draft.mini_games,
+        share_private_preview: draft.share_private_preview,
         ..LinkConfig::default()
     };
     let nickname: String = draft.nickname.trim().chars().take(MAX_NICKNAME).collect();

@@ -1,0 +1,101 @@
+name = "Amon"
+author = "Community Pack"
+version = "1.0.0"
+description = "Amon en versión chibi con su icónico monóculo de cristal y sombrero puntiagudo (Lord of the Mysteries): 28 poses completas, frases traviesas y tema Error Teal."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[animations]
+dance = { frames = ["sprites/happy.png", "sprites/wink.png", "sprites/jump.png", "sprites/wave.png"], fps = 4.0 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/music.png", "sprites/happy.png"], fps = 3.8 }
+
+[theme]
+name = "Error Monocle Teal"
+is_dark = true
+motif = "sparkles"
+animated_background = true
+icon_style = "default"
+corner_radius = 12
+particle_colors = ["#2DD4BF", "#5EEAD4", "#94A3B8", "#0F766E"]
+bg = "#0E1416"
+surface = "#162124"
+hover = "#1F2F33"
+border = "#2E5459"
+text = "#ECFDFB"
+text_muted = "#99C2C0"
+accent = "#2DD4BF"
+accent_hover = "#5EEAD4"
+accent_text = "#0B1416"
+bubble_bg = "#131D20"
+bubble_border = "#2DD4BF"
+bubble_text = "#ECFDFB"
+
+[license]
+id = "community-fan-nc"
+name = "Fan Pack (No comercial)"
+holder = "Community Pack"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario fan-made de Amon para uso personal y no comercial dentro de Chibi Companion."
+
+[phrases]
+intro = ["Interesante… ¿no te importa si me quedo aquí?", "Hola~ Solo vine a echar un vistazo.", "Qué escritorio tan curioso tienes…"]
+outro = ["Nos volveremos a ver… tal vez antes de lo que crees~", "Hasta pronto, no pierdas de vista tu reloj.", "Qué despedida tan entretenida~"]
+wave = ["*Se ajusta el monóculo* ¿Qué tal?", "Hola, hola~ Todo normal por aquí.", "¿Necesitas un favor? Prometo no robar nada… hoy."]
+happy = ["¡Oh, esto sí que es divertido!", "Qué espectáculo tan interesante~", "Jeje, me encanta cuando pasa algo inesperado."]
+wink = ["*Se ajusta el monóculo en el ojo derecho* Interesante~", "¿Seguro que ese archivo siempre estuvo ahí?", "Solo un pequeño error inofensivo~"]
+dance = ["¡Un baile digno de mil avatares!", "Qué buen ritmo tienes~", "Jeje, esto se pone bueno~"]
+pet = ["Oh, ¿acariciarme? Qué audaz eres~", "Cuidado con el sombrero… aunque no está mal.", "Vaya, no me esperaba eso~"]
+drag = ["¡Ey! Si me agitas mucho me vas a marear los cuervos~", "¿Robándome el turno de movimiento? Qué irónico.", "Suéltame despacio, ¿quieres?"]
+wake = ["Mmm… solo estaba descansando un avatar.", "Ya volví, no te preocupes~"]
+peek_caught = ["*Ajusta el monóculo* Qué conversación tan… interesante.", "Oh, ¿me viste? Qué buen ojo tienes~"]
+angry = ["¡Oye! Con el monóculo no se juega.", "Hmph… te voy a esconder el cursor como sigas así.", "¡Basta ya, qué insolencia!"]
+pout = ["Qué aburrido… préstame un poco de atención.", "Hmph… si me ignoras me pondré a hacer travesuras.", "Mmmph…"]
+snack = ["Mmm, galleta robada sabe el doble de bien~", "No preguntes de dónde la saqué.", "Qué dulce tan rico~"]
+tea = ["Un té caliente mientras observo el tiempo pasar~", "Mmm… aroma excelente.", "Pausa merecida~"]
+ball_ready = ["Lánzala, prometo no teletransportarla~", "Estoy listo, a ver tu puntería."]
+ball_throw = ["¡Ahí va, atrápala si puedes!", "Un pase con un toque de truco~"]
+ball_catch = ["¡Mía! Qué fácil~", "Demasiado predecible, jeje."]
+ball_win = ["Qué divertido~ ¿Repetimos?", "Ganar siempre tiene su encanto."]
+game_invite = ["¿Jugamos piedra, papel o tijera? Prometo no hacer trampa~", "¿Una apuesta amistosa?"]
+game_accept = ["Acepto~ Esto será interesante.", "Veamos si logras sorprenderme."]
+game_win = ["Jeje, justo como calculé~", "Buena partida, casi me engañas."]
+game_lose = ["¡Oh! Me ganaste… impresionante.", "Qué giro tan divertido, quiero revancha~"]
+tag_chase = ["¡No puedes huir de mí~!", "¡Ya casi te atrapo!"]
+tag_run = ["¡Atrapa al avatar correcto~!", "¡Por aquí! ¡No, por allá!"]
+dance_off = ["Veamos si sigues mi ritmo~", "Esto será memorable."]
+versus = ["Que comience el juego~", "Qué momento tan emocionante."]
+movie = ["¿Palomitas y drama? Me quedo a ver~", "Mmm… yo habría hecho otro giro de trama."]
