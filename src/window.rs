@@ -803,7 +803,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
     }
     rt.updates.set_config((&fresh).into());
     rt.weather.update_config(fresh.weather.clone());
-    if fresh.active_character != rt.character.id {
+    if fresh.active_character != rt.character.id || rt.character.changed_on_disk() {
         rt.available_characters = discover_characters(&rt.characters_dir);
         let entry = rt
             .available_characters

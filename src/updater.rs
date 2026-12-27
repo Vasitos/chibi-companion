@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::character::resolve_characters_dir;
 use crate::config::Settings;
+use crate::extensions;
 use crate::http_client;
 use crate::i18n::{tr, trf};
 use crate::process::{self, spawn_reaped};
@@ -65,6 +67,12 @@ pub fn monitor_for_companion(settings: &Settings) -> UpdateMonitor {
     let installer = SelfUpdater::default();
     let tried = std::cell::RefCell::new(String::new());
     UpdateMonitor::start(settings.into(), move |status, _| {
+        if *status == UpdateStatus::Checking {
+            return;
+        }
+        if !process::is_studio_running() {
+            update_characters();
+        }
         let UpdateStatus::Available(info) = status else {
             return;
         };
@@ -77,6 +85,21 @@ pub fn monitor_for_companion(settings: &Settings) -> UpdateMonitor {
             installer.start_for_later(package, || {});
         }
     })
+}
+
+fn update_characters() {
+    let settings = Settings::load();
+    if !extensions::may_auto_update(&settings) {
+        return;
+    }
+    let Ok(catalog) = extensions::load_catalog(extensions::OFFICIAL_CATALOG_URL) else {
+        return;
+    };
+    let dir = resolve_characters_dir();
+    if !extensions::auto_update(&catalog, &dir, &settings.held_characters).is_empty() {
+        // Saving makes the pet look at its files again.
+        let _ = Settings::update(|_| {});
+    }
 }
 
 impl From<&Settings> for UpdateConfig {

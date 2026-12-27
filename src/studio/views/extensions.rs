@@ -2,7 +2,7 @@
 //! and user-added external catalogs (HTTPS URLs or local `.json` manifests),
 //! and install `.chibipack` characters with 1-click SHA-256 verification.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -10,7 +10,7 @@ use chibi_companion::calendar::days_in_month;
 use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
-    install_extension, is_newer_version, load_catalog, update_extension, ExtensionCatalog,
+    auto_update, install_extension, is_newer_version, load_catalog, update_extension, ExtensionCatalog,
     ExtensionEntry, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
@@ -35,10 +35,22 @@ enum ExtTab {
     Modules,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallKind {
+    New,
+    Update,
+    /// Back to an older version.
+    Restore,
+}
+
 enum BgMsg {
-    CatalogsLoaded(Vec<(String, Result<ExtensionCatalog, String>)>),
+    CatalogsLoaded {
+        catalogs: Vec<(String, Result<ExtensionCatalog, String>)>,
+        /// Characters that were updated without asking.
+        updated: Vec<PackMeta>,
+    },
     Installed {
-        is_update: bool,
+        kind: InstallKind,
         result: Result<PackMeta, String>,
     },
     WeatherChecked(Result<WeatherSnapshot, String>),
@@ -53,6 +65,8 @@ pub struct Extensions {
     rx: Option<Receiver<BgMsg>>,
     initialized: bool,
     pending_updates: Vec<(String, String, String)>,
+    /// Installed characters that are not as they were published.
+    edited: HashSet<String>,
     banner_dismissed: bool,
     weather_checking: bool,
     weather_preview: Option<Result<WeatherSnapshot, String>>,
@@ -71,6 +85,7 @@ impl Default for Extensions {
             rx: None,
             initialized: false,
             pending_updates: Vec::new(),
+            edited: HashSet::new(),
             banner_dismissed: false,
             weather_checking: false,
             weather_preview: None,
@@ -81,13 +96,6 @@ impl Default for Extensions {
 }
 
 impl Extensions {
-    pub fn ensure_checked(&mut self, cx: &Cx, ctx: egui::Context) {
-        if !self.initialized {
-            self.initialized = true;
-            self.refresh_catalogs(cx, ctx);
-        }
-    }
-
     pub fn pending_updates(&self) -> &[(String, String, String)] {
         &self.pending_updates
     }
@@ -100,8 +108,21 @@ impl Extensions {
         self.banner_dismissed = true;
     }
 
-    pub fn refresh_pending_updates(&mut self, characters_dir: &std::path::Path) {
-        let installed = installed_versions(characters_dir);
+    pub fn refresh_pending_updates(&mut self, characters_dir: &std::path::Path, held: &[String]) {
+        let mut installed = installed_versions(characters_dir);
+        self.edited = self
+            .catalogs
+            .iter()
+            .filter_map(|(_, res)| res.as_ref().ok())
+            .flat_map(|cat| &cat.extensions)
+            .filter(|e| !e.known_hashes.is_empty() && installed.contains_key(&e.id))
+            .filter(|e| {
+                chibipack::content_hash(&characters_dir.join(&e.id))
+                    .is_ok_and(|hash| !e.known_hashes.contains(&hash))
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        installed.retain(|id, _| !held.contains(id));
         let mut updates = Vec::new();
         for (_, res) in &self.catalogs {
             if let Ok(cat) = res {
@@ -121,7 +142,9 @@ impl Extensions {
         self.loading || self.installing_id.is_some() || !self.new_repo_input.is_empty()
     }
 
-    pub fn poll_bg(&mut self, cx: &mut Cx) {
+    /// Returns the characters whose files were replaced.
+    pub fn poll_bg(&mut self, cx: &mut Cx) -> Vec<String> {
+        let mut replaced = Vec::new();
         let mut finished = false;
         let msgs: Vec<BgMsg> = self
             .rx
@@ -130,9 +153,19 @@ impl Extensions {
             .unwrap_or_default();
         for msg in msgs {
             match msg {
-                BgMsg::CatalogsLoaded(list) => {
-                    self.catalogs = list;
-                    self.refresh_pending_updates(&cx.characters_dir);
+                BgMsg::CatalogsLoaded { catalogs, updated } => {
+                    self.catalogs = catalogs;
+                    if !updated.is_empty() {
+                        cx.gallery_dirty = true;
+                        // Saving makes the pet look at its files again.
+                        cx.update_settings(|_| {});
+                        cx.toast(match &updated[..] {
+                            [one] => trf("«{0}» actualizado a v{1}", &[&one.name, &one.version]),
+                            many => trf("{0} personajes actualizados", &[&many.len()]),
+                        });
+                        replaced.extend(updated.into_iter().map(|meta| meta.id));
+                    }
+                    self.refresh_pending_updates(&cx.characters_dir, &cx.settings.held_characters);
                     if self.pending_updates.len() == 1 {
                         let (name, cur, next) = &self.pending_updates[0];
                         cx.toast(trf(
@@ -148,21 +181,31 @@ impl Extensions {
                     self.loading = false;
                     finished = true;
                 }
-                BgMsg::Installed { is_update, result } => {
+                BgMsg::Installed { kind, result } => {
                     self.installing_id = None;
                     finished = true;
                     match result {
                         Ok(meta) => {
                             cx.gallery_dirty = true;
-                            self.refresh_pending_updates(&cx.characters_dir);
-                            if is_update {
-                                cx.toast(trf(
-                                    "«{0}» actualizado a v{1}",
-                                    &[&meta.name, &meta.version],
-                                ));
-                            } else {
-                                cx.toast(trf("«{0}» instalado desde extensiones", &[&meta.name]));
-                            }
+                            cx.update_settings(|s| {
+                                s.held_characters.retain(|id| *id != meta.id);
+                                if kind == InstallKind::Restore {
+                                    s.held_characters.push(meta.id.clone());
+                                }
+                            });
+                            self.refresh_pending_updates(
+                                &cx.characters_dir,
+                                &cx.settings.held_characters,
+                            );
+                            let text = match kind {
+                                InstallKind::New => "«{0}» instalado desde extensiones",
+                                InstallKind::Update => "«{0}» actualizado a v{1}",
+                                InstallKind::Restore => {
+                                    "«{0}» volvió a la v{1} y se quedará ahí hasta que pulses Actualizar"
+                                }
+                            };
+                            cx.toast(trf(text, &[&meta.name, &meta.version]));
+                            replaced.push(meta.id);
                         }
                         Err(e) => cx.error(e),
                     }
@@ -177,12 +220,17 @@ impl Extensions {
         if finished && !self.loading && self.installing_id.is_none() && !self.weather_checking {
             self.rx = None;
         }
+        replaced
     }
 
-    fn refresh_catalogs(&mut self, cx: &Cx, ctx: egui::Context) {
+    /// With `auto`, characters with a newer official version are updated too, except the
+    /// ones it lists.
+    pub fn refresh_catalogs(&mut self, cx: &Cx, auto: Option<Vec<String>>, ctx: egui::Context) {
         if self.loading || self.installing_id.is_some() {
             return;
         }
+        self.initialized = true;
+        let characters_dir = cx.characters_dir.clone();
         let mut sources = vec![OFFICIAL_CATALOG_URL.to_string()];
         for repo in &cx.settings.extension_repos {
             let trimmed = repo.trim();
@@ -199,7 +247,15 @@ impl Extensions {
                 let res = load_catalog(&src);
                 results.push((src, res));
             }
-            let _ = tx.send(BgMsg::CatalogsLoaded(results));
+            // The official catalog always goes first.
+            let updated = match (&auto, results.first()) {
+                (Some(held), Some((_, Ok(official)))) => auto_update(official, &characters_dir, held),
+                _ => Vec::new(),
+            };
+            let _ = tx.send(BgMsg::CatalogsLoaded {
+                catalogs: results,
+                updated,
+            });
             ctx.request_repaint();
         });
     }
@@ -208,7 +264,7 @@ impl Extensions {
         &mut self,
         entry: ExtensionEntry,
         characters_dir: PathBuf,
-        is_update: bool,
+        kind: InstallKind,
         ctx: egui::Context,
     ) {
         if self.installing_id.is_some() {
@@ -219,20 +275,18 @@ impl Extensions {
         self.rx = Some(rx);
         self.installing_id = Some(id.clone());
         std::thread::spawn(move || {
-            let result = if is_update {
-                update_extension(&entry, &characters_dir)
-            } else {
-                install_extension(&entry, &characters_dir)
+            let result = match kind {
+                InstallKind::New => install_extension(&entry, &characters_dir),
+                _ => update_extension(&entry, &characters_dir),
             };
-            let _ = tx.send(BgMsg::Installed { is_update, result });
+            let _ = tx.send(BgMsg::Installed { kind, result });
             ctx.request_repaint();
         });
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if !self.initialized {
-            self.initialized = true;
-            self.refresh_catalogs(cx, ui.ctx().clone());
+            self.refresh_catalogs(cx, None, ui.ctx().clone());
         }
 
         let p = cx.palette();
@@ -256,7 +310,7 @@ impl Extensions {
                             .add_enabled(!busy, egui::Button::new(tr("Actualizar catálogo")))
                             .clicked()
                         {
-                            self.refresh_catalogs(cx, ui.ctx().clone());
+                            self.refresh_catalogs(cx, None, ui.ctx().clone());
                         }
                         if ui
                             .add_enabled(
@@ -398,7 +452,7 @@ impl Extensions {
                             }) {
                                 self.new_repo_input.clear();
                                 cx.toast(tr("Fuente agregada"));
-                                self.refresh_catalogs(cx, ui.ctx().clone());
+                                self.refresh_catalogs(cx, None, ui.ctx().clone());
                             }
                         }
                     });
@@ -419,7 +473,7 @@ impl Extensions {
                                     s.extension_repos.remove(idx);
                                 }
                             }) {
-                                self.refresh_catalogs(cx, ui.ctx().clone());
+                                self.refresh_catalogs(cx, None, ui.ctx().clone());
                             }
                         }
                     }
@@ -434,7 +488,7 @@ impl Extensions {
                     return;
                 }
 
-                let mut to_install: Option<(ExtensionEntry, bool)> = None;
+                let mut to_install: Option<(ExtensionEntry, InstallKind)> = None;
                 for (source, result) in &self.catalogs {
                     card(&p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -585,15 +639,27 @@ impl Extensions {
                                                             .inner
                                                             .clicked()
                                                         {
-                                                            to_install = Some((ext.clone(), true));
+                                                            to_install = Some((ext.clone(), InstallKind::Update));
+                                                        }
+                                                        other_versions(ui, ext, cur_ver, enabled, &mut to_install);
+                                                        if self.edited.contains(&ext.id) {
+                                                            ui.label(RichText::new(tr("Perderás tus cambios")).small().color(warning(&p)));
                                                         }
                                                     });
                                                 } else if let Some(v) = cur_ver {
-                                                    badge(
-                                                        ui,
-                                                        &trf("Instalado · v{0}", &[v]),
-                                                        success(&p),
-                                                    );
+                                                    let enabled = self.installing_id.is_none();
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                                        badge(
+                                                            ui,
+                                                            &trf("Instalado · v{0}", &[v]),
+                                                            success(&p),
+                                                        );
+                                                        other_versions(ui, ext, cur_ver, enabled, &mut to_install);
+                                                        if self.edited.contains(&ext.id) && !ext.versions.is_empty() {
+                                                            muted(ui, &p, tr("Tiene cambios tuyos"));
+                                                        }
+                                                    });
                                                 } else {
                                                     let enabled = self.installing_id.is_none();
                                                     if ui
@@ -603,7 +669,7 @@ impl Extensions {
                                                         .inner
                                                         .clicked()
                                                     {
-                                                        to_install = Some((ext.clone(), false));
+                                                        to_install = Some((ext.clone(), InstallKind::New));
                                                     }
                                                 }
                                             },
@@ -620,8 +686,8 @@ impl Extensions {
                     ui.add_space(8.0);
                 }
 
-                if let Some((ext, is_update)) = to_install {
-                    self.start_install(ext, cx.characters_dir.clone(), is_update, ui.ctx().clone());
+                if let Some((ext, kind)) = to_install {
+                    self.start_install(ext, cx.characters_dir.clone(), kind, ui.ctx().clone());
                 }
             });
     }
@@ -1101,6 +1167,34 @@ impl Extensions {
             }
         });
     }
+}
+
+/// Menu to take an installed character back to another version.
+fn other_versions(
+    ui: &mut Ui,
+    ext: &ExtensionEntry,
+    current: Option<&String>,
+    enabled: bool,
+    to_install: &mut Option<(ExtensionEntry, InstallKind)>,
+) {
+    let others: Vec<_> = ext
+        .versions
+        .iter()
+        .filter(|v| current.is_some_and(|cur| v.version != *cur))
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button(tr("Otra versión"), |ui| {
+            for old in others {
+                if ui.button(format!("v{}", old.version)).clicked() {
+                    *to_install = Some((ext.at_version(old), InstallKind::Restore));
+                    ui.close_menu();
+                }
+            }
+        });
+    });
 }
 
 fn installed_versions(characters_dir: &std::path::Path) -> HashMap<String, String> {

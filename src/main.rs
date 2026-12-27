@@ -100,6 +100,10 @@ fn main() {
         }
         let _ = config::Settings::update(|s| s.autostart_initialized = true);
     }
+    if !boot_settings.included_characters_restored {
+        character::restore_included_characters(&character::resolve_characters_dir());
+        let _ = config::Settings::update(|s| s.included_characters_restored = true);
+    }
 
     // The desktop pet runs in its own process, so it never loads the Studio's OpenGL.
     if args.iter().any(|a| a == process::COMPANION_FLAG) {

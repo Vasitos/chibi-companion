@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::calendar::validate_safe_https_url;
-use crate::chibipack::{import_chibipack, import_chibipack_replacing, PackMeta};
+use crate::character::{discover_characters, load_manifest};
+use crate::chibipack::{content_hash, import_chibipack, import_chibipack_replacing, PackMeta};
+use crate::config::Settings;
 use crate::http_client;
 use crate::i18n::{tr, trf};
 
@@ -41,6 +43,32 @@ pub struct ExtensionEntry {
     pub size_bytes: u64,
     pub sha256: String,
     pub download_url: String,
+    /// Older versions that can still be installed, newest first.
+    pub versions: Vec<ExtensionVersion>,
+    /// `content_hash` of every version ever published.
+    pub known_hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ExtensionVersion {
+    pub version: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub download_url: String,
+}
+
+impl ExtensionEntry {
+    /// The same extension as it was in an older version.
+    pub fn at_version(&self, old: &ExtensionVersion) -> Self {
+        Self {
+            version: old.version.clone(),
+            size_bytes: old.size_bytes,
+            sha256: old.sha256.clone(),
+            download_url: old.download_url.clone(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for ExtensionEntry {
@@ -60,6 +88,8 @@ impl Default for ExtensionEntry {
             size_bytes: 0,
             sha256: String::new(),
             download_url: String::new(),
+            versions: Vec::new(),
+            known_hashes: Vec::new(),
         }
     }
 }
@@ -121,13 +151,16 @@ pub fn load_catalog(source: &str) -> Result<ExtensionCatalog, String> {
     // Resolve relative local download paths against the local catalog's parent directory.
     if !trimmed.starts_with("https://") && !trimmed.starts_with("HTTPS://") {
         if let Some(base_dir) = Path::new(trimmed).parent() {
-            for entry in &mut catalog.extensions {
-                let u = entry.download_url.trim();
+            for url in catalog.extensions.iter_mut().flat_map(|entry| {
+                std::iter::once(&mut entry.download_url)
+                    .chain(entry.versions.iter_mut().map(|v| &mut v.download_url))
+            }) {
+                let u = url.trim();
                 if !u.starts_with("https://")
                     && !u.starts_with("HTTPS://")
                     && !Path::new(u).is_absolute()
                 {
-                    entry.download_url = base_dir.join(u).to_string_lossy().to_string();
+                    *url = base_dir.join(u).to_string_lossy().to_string();
                 }
             }
         }
@@ -162,6 +195,37 @@ pub fn install_extension(entry: &ExtensionEntry, characters_dir: &Path) -> Resul
 /// already-installed `.chibipack` extension in `characters_dir`.
 pub fn update_extension(entry: &ExtensionEntry, characters_dir: &Path) -> Result<PackMeta, String> {
     install_or_replace(entry, characters_dir, true)
+}
+
+/// Like the app, characters only update themselves in published builds.
+pub fn may_auto_update(settings: &Settings) -> bool {
+    crate::updater::PUBLISHED_BUILD
+        && settings.auto_check_updates
+        && settings.auto_update_characters
+}
+
+/// Updates the installed characters that have a newer version in the (official) `catalog`,
+/// and returns them. Leaves alone those in `held` and those that are not exactly as they
+/// were published, so nobody loses their own edits. What fails is tried in the next check.
+pub fn auto_update(
+    catalog: &ExtensionCatalog,
+    characters_dir: &Path,
+    held: &[String],
+) -> Vec<PackMeta> {
+    // Linux packages install into a folder only the package manager can change.
+    if tempfile::tempdir_in(characters_dir).is_err() {
+        return Vec::new();
+    }
+    discover_characters(characters_dir)
+        .iter()
+        .filter(|c| !held.contains(&c.id))
+        .filter_map(|c| {
+            let entry = catalog.extensions.iter().find(|e| e.id == c.id && e.kind == "character")?;
+            let newer = is_newer_version(&load_manifest(&c.dir, &c.id).version, &entry.version);
+            let untouched = || content_hash(&c.dir).is_ok_and(|h| entry.known_hashes.contains(&h));
+            (newer && untouched()).then(|| update_extension(entry, characters_dir).ok())?
+        })
+        .collect()
 }
 
 fn install_or_replace(
@@ -279,6 +343,7 @@ mod tests {
                 size_bytes: pack_bytes.len() as u64,
                 sha256: expected_sha,
                 download_url: "test-chibi.chibipack".into(),
+                ..Default::default()
             }],
         };
         fs::write(&catalog_path, serde_json::to_string_pretty(&catalog).unwrap()).unwrap();
@@ -320,6 +385,36 @@ mod tests {
             crate::character::load_manifest(&dest.join("test-chibi"), "test-chibi").version,
             "1.1.0"
         );
+
+        // Back to the first version, and up again on its own only when nothing holds it.
+        up_entry.versions = vec![ExtensionVersion {
+            version: "1.0".into(),
+            sha256: loaded.extensions[0].sha256.clone(),
+            download_url: pack_path.to_string_lossy().to_string(),
+            ..Default::default()
+        }];
+        let installed = dest.join("test-chibi");
+        let version = || load_manifest(&installed, "test-chibi").version;
+        update_extension(&up_entry.at_version(&up_entry.versions[0]), &dest).unwrap();
+        assert_ne!(version(), "1.1.0");
+        let mut catalog = loaded.clone();
+        catalog.extensions = vec![up_entry];
+        assert!(auto_update(&catalog, &dest, &[]).is_empty(), "unknown content");
+        catalog.extensions[0].known_hashes = vec![content_hash(&installed).unwrap()];
+        assert!(auto_update(&catalog, &dest, &["test-chibi".into()]).is_empty(), "held");
+
+        let manifest = installed.join("character.toml");
+        let original = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, format!("{original}description = \"mine\"\n")).unwrap();
+        assert!(auto_update(&catalog, &dest, &[]).is_empty(), "edited by the user");
+        fs::write(&manifest, original.replace('\n', "\r\n")).unwrap();
+        let before = crate::character::load_character(&discover_characters(&dest)[0]).unwrap();
+        assert!(!before.changed_on_disk());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(auto_update(&catalog, &dest, &[]).len(), 1);
+        assert_eq!(version(), "1.1.0");
+        assert!(before.changed_on_disk());
+        assert!(auto_update(&catalog, &dest, &[]).is_empty(), "already up to date");
 
         let _ = fs::remove_dir_all(&root);
     }

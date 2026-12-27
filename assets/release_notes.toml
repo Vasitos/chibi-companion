@@ -5,32 +5,29 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "En Chibi Link los chibis juegan a pasarse la pelota: elige «Lanzar pelotita» y tu amigo corre a su sitio para atraparla y devolverla. En grupo, le toca a cada uno, y cada personaje tiene sus propias frases.",
-  "Nuevos minijuegos entre chibis: piedra, papel o tijera, atrapadas y duelo de baile, de vez en cuando y sin que hagas nada. Si tú y tu amigo están jugando, oyendo música o viendo algo a la vez, sus chibis también. Se apagan en Chibi Link.",
-  "La app ahora se actualiza sola: descarga y verifica la nueva versión en segundo plano, y la usa la próxima vez que la abras. Si no quieres esperar, pulsa «Reiniciar ahora» en Chibi Studio.",
-  "¿Prefieres decidir tú? Apaga «Instalar actualizaciones automáticamente» en Ajustes, sección Actualizaciones.",
-  "«Liberar memoria al minimizar» ahora viene activada: al minimizar Studio se libera su RAM y tu chibi sigue en pantalla. Puedes apagarla en Rendimiento.",
-  "DRX Akali ya no viene incluida: ahora se instala gratis desde Extensiones."
+  "Los personajes de Extensiones ahora se actualizan solos: se revisan al mismo tiempo que la app y se descargan verificados en segundo plano.",
+  "¿Te gustaba más como estaba? En Extensiones, pulsa «Otra versión» para volver a una anterior. Se queda ahí hasta que pulses «Actualizar».",
+  "Los personajes que hayas editado no se tocan, y verás un aviso antes de reemplazarlos a mano.",
+  "Todo se puede apagar en Ajustes, sección Actualizaciones: la búsqueda, la app o solo los personajes.",
+  "¿Te faltaban Rias o Reizon? Vienen incluidos con la app: si tu copia no los tenía, aparecerán solos en la Galería."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "In Chibi Link, chibis now play catch: choose \"Toss ball\" and your friend runs into place to catch it and throw it back. In a group, everyone gets a turn, and each character has its own lines.",
-  "New mini games between chibis: rock paper scissors, tag and dance-offs, now and then and all by themselves. If you and your friend are both gaming, listening to music or watching something, your chibis join in. Turn them off in Chibi Link.",
-  "The app now updates itself: it downloads and verifies the new version in the background, and uses it the next time you open it. If you would rather not wait, press \"Restart now\" in Chibi Studio.",
-  "Prefer to decide yourself? Turn off \"Install updates automatically\" in Settings, under Updates.",
-  "\"Free memory when minimized\" is now on by default: minimizing Studio frees its RAM while your chibi stays on screen. You can turn it off in Performance.",
-  "DRX Akali is no longer bundled: install her for free from Extensions."
+  "Characters from Extensions now update themselves: they are checked at the same time as the app, then downloaded and verified in the background.",
+  "Liked it better before? In Extensions, press \"Other version\" to go back to an older one. It stays there until you press \"Update\".",
+  "Characters you edited are left alone, and you will see a warning before replacing them by hand.",
+  "You can turn it all off in Settings, under Updates: the checks, the app or just the characters.",
+  "Missing Rias or Reizon? They come with the app: if your copy did not have them, they will show up in the Gallery on their own."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "Chibi Link で、ちび同士がキャッチボールをするようになりました。「ボールを投げる」を選ぶと、友だちのちびが位置について受け取り、投げ返します。グループなら順番に回り、キャラクターごとに専用のセリフがあります。",
-  "ちび同士の新しいミニゲーム：じゃんけん、鬼ごっこ、ダンス対決をときどき自分たちで始めます。友だちと同時にゲーム・音楽・動画を楽しんでいると、ちびたちも一緒に遊びます。Chibi Link でオフにできます。",
-  "アプリが自動で更新されるようになりました。新しいバージョンをバックグラウンドでダウンロード・検証し、次回開いたときに使います。すぐに使いたいときは、Chibi Studio の「今すぐ再起動」を押してください。",
-  "自分で決めたいときは、設定の「アップデート」にある「アップデートを自動でインストールする」をオフにしてください。",
-  "「最小化時にメモリを解放」が初期設定でオンになりました。Studio を最小化すると RAM を解放し、ちびは画面に残ります。「パフォーマンス」でオフにできます。",
-  "DRX Akali は同梱されなくなりました。「拡張機能」から無料でインストールできます。"
+  "「拡張機能」のキャラクターが自動で更新されるようになりました。アプリと同時に確認し、バックグラウンドでダウンロード・検証します。",
+  "前のほうがよかったときは、「拡張機能」の「別のバージョン」から以前のバージョンに戻せます。「更新」を押すまでそのままです。",
+  "編集したキャラクターは変更しません。手動で置き換えるときは、その前に警告が表示されます。",
+  "設定の「アップデート」で、確認・アプリ・キャラクターをそれぞれオフにできます。",
+  "Rias や Reizon がいませんでしたか？アプリに付属するキャラクターなので、足りない場合は自動でギャラリーに追加されます。"
 ]

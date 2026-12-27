@@ -563,7 +563,7 @@ impl UnixApp {
         }
         self.updates.set_config((&fresh).into());
         self.weather.update_config(fresh.weather.clone());
-        if fresh.active_character != self.character.id {
+        if fresh.active_character != self.character.id || self.character.changed_on_disk() {
             self.available_characters = discover_characters(&resolve_characters_dir());
             self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
         } else {

@@ -26,6 +26,7 @@
 - `src/studio/`: `eframe`/`egui` desktop app (`views/{gallery,editor,creator,performance}.rs`, `tray.rs`, `file_icon.rs`, `preview.rs`, `theme_bridge.rs`).
 - `src/chibipack.rs`: `.chibipack` ZIP format (max 64 files / 32 MiB, anti zip-slip, image validation, SHA-256 verification in memory).
 - `src/updater.rs` + `src/updater/install.rs`: GitHub Releases polling, smart routing (active chibi vs OS notification), and 1-click SHA-256 verified self-updater.
+- `src/extensions.rs`: extension catalogs, verified installs, older versions and character auto-update. It runs on every check of the `UpdateMonitor`, only replaces packs whose `content_hash` was published (never the user's edits) and skips `held_characters`.
 - `docs/web/`: zero-dependency static showcase website (`index.html`, `css/`, `js/{app,chibi,characters,i18n,release,states,toml}.js`, `tests/check.mjs`).
 
 ## Hard Invariants (Do Not Break)
@@ -61,6 +62,7 @@ This repo uses **Conventional Commits** for automatic **Semantic Release** in `.
 - **Never manually bump `Cargo.toml` version** for releases — `release.yml` computes the next SemVer from commits since the last `v*` tag and injects it into `Cargo.toml` during each build job.
 - **`pages.yml`** only runs when `docs/web/**` changes or after a successful release (to regenerate `docs/web/releases.json`).
 - **`extensions.yml`** publishes `extensions/**` packs to the rolling `extensions-catalog` release (`--latest=false`, ~15 s, zero Rust builds). Commits that only touch `extensions/**` skip `ci.yml` and `release.yml` so new/updated packs never bump the app version.
+- **Included characters** are `mochi-cat`, `reizon`, `rias` and `sunny-star`: they ship inside the app and stay there. Never move or remove one unless the owner names it.
 
 ## Verification Commands
 

@@ -823,6 +823,7 @@ export const STRINGS = {
       'doc-actualizaciones': `<h3>Automatic updates</h3>
         <p>The app checks for new versions on startup and every 6 hours (configurable). When an update is ready, your active chibi tells you—or you get a native OS notification if she is hidden.</p>
         <h4>Automatic installation</h4><p>On by default: the new version is downloaded and verified in the background and used the next time you open the app. Turn it off in <b>Settings → Updates</b>.</p>
+        <h4>Characters</h4><p>Characters from Extensions are checked at the same time and update themselves, except the ones you edited; you can turn this off in the same place. <b>Extensions → Other version</b> takes a character back to an older version, and it stays there until you press <b>Update</b>.</p>
         <h4>Update now</h4><p>Downloads the release, verifies its SHA-256 against <code>SHA256SUMS.txt</code>, swaps the executable safely, and restarts Studio while keeping all your characters and settings intact.</p>
         <h4>Linux packages</h4><p>If installed via <code>.deb</code>, <code>.rpm</code>, or <code>pacman</code>, download the updated package and install it with your package manager.</p>`,
       'doc-link': `<h3>Chibi Link</h3>
@@ -1240,6 +1241,7 @@ export const STRINGS = {
       'doc-actualizaciones': `<h3>自動アップデート</h3>
         <p>起動時と6時間ごとに新バージョンを確認します（変更・無効化可能）。更新があると画面上のちびキャラが知らせてくれ、非表示時はOS通知が届きます。</p>
         <h4>自動インストール</h4><p>初期設定でオンです。新バージョンをバックグラウンドでダウンロード・検証し、次回アプリを開いたときに使います。<b>設定 → アップデート</b>でオフにできます。</p>
+        <h4>キャラクター</h4><p>「拡張機能」のキャラクターは同じタイミングで確認し、自動で更新します（編集したものは除く）。同じ場所でオフにできます。<b>拡張機能 → 別のバージョン</b>で以前のバージョンに戻せます。<b>更新</b>を押すまでそのままです。</p>
         <h4>今すぐ更新</h4><p>パッケージをダウンロードし <code>SHA256SUMS.txt</code> で検証後、設定やキャラを保持したまま安全に置き換えて再起動します。</p>
         <h4>Linux パッケージ</h4><p><code>.deb</code>・<code>.rpm</code>・<code>pacman</code> で導入した場合は、新しいパッケージを取得してパッケージマネージャから更新します。</p>`,
       'doc-link': `<h3>Chibi Link</h3>

@@ -140,6 +140,14 @@ impl Editor {
         Ok(())
     }
 
+    /// Shows the new files of a character that was just updated; unsaved changes win.
+    pub fn reload_replaced(&mut self, ids: &[String]) {
+        let entry = self.doc.as_ref().map(|doc| doc.entry.clone());
+        if let Some(entry) = entry.filter(|e| ids.contains(&e.id)) {
+            let _ = self.open(entry);
+        }
+    }
+
     pub fn character_id(&self) -> Option<&str> {
         self.doc.as_ref().map(|doc| doc.entry.id.as_str())
     }

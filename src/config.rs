@@ -284,6 +284,10 @@ pub struct Settings {
     pub auto_check_updates: bool,
     /// Applied the next time the app starts. Needs `auto_check_updates`.
     pub auto_install_updates: bool,
+    /// Checked together with the app. Needs `auto_check_updates`.
+    pub auto_update_characters: bool,
+    /// Characters the user took back to an older version: they stay there until updated by hand.
+    pub held_characters: Vec<String>,
     pub update_check_hours: u32,
     pub dismissed_update_version: String,
     pub language: Language,
@@ -317,6 +321,8 @@ pub struct Settings {
     pub start_with_os: bool,
     /// Tracks whether the default autostart setting has been applied once to the OS.
     pub autostart_initialized: bool,
+    /// The included characters this copy never got were added (`restore_included_characters`).
+    pub included_characters_restored: bool,
 }
 
 impl Default for Settings {
@@ -349,6 +355,8 @@ impl Default for Settings {
             release_studio_on_minimize: true,
             auto_check_updates: true,
             auto_install_updates: true,
+            auto_update_characters: true,
+            held_characters: Vec::new(),
             update_check_hours: 6,
             dismissed_update_version: String::new(),
             language: Language::Auto,
@@ -367,6 +375,7 @@ impl Default for Settings {
             tour_done: false,
             start_with_os: true,
             autostart_initialized: false,
+            included_characters_restored: false,
         }
     }
 }
@@ -468,6 +477,8 @@ impl Settings {
         self.chibi_link = fresh.chibi_link.clone();
         self.auto_check_updates = fresh.auto_check_updates;
         self.auto_install_updates = fresh.auto_install_updates;
+        self.auto_update_characters = fresh.auto_update_characters;
+        self.held_characters = fresh.held_characters.clone();
         self.update_check_hours = fresh.update_check_hours;
         self.dismissed_update_version = fresh.dismissed_update_version.clone();
         self.language = fresh.language;
@@ -478,6 +489,7 @@ impl Settings {
         self.tour_done = fresh.tour_done;
         self.start_with_os = fresh.start_with_os;
         self.autostart_initialized = fresh.autostart_initialized;
+        self.included_characters_restored = fresh.included_characters_restored;
     }
 
     /// True for new installs or users who just updated and still have the default nickname.
@@ -609,7 +621,8 @@ mod tests {
             serde_json::from_str(r#"{"release_studio_on_minimize":false}"#).unwrap();
         assert!(old.release_studio_on_minimize);
         assert!(cfg.auto_check_updates && cfg.update_check_hours == 6);
-        assert!(cfg.auto_install_updates);
+        assert!(cfg.auto_install_updates && cfg.auto_update_characters);
+        assert!(cfg.held_characters.is_empty());
         assert_eq!(cfg.language, Language::Auto);
         assert!(cfg.last_seen_version.is_empty());
         let saved = serde_json::to_string(&Settings {

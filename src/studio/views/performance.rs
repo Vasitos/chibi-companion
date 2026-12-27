@@ -771,6 +771,7 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
     section(ui, tr("Actualizaciones"));
     let mut enabled = cx.settings.auto_check_updates;
     let mut install = cx.settings.auto_install_updates;
+    let mut characters = cx.settings.auto_update_characters;
     let mut hours = cx.settings.update_check_hours.clamp(1, 168);
     let mut changed = ui
         .checkbox(&mut enabled, tr("Buscar actualizaciones automáticamente"))
@@ -791,10 +792,17 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
     });
     let p = cx.palette();
     muted(ui, &p, tr("Se descargan y verifican en segundo plano. La nueva versión se usa la próxima vez que abras la app."));
+    ui.add_enabled_ui(enabled, |ui| {
+        changed |= ui
+            .checkbox(&mut characters, tr("Actualizar personajes automáticamente"))
+            .changed();
+    });
+    muted(ui, &p, tr("Se revisan junto con la app. No se tocan los personajes que editaste ni los que regresaste a una versión anterior."));
     if changed {
         cx.update_settings(|s| {
             s.auto_check_updates = enabled;
             s.auto_install_updates = install;
+            s.auto_update_characters = characters;
             s.update_check_hours = hours;
         });
     }

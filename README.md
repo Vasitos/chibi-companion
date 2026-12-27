@@ -68,6 +68,8 @@ Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, 
 ### Actualizaciones
 La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. De fábrica, la nueva versión se descarga y verifica en segundo plano y se usa la próxima vez que abras la app; puedes desactivarlo en **Ajustes → Actualizaciones**. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza el ejecutable y reinicia la app, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
 
+Los personajes de Extensiones se revisan en ese mismo momento y se actualizan solos, salvo los que editaste; se apaga en el mismo sitio. En **Extensiones → Otra versión** puedes volver a una versión anterior: el personaje se queda ahí hasta que pulses **Actualizar**.
+
 ---
 
 ## Optimización de recursos (benchmarks reales `--release`)

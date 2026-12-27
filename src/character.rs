@@ -712,9 +712,21 @@ pub struct LoadedCharacter {
     sprite_paths: HashMap<SpriteKey, PathBuf>,
     animations: HashMap<SpriteKey, LoadedAnimation>,
     cache: RefCell<SpriteCache>,
+    /// Time of `character.toml` when it was loaded.
+    modified: Option<std::time::SystemTime>,
+}
+
+fn manifest_time(dir: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(dir.join("character.toml")).and_then(|m| m.modified()).ok()
 }
 
 impl LoadedCharacter {
+    /// True once the pack was updated, taken back to another version or edited.
+    pub fn changed_on_disk(&self) -> bool {
+        let now = manifest_time(&self.dir);
+        now.is_some() && now != self.modified
+    }
+
     pub fn clear_cached_poses(&self) {
         self.cache.borrow_mut().entries.clear();
     }
@@ -993,6 +1005,22 @@ pub fn extract_bundled_character(id: &str, dir: &Path) -> bool {
     found
 }
 
+/// Adds the included characters that are missing. Portable versions before 3.13 only came
+/// with two, and app updates never touch that folder. Runs once per install, so a character
+/// removed later stays removed.
+pub fn restore_included_characters(characters_dir: &Path) {
+    let ids: std::collections::BTreeSet<&str> = EMBEDDED_DEFAULT_FILES
+        .iter()
+        .filter_map(|(rel, _)| rel.split('/').next())
+        .collect();
+    for id in ids {
+        let dir = characters_dir.join(id);
+        if !dir.exists() && !extract_bundled_character(id, characters_dir) {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 pub fn resolve_characters_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -1222,6 +1250,7 @@ fn load_at_size(entry: &CharacterEntry, manifest: CharacterManifest, initial_tar
             idle: idle_pm,
             entries: HashMap::new(),
         }),
+        modified: manifest_time(&entry.dir),
     })
 }
 
@@ -1273,6 +1302,7 @@ pub fn fallback_builtin_character() -> LoadedCharacter {
             idle: pm,
             entries: HashMap::new(),
         }),
+        modified: None,
     }
 }
 
@@ -1628,6 +1658,28 @@ intro = ["Hello!"]
             }
         }
         assert_eq!(old_pack("someone-else"), generic);
+    }
+
+    #[test]
+    fn included_characters_come_with_the_app_and_missing_ones_are_added() {
+        let included = ["mochi-cat", "reizon", "rias", "sunny-star"];
+        let root = tempfile::tempdir().unwrap();
+        let ids = || {
+            let found = discover_characters(root.path());
+            let mut ids: Vec<_> = found.into_iter().map(|c| c.id).collect();
+            ids.sort();
+            ids
+        };
+        ensure_default_characters(root.path());
+        assert_eq!(ids(), included, "only DRX Akali moved to the extensions");
+
+        fs::remove_dir_all(root.path().join("rias")).unwrap();
+        fs::remove_dir_all(root.path().join("reizon")).unwrap();
+        let mine = root.path().join("mochi-cat/character.toml");
+        fs::write(&mine, "name = \"Mi Mochi\"\n").unwrap();
+        restore_included_characters(root.path());
+        assert_eq!(ids(), included);
+        assert_eq!(fs::read_to_string(mine).unwrap(), "name = \"Mi Mochi\"\n");
     }
 
     #[test]

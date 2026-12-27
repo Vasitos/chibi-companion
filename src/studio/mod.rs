@@ -20,6 +20,7 @@ use chibi_companion::character::{
 };
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::config::{write_atomic, Settings};
+use chibi_companion::extensions::may_auto_update;
 use chibi_companion::i18n::{self, tr, trf};
 use chibi_companion::process::{self, StudioInstance};
 use chibi_companion::release_notes::{is_news, release_notes};
@@ -48,6 +49,8 @@ pub enum Event {
     Quit(TcpStream),
     /// Repaint only; the state is read from the update monitor and installer.
     UpdateStatus,
+    /// The app is looking for updates, so the characters do too.
+    CheckExtensions,
     Picked(Purpose, Option<PathBuf>),
     Imported(Result<PackMeta, String>),
     /// The companion was launched; holds the text to show.
@@ -524,7 +527,10 @@ impl StudioApp {
         }
         let updates = {
             let remote = remote.clone();
-            UpdateMonitor::start((&settings).into(), move |_, fresh| {
+            UpdateMonitor::start((&settings).into(), move |status, fresh| {
+                if *status == UpdateStatus::Checking {
+                    remote.send(Event::CheckExtensions);
+                }
                 if let Some(info) = fresh {
                     let dismissed = Settings::load().dismissed_update_version;
                     let running = process::is_companion_running();
@@ -614,7 +620,10 @@ impl StudioApp {
 
     fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
         let cx = &mut self.cx;
-        if !matches!(event, Event::Show | Event::Quit(_) | Event::UpdateStatus) {
+        if !matches!(
+            event,
+            Event::Show | Event::Quit(_) | Event::UpdateStatus | Event::CheckExtensions
+        ) {
             cx.busy = None;
         }
         match event {
@@ -628,6 +637,16 @@ impl StudioApp {
             }
             Event::Quit(stream) => self.request_leave(ctx, Leave::Quit(stream)),
             Event::UpdateStatus | Event::Picked(_, None) => {}
+            Event::CheckExtensions => {
+                let auto = may_auto_update(&cx.settings).then(|| {
+                    let mut held = cx.settings.held_characters.clone();
+                    if self.editor.has_unsaved_changes() {
+                        held.extend(self.editor.character_id().map(str::to_owned));
+                    }
+                    held
+                });
+                self.extensions.refresh_catalogs(cx, auto, ctx.clone());
+            }
             Event::Picked(purpose, Some(path)) => self.picked(purpose, path),
             Event::Imported(Ok(meta)) => {
                 cx.gallery_dirty = true;
@@ -1528,8 +1547,8 @@ impl eframe::App for StudioApp {
         while let Ok(event) = self.events.try_recv() {
             self.handle_event(ctx, event);
         }
-        self.extensions.ensure_checked(&self.cx, ctx.clone());
-        self.extensions.poll_bg(&mut self.cx);
+        let replaced = self.extensions.poll_bg(&mut self.cx);
+        self.editor.reload_replaced(&replaced);
         self.auto_install();
         self.finish_update(ctx);
         if !self.force_quit && ctx.input(|i| i.viewport().close_requested()) {
@@ -1564,7 +1583,7 @@ impl eframe::App for StudioApp {
             self.gallery.refresh(&self.cx.characters_dir);
             self.cx.refresh_character_theme();
             self.extensions
-                .refresh_pending_updates(&self.cx.characters_dir);
+                .refresh_pending_updates(&self.cx.characters_dir, &self.cx.settings.held_characters);
         }
 
         self.sidebar(ctx);

@@ -40,22 +40,15 @@ pub struct PackMeta {
 /// Archive path -> contents, sorted so the digest does not depend on ZIP order.
 type PackFiles = BTreeMap<String, Vec<u8>>;
 
-/// Writes the pack in `char_dir` to `out_path`. Images outside `sprites/` and other
-/// file types are left out.
-pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, String> {
-    let id = char_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    validate_id(id)?;
+/// Every file of the pack in `char_dir` by its name inside the archive.
+fn pack_paths(char_dir: &Path) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
     let mut paths = BTreeMap::new();
-    paths.insert(MANIFEST.to_owned(), Some(char_dir.join(MANIFEST)));
-    paths.insert(ICON.to_owned(), None);
+    paths.insert(MANIFEST.to_owned(), char_dir.join(MANIFEST));
     let mut add_path = |name, path| -> Result<(), String> {
-        if paths.len() + 2 > MAX_ENTRIES {
+        if paths.len() + 3 > MAX_ENTRIES {
             return Err(trf("Demasiados archivos (máximo {0})", &[&MAX_ENTRIES]));
         }
-        paths.insert(name, Some(path));
+        paths.insert(name, path);
         Ok(())
     };
 
@@ -106,6 +99,36 @@ pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, St
             }
         }
     }
+    Ok(paths)
+}
+
+/// Digest of an installed character. The catalog publishes the ones of every version, which
+/// tells an untouched character from one the user edited. Same as `content_hash` in
+/// `build_catalog.py` of chibi-extensions.
+pub fn content_hash(char_dir: &Path) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    for (name, path) in pack_paths(char_dir)? {
+        let mut bytes = fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+        if name == MANIFEST {
+            // Windows builds may have unpacked it with other line endings.
+            bytes.retain(|b| *b != b'\r');
+        }
+        hash_entry(&mut hash, &name, &bytes);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Writes the pack in `char_dir` to `out_path`. Images outside `sprites/` and other
+/// file types are left out.
+pub fn export_chibipack(char_dir: &Path, out_path: &Path) -> Result<PackMeta, String> {
+    let id = char_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    validate_id(id)?;
+    let mut paths: BTreeMap<_, _> =
+        pack_paths(char_dir)?.into_iter().map(|(name, path)| (name, Some(path))).collect();
+    paths.insert(ICON.to_owned(), None);
 
     if !paths.contains_key(IDLE) {
         return Err(tr("Falta el sprite obligatorio sprites/idle.png").to_string());
