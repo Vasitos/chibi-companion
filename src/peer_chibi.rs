@@ -65,8 +65,9 @@ pub struct PeerGroup<V> {
     /// Lines said in the current game.
     spoken: Vec<String>,
     guests: GuestCharacters,
-    /// Tracks `(sid, char_id, pose_key)` already requested from a friend for RAM preview.
-    requested_previews: std::collections::HashSet<(String, String, String)>,
+    /// Tracks `(sid, char_id, pose_key)` last requested for RAM preview so dropped or late-enabled
+    /// private previews automatically retry every 20 seconds until received.
+    requested_previews: std::collections::HashMap<(String, String, String), Instant>,
     last_scan: Instant,
 }
 
@@ -78,7 +79,7 @@ impl<V: Default> PeerGroup<V> {
             schedule: Schedule::default(),
             spoken: Vec::new(),
             guests: GuestCharacters::new(crate::process::runtime_dir().join(".link-guests")),
-            requested_previews: std::collections::HashSet::new(),
+            requested_previews: std::collections::HashMap::new(),
             last_scan: Instant::now(),
         }
     }
@@ -308,15 +309,17 @@ impl<V: Default> PeerGroup<V> {
         }
         self.guests.keep_only(&borrowed);
         self.requested_previews
-            .retain(|(sid, _, _)| self.slots.iter().any(|s| s.model.sid == *sid));
+            .retain(|(sid, _, _), _| self.slots.iter().any(|s| s.model.sid == *sid));
     }
 
     /// Returns `(char_id, pose_key)` preview requests for online friends using a private
     /// character that is neither installed locally nor present in the extension store.
+    /// Retries every 20s while the pose is still missing (handles packet loss or late opt-in).
     pub fn collect_preview_requests(
         &mut self,
         available: &[CharacterEntry],
     ) -> Vec<(String, String)> {
+        const RETRY_INTERVAL: Duration = Duration::from_secs(20);
         let mut reqs = Vec::new();
         for slot in &self.slots {
             let cid = slot.model.char_id.trim();
@@ -330,16 +333,43 @@ impl<V: Default> PeerGroup<V> {
             if installed || !self.guests.is_unavailable(cid) {
                 continue;
             }
+            let has_pose = |k: SpriteKey| {
+                slot.ephemeral_char_id
+                    .as_deref()
+                    .is_some_and(|eid| eid.eq_ignore_ascii_case(cid))
+                    && slot
+                        .character
+                        .as_ref()
+                        .is_some_and(|ch| ch.has_ephemeral_pose(k))
+            };
             // Always request `idle` first so the friend's private chibi appears immediately.
-            let idle_k = (slot.model.sid.clone(), lower.clone(), "idle".to_string());
-            if self.requested_previews.insert(idle_k) {
-                reqs.push((cid.to_string(), "idle".to_string()));
+            if !has_pose(SpriteKey::Idle) {
+                let idle_k = (slot.model.sid.clone(), lower.clone(), "idle".to_string());
+                let due = self
+                    .requested_previews
+                    .get(&idle_k)
+                    .map(|t| t.elapsed() >= RETRY_INTERVAL)
+                    .unwrap_or(true);
+                if due {
+                    self.requested_previews.insert(idle_k, Instant::now());
+                    reqs.push((cid.to_string(), "idle".to_string()));
+                }
             }
             let pose = slot.model.state_key.trim().to_lowercase();
-            if !pose.is_empty() && pose != "idle" && SpriteKey::from_name(&pose).is_some() {
-                let pose_k = (slot.model.sid.clone(), lower, pose.clone());
-                if self.requested_previews.insert(pose_k) {
-                    reqs.push((cid.to_string(), pose));
+            if !pose.is_empty() && pose != "idle" {
+                if let Some(key) = SpriteKey::from_name(&pose) {
+                    if !has_pose(key) {
+                        let pose_k = (slot.model.sid.clone(), lower, pose.clone());
+                        let due = self
+                            .requested_previews
+                            .get(&pose_k)
+                            .map(|t| t.elapsed() >= RETRY_INTERVAL)
+                            .unwrap_or(true);
+                        if due {
+                            self.requested_previews.insert(pose_k, Instant::now());
+                            reqs.push((cid.to_string(), pose));
+                        }
+                    }
                 }
             }
         }

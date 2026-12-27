@@ -783,7 +783,18 @@ impl LoadedCharacter {
         true
     }
 
-    /// Encodes a compact display-only PNG (capped to `max_px`, default 144 px) of `key`
+    /// Returns true if an ephemeral view-only pose sprite is already decoded in RAM.
+    pub fn has_ephemeral_pose(&self, key: SpriteKey) -> bool {
+        if !self.ephemeral_only {
+            return false;
+        }
+        if key == SpriteKey::Idle {
+            return true;
+        }
+        self.cache.borrow().entries.contains_key(&(key, 0))
+    }
+
+    /// Encodes a compact display-only PNG (capped to `max_px`, default 128 px) of `key`
     /// in memory for E2EE Chibi Link private preview streaming.
     pub fn encode_pose_preview_png(&self, key: SpriteKey, max_px: u32) -> Option<Vec<u8>> {
         let effective = self.resolve_key(key);
@@ -807,15 +818,15 @@ impl LoadedCharacter {
         } else {
             dyn_img
         };
-        // Slight bit-depth posterization of RGB reduces PNG size by ~40% while staying super crisp at 144px.
+        // Slight bit-depth posterization reduces PNG size to ~3-6 KB (2-4 E2EE chunks).
         let mut rgba = resized.into_rgba8();
         for p in rgba.pixels_mut() {
-            if p[3] < 8 {
+            if p[3] < 10 {
                 p.0 = [0, 0, 0, 0];
             } else {
-                p[0] &= 0xF8;
-                p[1] &= 0xF8;
-                p[2] &= 0xF8;
+                p[0] &= 0xF0;
+                p[1] &= 0xF0;
+                p[2] &= 0xF0;
                 p[3] &= 0xF0;
             }
         }

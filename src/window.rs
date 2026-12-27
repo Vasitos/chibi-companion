@@ -605,17 +605,21 @@ unsafe fn on_tick() {
             rt.link
                 .maybe_publish_presence(act_label, &rt.character.id, state_key);
 
-            // Private chibi view-only RAM preview: respond to friend requests & stream new poses once.
+            // Private chibi view-only RAM preview: respond to friend requests & stream new poses.
             if rt.link.is_connected() && rt.model.settings.chibi_link.share_private_preview {
+                rt.link.set_share_private_preview(true);
                 if rt.shared_preview_char.as_deref() != Some(rt.character.id.as_str()) {
                     rt.shared_preview_char = None;
+                    rt.shared_preview_poses.clear();
+                }
+                if rt.link.take_peer_just_joined() {
                     rt.shared_preview_poses.clear();
                 }
                 while let Some(req) = rt.link.pop_preview_request() {
                     if req.char_id.eq_ignore_ascii_case(&rt.character.id) {
                         rt.shared_preview_char = Some(rt.character.id.clone());
                         if let Some(key) = SpriteKey::from_name(&req.pose_key) {
-                            if let Some(png) = rt.character.encode_pose_preview_png(key, 144) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     &req.pose_key,
@@ -629,7 +633,7 @@ unsafe fn on_tick() {
                 if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str()) {
                     if let Some(cur_key) = SpriteKey::from_name(state_key) {
                         if rt.shared_preview_poses.insert(cur_key) {
-                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 144) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     state_key,
@@ -640,6 +644,7 @@ unsafe fn on_tick() {
                     }
                 }
             } else {
+                rt.link.set_share_private_preview(false);
                 while rt.link.pop_preview_request().is_some() {}
             }
             if let Some(fb) = rt.link.pop_tx_feedback() {
@@ -877,6 +882,12 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
     );
     if rt.model.adopt_studio_settings(&fresh) {
         rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+    } else {
+        let share_priv = rt.model.settings.chibi_link.share_private_preview;
+        if share_priv != rt.link.share_private_preview_enabled() {
+            rt.link.set_share_private_preview(share_priv);
+            rt.shared_preview_poses.clear();
+        }
     }
     if rt.model.settings.size != prev_size {
         let area = current_work_area(&rt.model);
