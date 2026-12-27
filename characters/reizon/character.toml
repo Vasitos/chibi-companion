@@ -1,6 +1,7 @@
 name = "Reizon"
 author = "ReizonTw / Community Pack"
 version = "1.1.0"
+extension_group = "unofficial"
 description = "Lobo chibi gris plateado con mechón morado, rayas azules, 28 poses completas, espíritu gamer y súper amigable."
 default_size = 195
 music_silent = true

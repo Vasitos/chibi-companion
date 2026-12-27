@@ -1,0 +1,102 @@
+name = "Aina"
+author = "Lenis"
+version = "1.0.1"
+extension_group = "unofficial"
+description = "Aina, una tigresa chibi naranja con rayas café, flequillo rubio, piercings dorados, ojos y garras turquesa y su icónica cola de nigiri de salmón."
+default_size = 195
+music_silent = true
+
+[sprites]
+idle = "sprites/idle.png"
+blink = "sprites/blink.png"
+sitting_idle = "sprites/sitting_idle.png"
+wave = "sprites/wave.png"
+walk = "sprites/walk.png"
+run = "sprites/run.png"
+happy = "sprites/happy.png"
+jump = "sprites/jump.png"
+wink = "sprites/wink.png"
+shy = "sprites/shy.png"
+pout = "sprites/pout.png"
+angry = "sprites/angry.png"
+surprised = "sprites/surprised.png"
+cry = "sprites/cry.png"
+sleep = "sprites/sleep.png"
+relax = "sprites/relax.png"
+drinking = "sprites/drinking.png"
+snack = "sprites/snack.png"
+drag = "sprites/drag.png"
+fall = "sprites/fall.png"
+climb = "sprites/climb.png"
+music = "sprites/music.png"
+music_hype = "sprites/music_hype.png"
+popcorn = "sprites/popcorn.png"
+study = "sprites/study.png"
+curious = "sprites/curious.png"
+peek = "sprites/peek.png"
+gaming = "sprites/gaming.png"
+
+[animations]
+dance = { frames = ["sprites/happy.png", "sprites/wink.png", "sprites/jump.png", "sprites/wave.png"], fps = 4.2 }
+music_hype = { frames = ["sprites/music_hype.png", "sprites/music.png", "sprites/happy.png"], fps = 3.8 }
+
+[theme]
+name = "Nigiri Tiger"
+is_dark = true
+motif = "sparkles"
+animated_background = true
+icon_style = "default"
+corner_radius = 14
+particle_colors = ["#FB923C", "#2DD4BF", "#FDE68A", "#FDBA74"]
+bg = "#1A1412"
+surface = "#261D1A"
+hover = "#362823"
+border = "#5A4035"
+text = "#FFF7ED"
+text_muted = "#D6BFA9"
+accent = "#FB923C"
+accent_hover = "#FDBA74"
+accent_text = "#1A120B"
+bubble_bg = "#241B18"
+bubble_border = "#2DD4BF"
+bubble_text = "#FFF7ED"
+
+[license]
+id = "community-fan-nc"
+name = "Community Pack (No comercial)"
+holder = "Aina / Lenis"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = true
+allow_commercial = false
+summary = "Pack comunitario de Aina para uso personal y no comercial dentro de Chibi Companion."
+
+[phrases]
+intro = ["¡Miau~! ¡Aina ya llegó!", "¡Holaa! ¡Cuidado que no me muerdas la cola de salmón!", "¡Lista para acompañarte hoy!"]
+outro = ["¡Nos vemos pronto, miau~!", "¡Descansa mucho! ¡Bye bye~!", "¡Hasta la próxima aventura!"]
+wave = ["¡Hey! ¡Aquí está Aina!", "¡Miau~! ¡Ánimo hoy!", "¡Todo genial por aquí!"]
+happy = ["¡Ricoo~! ¡Yaaay!", "¡Purrr~ qué bonito!", "¡Me encanta!"]
+wink = ["¡Con estilo felino~!", "Todo bajo control~", "¡Brillando siempre!"]
+dance = ["¡A mover la cola de nigiri!", "¡Ritmo tigresa~!", "¡Vibing~!"]
+pet = ["¡Purrr~ qué buenos mimos!", "¡Jeje, cuidado con mis piercings!", "¡Más cariñitos porfa~!"]
+drag = ["¡Ey, cuidado con mi colita de salmón!", "¡Miau! ¡Estoy volando!", "¡Bájame suavito~!"]
+wake = ["Mmm... ¡ya desperté! ¿Soñé con sushi?", "¡Purrr... qué buena siesta!"]
+peek_caught = ["¡Ups, me atrapaste espiando!", "¡Solo tenía curiosidad felina~!", "¡Yo no vi nada, miau!"]
+angry = ["¡Grrr! ¡No me jales la cola!", "¡Oye, ya basta de picarme!", "¡Miau enfadado!"]
+pout = ["Hmph... ni me haces caso~", "¡Quiero atención y sushi!", "Mmmph..."]
+snack = ["¡Ricoo! ¡Qué delicia!", "¡Hora de la merienda felina~!", "¡Mmm, galletita!"]
+tea = ["Un tecito calentito~", "¡Purrr, qué paz!", "¡Pausa relajada~!"]
+ball_ready = ["¡Pásala, miau!", "¡Patitas listas!", "¡Aquí, aquí!"]
+ball_throw = ["¡Ahí va con garritas!", "¡Atrápala~!", "¡Lanzamiento felino!"]
+ball_catch = ["¡La atrapé al vuelo!", "¡Reflejos de tigresa!", "¡Buen pase!"]
+ball_win = ["¡Yaaay! ¿Otra ronda?", "¡Somos un equipazo, miau!"]
+game_invite = ["¿Piedra, papel o tijera?", "¡Reto felino~!"]
+game_accept = ["¡Acepto, no me subestimes!", "¡Voy con todo!"]
+game_win = ["¡Gané! ¡Ricoo~!", "¡Victoria de tigresa!"]
+game_lose = ["¡Miau! ¡Quiero revancha!", "¡La próxima es mía!"]
+tag_chase = ["¡A que te atrapo!", "¡Modo cazadora, miau!"]
+tag_run = ["¡No me alcanzas~!", "¡Turbo felino!"]
+dance_off = ["¡Mira cómo baila esta tigresa!", "¡Supera este paso~!"]
+versus = ["¡Esta partida es nuestra!", "¡Garras listas!"]
+movie = ["¿Compartimos palomitas?", "¡Uff, esta escena está buenísima!"]

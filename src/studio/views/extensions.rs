@@ -10,8 +10,8 @@ use chibi_companion::calendar::days_in_month;
 use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
-    auto_update, install_extension, is_newer_version, load_catalog, update_extension, ExtensionCatalog,
-    ExtensionEntry, OFFICIAL_CATALOG_URL,
+    auto_update, install_extension, is_newer_version, load_catalog, update_extension,
+    ExtensionCatalog, ExtensionEntry, ExtensionGroup, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
 use chibi_companion::plugin_host;
@@ -517,164 +517,228 @@ impl Extensions {
                                 if cat.extensions.is_empty() {
                                     muted(ui, &p, tr("Este catálogo no tiene personajes todavía."));
                                 }
-                                for ext in &cat.extensions {
-                                    if !ext.kind.is_empty() && ext.kind != "character" {
+                                let char_exts: Vec<&ExtensionEntry> = cat
+                                    .extensions
+                                    .iter()
+                                    .filter(|e| e.kind.is_empty() || e.kind == "character")
+                                    .collect();
+                                for group in ExtensionGroup::ALL {
+                                    let members: Vec<&ExtensionEntry> = char_exts
+                                        .iter()
+                                        .copied()
+                                        .filter(|e| e.effective_group() == group)
+                                        .collect();
+                                    if members.is_empty() {
                                         continue;
                                     }
-                                    ui.add_space(6.0);
-                                    ui.separator();
-                                    ui.add_space(6.0);
-                                    let row_w = ui.available_width();
-                                    let action_w = 128.0_f32.min((row_w * 0.34).max(96.0));
-                                    let info_w = (row_w - action_w - 18.0).max(160.0);
-                                    ui.horizontal(|ui| {
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(info_w, 0.0),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.set_max_width(info_w);
-                                                ui.spacing_mut().item_spacing.y = 5.0;
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing =
-                                                        egui::vec2(6.0, 4.0);
-                                                    ui.label(
-                                                        RichText::new(&ext.name)
-                                                            .size(16.0)
-                                                            .strong()
-                                                            .color(color(p.text)),
-                                                    );
-                                                    if !ext.skins.is_empty() {
-                                                        badge(
-                                                            ui,
-                                                            &trf(
-                                                                "{0} skins",
-                                                                &[&ext.skins.len()],
-                                                            ),
-                                                            color(p.accent),
+                                    ui.add_space(10.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let g_color = match group {
+                                            ExtensionGroup::DefaultCompanions => color(p.accent),
+                                            ExtensionGroup::Official => success(&p),
+                                            ExtensionGroup::Unofficial => warning(&p),
+                                        };
+                                        badge(ui, group.display_name(), g_color);
+                                        muted(ui, &p, format!("({})", members.len()));
+                                    });
+                                    for ext in members {
+                                        ui.add_space(6.0);
+                                        ui.separator();
+                                        ui.add_space(6.0);
+                                        let row_w = ui.available_width();
+                                        let action_w = 128.0_f32.min((row_w * 0.34).max(96.0));
+                                        let info_w = (row_w - action_w - 18.0).max(160.0);
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(info_w, 0.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.set_max_width(info_w);
+                                                    ui.spacing_mut().item_spacing.y = 5.0;
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing =
+                                                            egui::vec2(6.0, 4.0);
+                                                        ui.label(
+                                                            RichText::new(&ext.name)
+                                                                .size(16.0)
+                                                                .strong()
+                                                                .color(color(p.text)),
                                                         );
-                                                    }
-                                                    if !ext.theme_name.trim().is_empty() {
-                                                        badge(
-                                                            ui,
-                                                            &trf(
-                                                                "Tema: {0}",
-                                                                &[&ext.theme_name],
-                                                            ),
-                                                            color(p.accent_hover),
-                                                        );
-                                                    }
-                                                    if !ext.license_name.trim().is_empty() {
-                                                        let resp = badge(
-                                                            ui,
-                                                            &ext.license_name,
-                                                            color(p.text_muted),
-                                                        );
-                                                        if !ext.license_summary.trim().is_empty() {
-                                                            resp.on_hover_text(&ext.license_summary);
+                                                        if !ext.skins.is_empty() {
+                                                            badge(
+                                                                ui,
+                                                                &trf(
+                                                                    "{0} skins",
+                                                                    &[&ext.skins.len()],
+                                                                ),
+                                                                color(p.accent),
+                                                            );
                                                         }
-                                                    }
-                                                });
-                                                let mb =
-                                                    (ext.size_bytes as f64) / (1024.0 * 1024.0);
-                                                let by_author = trf("por {0}", &[&ext.author]);
-                                                let meta_line = format!(
-                                                    "{by_author} · v{} · {} sprites · {:.1} MB",
-                                                    ext.version, ext.sprite_count, mb
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(meta_line)
-                                                            .small()
-                                                            .color(color(p.text_muted)),
-                                                    )
-                                                    .wrap(),
-                                                );
-                                                if !ext.description.is_empty() {
+                                                        if !ext.theme_name.trim().is_empty() {
+                                                            badge(
+                                                                ui,
+                                                                &trf(
+                                                                    "Tema: {0}",
+                                                                    &[&ext.theme_name],
+                                                                ),
+                                                                color(p.accent_hover),
+                                                            );
+                                                        }
+                                                        if !ext.license_name.trim().is_empty() {
+                                                            let resp = badge(
+                                                                ui,
+                                                                &ext.license_name,
+                                                                color(p.text_muted),
+                                                            );
+                                                            if !ext.license_summary.trim().is_empty()
+                                                            {
+                                                                resp.on_hover_text(
+                                                                    &ext.license_summary,
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                    let mb = (ext.size_bytes as f64)
+                                                        / (1024.0 * 1024.0);
+                                                    let by_author =
+                                                        trf("por {0}", &[&ext.author]);
+                                                    let meta_line = format!(
+                                                        "{by_author} · v{} · {} sprites · {:.1} MB",
+                                                        ext.version, ext.sprite_count, mb
+                                                    );
                                                     ui.add(
                                                         egui::Label::new(
-                                                            RichText::new(&ext.description)
+                                                            RichText::new(meta_line)
                                                                 .small()
                                                                 .color(color(p.text_muted)),
                                                         )
                                                         .wrap(),
                                                     );
-                                                }
-                                            },
-                                        );
-                                        ui.add_space(10.0);
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(action_w, 0.0),
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let cur_ver = installed.get(&ext.id);
-                                                let has_update = cur_ver
-                                                    .is_some_and(|v| is_newer_version(v, &ext.version));
-                                                if self.installing_id.as_deref()
-                                                    == Some(ext.id.as_str())
-                                                {
-                                                    muted(
-                                                        ui,
-                                                        &p,
-                                                        if has_update {
-                                                            tr("Actualizando…")
-                                                        } else {
-                                                            tr("Instalando…")
-                                                        },
-                                                    );
-                                                } else if has_update {
-                                                    let enabled = self.installing_id.is_none();
-                                                    ui.vertical(|ui| {
-                                                        ui.spacing_mut().item_spacing.y = 4.0;
-                                                        if let Some(v) = cur_ver {
+                                                    if !ext.description.is_empty() {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&ext.description)
+                                                                    .small()
+                                                                    .color(color(p.text_muted)),
+                                                            )
+                                                            .wrap(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            ui.add_space(10.0);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(action_w, 0.0),
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let cur_ver = installed.get(&ext.id);
+                                                    let has_update = cur_ver.is_some_and(|v| {
+                                                        is_newer_version(v, &ext.version)
+                                                    });
+                                                    if self.installing_id.as_deref()
+                                                        == Some(ext.id.as_str())
+                                                    {
+                                                        muted(
+                                                            ui,
+                                                            &p,
+                                                            if has_update {
+                                                                tr("Actualizando…")
+                                                            } else {
+                                                                tr("Instalando…")
+                                                            },
+                                                        );
+                                                    } else if has_update {
+                                                        let enabled = self.installing_id.is_none();
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                                            if let Some(v) = cur_ver {
+                                                                badge(
+                                                                    ui,
+                                                                    &format!(
+                                                                        "v{v} → v{}",
+                                                                        ext.version
+                                                                    ),
+                                                                    warning(&p),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .add_enabled_ui(enabled, |ui| {
+                                                                    primary(
+                                                                        ui,
+                                                                        &p,
+                                                                        tr("Actualizar"),
+                                                                    )
+                                                                })
+                                                                .inner
+                                                                .clicked()
+                                                            {
+                                                                to_install = Some((
+                                                                    ext.clone(),
+                                                                    InstallKind::Update,
+                                                                ));
+                                                            }
+                                                            other_versions(
+                                                                ui,
+                                                                ext,
+                                                                cur_ver,
+                                                                enabled,
+                                                                &mut to_install,
+                                                            );
+                                                            if self.edited.contains(&ext.id) {
+                                                                ui.label(
+                                                                    RichText::new(tr(
+                                                                        "Perderás tus cambios",
+                                                                    ))
+                                                                    .small()
+                                                                    .color(warning(&p)),
+                                                                );
+                                                            }
+                                                        });
+                                                    } else if let Some(v) = cur_ver {
+                                                        let enabled = self.installing_id.is_none();
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 4.0;
                                                             badge(
                                                                 ui,
-                                                                &format!("v{v} → v{}", ext.version),
-                                                                warning(&p),
+                                                                &trf("Instalado · v{0}", &[v]),
+                                                                success(&p),
                                                             );
-                                                        }
+                                                            other_versions(
+                                                                ui,
+                                                                ext,
+                                                                cur_ver,
+                                                                enabled,
+                                                                &mut to_install,
+                                                            );
+                                                            if self.edited.contains(&ext.id)
+                                                                && !ext.versions.is_empty()
+                                                            {
+                                                                muted(
+                                                                    ui,
+                                                                    &p,
+                                                                    tr("Tiene cambios tuyos"),
+                                                                );
+                                                            }
+                                                        });
+                                                    } else {
+                                                        let enabled = self.installing_id.is_none();
                                                         if ui
                                                             .add_enabled_ui(enabled, |ui| {
-                                                                primary(ui, &p, tr("Actualizar"))
+                                                                primary(ui, &p, tr("Descargar"))
                                                             })
                                                             .inner
                                                             .clicked()
                                                         {
-                                                            to_install = Some((ext.clone(), InstallKind::Update));
+                                                            to_install = Some((
+                                                                ext.clone(),
+                                                                InstallKind::New,
+                                                            ));
                                                         }
-                                                        other_versions(ui, ext, cur_ver, enabled, &mut to_install);
-                                                        if self.edited.contains(&ext.id) {
-                                                            ui.label(RichText::new(tr("Perderás tus cambios")).small().color(warning(&p)));
-                                                        }
-                                                    });
-                                                } else if let Some(v) = cur_ver {
-                                                    let enabled = self.installing_id.is_none();
-                                                    ui.vertical(|ui| {
-                                                        ui.spacing_mut().item_spacing.y = 4.0;
-                                                        badge(
-                                                            ui,
-                                                            &trf("Instalado · v{0}", &[v]),
-                                                            success(&p),
-                                                        );
-                                                        other_versions(ui, ext, cur_ver, enabled, &mut to_install);
-                                                        if self.edited.contains(&ext.id) && !ext.versions.is_empty() {
-                                                            muted(ui, &p, tr("Tiene cambios tuyos"));
-                                                        }
-                                                    });
-                                                } else {
-                                                    let enabled = self.installing_id.is_none();
-                                                    if ui
-                                                        .add_enabled_ui(enabled, |ui| {
-                                                            primary(ui, &p, tr("Descargar"))
-                                                        })
-                                                        .inner
-                                                        .clicked()
-                                                    {
-                                                        to_install = Some((ext.clone(), InstallKind::New));
                                                     }
-                                                }
-                                            },
-                                        );
-                                    });
+                                                },
+                                            );
+                                        });
+                                    }
                                 }
                             }
                             Err(err) => {

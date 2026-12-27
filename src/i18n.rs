@@ -1233,6 +1233,8 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("«{0}» quitado de la pantalla", "“{0}” removed from screen", "「{0}」を画面から外しました"),
     ("{0} (Multi-Chibi)", "{0} (Multi-Chibi)", "{0}（マルチちび）"),
     ("{0} ahora es tu Chibi Principal ★", "{0} is now your Primary Chibi ★", "{0} がメインちびになりました ★"),
+    ("No oficiales", "Unofficial", "非公式"),
+    ("Oficiales", "Official", "公式"),
 ];
 
 #[cfg(test)]

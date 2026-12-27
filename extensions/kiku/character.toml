@@ -1,6 +1,7 @@
 name = "Kiku"
 author = "Vasitos"
 version = "1.0.2"
+extension_group = "official"
 description = "Kiku, la elfa tsundere de Todoroki (25 años oficiales, y punto). Incluye las 30 poses completas, animaciones multiframe, aterrizaje indignado, tema propio Todoroki Blossom y skin alternativa Casual Tokio."
 default_size = 195
 music_silent = true

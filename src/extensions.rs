@@ -25,12 +25,37 @@ const USER_AGENT: &str = "ChibiCompanion-Extensions/1.0";
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACK_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionGroup {
+    DefaultCompanions,
+    Official,
+    Unofficial,
+}
+
+impl ExtensionGroup {
+    pub const ALL: [ExtensionGroup; 3] = [
+        ExtensionGroup::DefaultCompanions,
+        ExtensionGroup::Official,
+        ExtensionGroup::Unofficial,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ExtensionGroup::DefaultCompanions => "Default Companions",
+            ExtensionGroup::Official => tr("Oficiales"),
+            ExtensionGroup::Unofficial => tr("No oficiales"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ExtensionEntry {
     pub id: String,
     /// Extension kind: `"character"` (default), `"theme"`, `"sound"`, or `"plugin"`.
     pub kind: String,
+    /// Catalog section group: `"default"`, `"official"`, or `"unofficial"`.
+    pub group: String,
     pub name: String,
     pub author: String,
     pub version: String,
@@ -59,6 +84,23 @@ pub struct ExtensionVersion {
 }
 
 impl ExtensionEntry {
+    /// Resolves the display group for this character extension, falling back cleanly for
+    /// older `extensions.json` manifests that did not carry an explicit `group` field.
+    pub fn effective_group(&self) -> ExtensionGroup {
+        match self.group.trim().to_ascii_lowercase().as_str() {
+            "default" | "default_companions" | "default companions" => {
+                ExtensionGroup::DefaultCompanions
+            }
+            "official" => ExtensionGroup::Official,
+            "unofficial" | "community" => ExtensionGroup::Unofficial,
+            _ => match self.id.trim().to_ascii_lowercase().as_str() {
+                "mochi-cat" | "sunny-star" => ExtensionGroup::DefaultCompanions,
+                "kiku" => ExtensionGroup::Official,
+                _ => ExtensionGroup::Unofficial,
+            },
+        }
+    }
+
     /// The same extension as it was in an older version.
     pub fn at_version(&self, old: &ExtensionVersion) -> Self {
         Self {
@@ -76,6 +118,7 @@ impl Default for ExtensionEntry {
         Self {
             id: String::new(),
             kind: "character".to_string(),
+            group: String::new(),
             name: String::new(),
             author: String::new(),
             version: "1.0".to_string(),
@@ -417,5 +460,22 @@ mod tests {
         assert!(auto_update(&catalog, &dest, &[]).is_empty(), "already up to date");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_extension_groups_for_default_official_and_unofficial() {
+        let mk = |id: &str, group: &str| ExtensionEntry {
+            id: id.into(),
+            group: group.into(),
+            ..Default::default()
+        };
+        assert_eq!(mk("mochi-cat", "default").effective_group(), ExtensionGroup::DefaultCompanions);
+        assert_eq!(mk("sunny-star", "").effective_group(), ExtensionGroup::DefaultCompanions);
+        assert_eq!(mk("kiku", "official").effective_group(), ExtensionGroup::Official);
+        assert_eq!(mk("kiku", "").effective_group(), ExtensionGroup::Official);
+        for id in ["reizon", "aina", "rias", "klein-moretti", "amon", "raiden-mei"] {
+            assert_eq!(mk(id, "unofficial").effective_group(), ExtensionGroup::Unofficial);
+            assert_eq!(mk(id, "").effective_group(), ExtensionGroup::Unofficial);
+        }
     }
 }
