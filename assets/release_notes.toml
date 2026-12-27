@@ -5,29 +5,23 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Los personajes de Extensiones ahora se actualizan solos: se revisan al mismo tiempo que la app y se descargan verificados en segundo plano.",
-  "¿Te gustaba más como estaba? En Extensiones, pulsa «Otra versión» para volver a una anterior. Se queda ahí hasta que pulses «Actualizar».",
-  "Los personajes que hayas editado no se tocan, y verás un aviso antes de reemplazarlos a mano.",
-  "Todo se puede apagar en Ajustes, sección Actualizaciones: la búsqueda, la app o solo los personajes.",
-  "¿Te faltaban Rias o Reizon? Vienen incluidos con la app: si tu copia no los tenía, aparecerán solos en la Galería."
+  "En Linux con Wayland, el chibi ya no falla al cerrarse ni al cambiar de personaje.",
+  "Salir desde la bandeja ahora cierra Chibi Studio aunque la ventana esté minimizada.",
+  "Al reiniciar para actualizar, la versión anterior ya no se queda abierta en segundo plano."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Characters from Extensions now update themselves: they are checked at the same time as the app, then downloaded and verified in the background.",
-  "Liked it better before? In Extensions, press \"Other version\" to go back to an older one. It stays there until you press \"Update\".",
-  "Characters you edited are left alone, and you will see a warning before replacing them by hand.",
-  "You can turn it all off in Settings, under Updates: the checks, the app or just the characters.",
-  "Missing Rias or Reizon? They come with the app: if your copy did not have them, they will show up in the Gallery on their own."
+  "On Linux with Wayland, your chibi no longer crashes when it closes or when you switch characters.",
+  "Quitting from the tray now closes Chibi Studio even while its window is minimized.",
+  "After restarting to update, the old version no longer stays open in the background."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "「拡張機能」のキャラクターが自動で更新されるようになりました。アプリと同時に確認し、バックグラウンドでダウンロード・検証します。",
-  "前のほうがよかったときは、「拡張機能」の「別のバージョン」から以前のバージョンに戻せます。「更新」を押すまでそのままです。",
-  "編集したキャラクターは変更しません。手動で置き換えるときは、その前に警告が表示されます。",
-  "設定の「アップデート」で、確認・アプリ・キャラクターをそれぞれオフにできます。",
-  "Rias や Reizon がいませんでしたか？アプリに付属するキャラクターなので、足りない場合は自動でギャラリーに追加されます。"
+  "Linux の Wayland で、ちびの終了時やキャラクター切り替え時にクラッシュしなくなりました。",
+  "ウィンドウを最小化していても、トレイから Chibi Studio を終了できるようになりました。",
+  "更新のために再起動したあと、古いバージョンがバックグラウンドに残らなくなりました。"
 ]

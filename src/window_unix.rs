@@ -770,6 +770,13 @@ fn ensure_peer_window(
 }
 
 impl ApplicationHandler<TrayCommand> for UnixApp {
+    /// The event loop closes the display when it ends; whatever still uses it by then crashes.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.peers.slots.clear();
+        self.backend = None;
+        self.window = None;
+    }
+
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, command: TrayCommand) {
         match command {
             TrayCommand::OpenStudio => self.execute_menu_action(MenuAction::OpenStudio),

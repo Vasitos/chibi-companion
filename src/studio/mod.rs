@@ -796,8 +796,7 @@ impl StudioApp {
             if let Leave::Quit(mut stream) = action {
                 let _ = stream.write_all(b"ok");
             }
-            self.force_quit = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.close_for_good(ctx);
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -875,6 +874,24 @@ impl StudioApp {
             }
         }
         self.complete_leave(ctx, action);
+    }
+
+    /// Ends the process, with nothing left to save.
+    fn close_for_good(&mut self, ctx: &egui::Context) {
+        self.force_quit = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        // Closing takes one more frame, and Wayland gives none to a minimized window: the
+        // main thread stays blocked inside the graphics driver, whose exit handlers would
+        // block too.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            #[cfg(unix)]
+            unsafe {
+                libc::_exit(0)
+            };
+            #[cfg(not(unix))]
+            std::process::exit(0);
+        });
     }
 
     fn release_on_minimize(&mut self, ctx: &egui::Context) -> bool {
@@ -1270,10 +1287,7 @@ impl StudioApp {
             return;
         }
         match self.installer.relaunch() {
-            Ok(()) => {
-                self.force_quit = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+            Ok(()) => self.close_for_good(ctx),
             Err(e) => self.cx.error(e),
         }
     }
