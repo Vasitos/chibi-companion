@@ -13,8 +13,8 @@ use chibi_companion::theme::ThemeId;
 use chibi_companion::updater::{UpdateStatus, CURRENT_VERSION};
 use eframe::egui::{self, RichText, Slider, Ui};
 
-use crate::studio::theme_bridge::color;
-use crate::studio::widgets::{card, chip, muted, primary, section, text_field, title};
+use crate::studio::theme_bridge::{color, success, warning};
+use crate::studio::widgets::{badge, card, chip, muted, primary, section, text_field, title};
 use crate::studio::{Cx, Event, Purpose};
 
 const PRESETS: &[(PerformancePreset, &str, &str)] = &[
@@ -63,6 +63,9 @@ pub struct Performance {
     /// Optional LLM configuration draft.
     llm_draft: LlmConfig,
     llm_show_key: bool,
+    llm_status: Option<(bool, String)>,
+    llm_models: Vec<String>,
+    llm_model_filter: String,
 }
 
 impl Performance {
@@ -77,6 +80,27 @@ impl Performance {
             cal_date_day: String::new(),
             llm_draft: settings.llm.clone(),
             llm_show_key: false,
+            llm_status: None,
+            llm_models: Vec::new(),
+            llm_model_filter: String::new(),
+        }
+    }
+
+    pub fn apply_llm_probe(&mut self, res: llm::LlmProbeResult, cx: &mut Cx) {
+        if !res.models.is_empty() {
+            if (self.llm_draft.model.trim().is_empty()
+                || self.llm_draft.model.trim() == "local-model")
+                && !res.models.is_empty()
+            {
+                self.llm_draft.model = res.models[0].clone();
+            }
+            self.llm_models = res.models;
+        }
+        self.llm_status = Some((res.connected, res.status_text.clone()));
+        if res.connected {
+            cx.toast(res.status_text);
+        } else {
+            cx.error(res.status_text);
         }
     }
 
@@ -403,15 +427,40 @@ impl Performance {
         ui.add_enabled_ui(enabled, |ui| {
             ui.add_space(4.0);
             muted(ui, &p, tr("Plantillas rápidas:"));
+            let mut trigger_probe = false;
             ui.horizontal_wrapped(|ui| {
                 for preset in LLM_PRESETS {
                     let selected = self.llm_draft.endpoint_url.trim() == preset.endpoint_url;
                     if chip(ui, &p, preset.label, selected, false).clicked() {
                         self.llm_draft.endpoint_url = preset.endpoint_url.to_string();
                         self.llm_draft.model = preset.default_model.to_string();
+                        self.llm_models.clear();
+                        self.llm_model_filter.clear();
+                        self.llm_status = None;
+                        trigger_probe = true;
                     }
                 }
             });
+
+            if let Some((ok, msg)) = &self.llm_status {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if *ok {
+                        badge(ui, tr("Conectado"), success(&p));
+                    } else {
+                        badge(ui, tr("Error de conexión"), warning(&p));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(msg)
+                                .small()
+                                .color(if *ok { success(&p) } else { warning(&p) }),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
+
             ui.add_space(4.0);
             text_field(
                 ui,
@@ -419,7 +468,45 @@ impl Performance {
                 tr("URL de API (OpenAI-compatible, local o HTTPS)"),
                 &mut self.llm_draft.endpoint_url,
             );
-            text_field(ui, &p, tr("Modelo"), &mut self.llm_draft.model);
+            text_field(
+                ui,
+                &p,
+                tr("Modelo (puedes escribir uno o elegir de la lista)"),
+                &mut self.llm_draft.model,
+            );
+
+            ui.horizontal_wrapped(|ui| {
+                if !self.llm_models.is_empty() {
+                    let combo_label = trf("Modelos disponibles ({0})", &[&self.llm_models.len()]);
+                    egui::ComboBox::from_id_salt("llm_model_picker")
+                        .selected_text(&combo_label)
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            if self.llm_models.len() > 12 {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.llm_model_filter)
+                                        .hint_text(tr("Filtrar modelo…")),
+                                );
+                            }
+                            let needle = self.llm_model_filter.trim().to_lowercase();
+                            for m in &self.llm_models {
+                                if !needle.is_empty() && !m.to_lowercase().contains(&needle) {
+                                    continue;
+                                }
+                                let is_sel = self.llm_draft.model.trim() == m;
+                                if ui.selectable_label(is_sel, m).clicked() {
+                                    self.llm_draft.model = m.clone();
+                                }
+                            }
+                        });
+                }
+                if ui
+                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Cargar modelos")))
+                    .clicked()
+                {
+                    trigger_probe = true;
+                }
+            });
 
             ui.label(tr("API Key (opcional — déjala vacía en modelos locales)"));
             ui.horizontal(|ui| {
@@ -473,25 +560,32 @@ impl Performance {
                             let saved_cfg = self.llm_draft.clone();
                             if cx.update_settings(|s| s.llm = saved_cfg) {
                                 cx.toast(tr("Configuración de IA guardada"));
+                                trigger_probe = true;
                             }
                         }
-                        Err(e) => cx.error(e),
+                        Err(e) => {
+                            self.llm_status = Some((false, e.to_string()));
+                            cx.error(e);
+                        }
                     }
                 }
                 if ui
                     .add_enabled(!cx.is_busy(), egui::Button::new(tr("Probar conexión")))
                     .clicked()
                 {
-                    let cfg = self.llm_draft.clone();
-                    cx.background(tr("Probando modelo IA…"), move || {
-                        Event::LlmTested(llm::test_connection(&cfg))
-                    });
+                    trigger_probe = true;
                 }
                 if ui.button(tr("Borrar memoria local")).clicked() {
                     UserMemory::clear_file();
                     cx.toast(tr("Memoria local de IA borrada"));
                 }
             });
+            if trigger_probe && !cx.is_busy() {
+                let cfg = self.llm_draft.clone();
+                cx.background(tr("Comprobando conexión y modelos IA…"), move || {
+                    Event::LlmProbed(llm::probe_provider(&cfg))
+                });
+            }
         });
     }
 
@@ -1251,6 +1345,9 @@ mod tests {
             cal_date_day: String::new(),
             llm_draft: LlmConfig::default(),
             llm_show_key: false,
+            llm_status: None,
+            llm_models: Vec::new(),
+            llm_model_filter: String::new(),
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);
