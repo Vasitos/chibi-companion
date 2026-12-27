@@ -822,10 +822,11 @@ export const STRINGS = {
         </ul>`,
       'doc-actualizaciones': `<h3>Automatic updates</h3>
         <p>The app checks for new versions on startup and every 6 hours (configurable). When an update is ready, your active chibi tells you—or you get a native OS notification if she is hidden.</p>
+        <h4>Automatic installation</h4><p>On by default: the new version is downloaded and verified in the background and used the next time you open the app. Turn it off in <b>Settings → Updates</b>.</p>
         <h4>Update now</h4><p>Downloads the release, verifies its SHA-256 against <code>SHA256SUMS.txt</code>, swaps the executable safely, and restarts Studio while keeping all your characters and settings intact.</p>
         <h4>Linux packages</h4><p>If installed via <code>.deb</code>, <code>.rpm</code>, or <code>pacman</code>, download the updated package and install it with your package manager.</p>`,
       'doc-link': `<h3>Chibi Link</h3>
-        <p>Pair your chibi with a friend’s to see when they are gaming, studying, or listening to music, and send short messages up to 160 characters—no accounts or port forwarding. Their chibi stands next to yours, with their name and what they are doing.</p>
+        <p>Pair your chibi with a friend’s to see when they are gaming, studying, or listening to music, and send short messages up to 160 characters—no accounts or port forwarding. Their chibi stands next to yours, with their name and what they are doing. Choose <b>Toss ball</b> and they play catch. Now and then they start other mini games on their own, and if you are both gaming, listening to music or watching something, your chibis do it together. You can turn this off in the Chibi Link settings.</p>
         <h4>Connect two computers</h4>
         <ol>
           <li>Open <b>Chibi Studio</b> and go to <b>Chibi Link</b>. On Windows you can also right-click the chibi.</li>
@@ -1238,10 +1239,11 @@ export const STRINGS = {
         </ul>`,
       'doc-actualizaciones': `<h3>自動アップデート</h3>
         <p>起動時と6時間ごとに新バージョンを確認します（変更・無効化可能）。更新があると画面上のちびキャラが知らせてくれ、非表示時はOS通知が届きます。</p>
+        <h4>自動インストール</h4><p>初期設定でオンです。新バージョンをバックグラウンドでダウンロード・検証し、次回アプリを開いたときに使います。<b>設定 → アップデート</b>でオフにできます。</p>
         <h4>今すぐ更新</h4><p>パッケージをダウンロードし <code>SHA256SUMS.txt</code> で検証後、設定やキャラを保持したまま安全に置き換えて再起動します。</p>
         <h4>Linux パッケージ</h4><p><code>.deb</code>・<code>.rpm</code>・<code>pacman</code> で導入した場合は、新しいパッケージを取得してパッケージマネージャから更新します。</p>`,
       'doc-link': `<h3>Chibi Link</h3>
-        <p>友だちのちびキャラとペアリングして、ゲーム中・勉強中・音楽中などの状態を共有したり、最大160文字のメッセージを送れます。アカウントもポート開放も不要です。相手のちびキャラは、名前と今していることと一緒に、あなたのキャラの隣に立ちます。</p>
+        <p>友だちのちびキャラとペアリングして、ゲーム中・勉強中・音楽中などの状態を共有したり、最大160文字のメッセージを送れます。アカウントもポート開放も不要です。相手のちびキャラは、名前と今していることと一緒に、あなたのキャラの隣に立ちます。<b>ボールを投げる</b>を選ぶと、いっしょにキャッチボールをします。ときどき自分たちで別のミニゲームも始めます。ふたりともゲーム中・音楽中・動画視聴中なら、ちび同士も一緒に同じことをします。Chibi Link の設定でオフにできます。</p>
         <h4>2台のPCをつなぐ</h4>
         <ol>
           <li><b>Chibi Studio</b>を開き、<b>Chibi Link</b>へ進みます。Windowsではちびキャラの右クリックからも開けます。</li>

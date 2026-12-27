@@ -620,17 +620,17 @@ mod tests {
     }
 
     #[test]
-    fn akali_pack_round_trips() {
-        let dir = TempDir::new("akali");
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
+    fn a_full_pack_round_trips() {
+        let dir = TempDir::new("full");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters/rias");
         let exported = export_chibipack(&src, &dir.pack()).unwrap();
-        assert_eq!(exported.id, "drx-akali-elite");
-        assert_eq!(exported.sprite_count, 26);
+        assert_eq!(exported.id, "rias");
+        assert_eq!(exported.sprite_count, 27);
 
         let imported = import_chibipack(&dir.pack(), &dir.characters()).unwrap();
         assert_eq!(imported, exported);
-        let out = dir.characters().join("drx-akali-elite");
-        for file in [MANIFEST, IDLE, "sprites/dance_2.png"] {
+        let out = dir.characters().join("rias");
+        for file in [MANIFEST, IDLE, "sprites/cry.png"] {
             assert_eq!(
                 fs::read(src.join(file)).unwrap(),
                 fs::read(out.join(file)).unwrap()

@@ -9,18 +9,22 @@ use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::ball_game::{BallGame, Line};
 use crate::character::{
-    discover_characters, fallback_builtin_character, load_for_settings, resolve_characters_dir,
+    discover_characters, PlayPhrases, fallback_builtin_character, load_for_settings, resolve_characters_dir,
     CharacterEntry, LoadedCharacter, SpriteKey,
 };
 use crate::chibi_link::{activity_announcement_text, IncomingLinkEvent, PeerStatus};
 use crate::config::{PerformanceConfig, Settings};
 use crate::guest_characters::GuestCharacters;
 use crate::i18n::{tr, trf};
-use crate::state::{CompanionModel, Particle, ParticleKind, WorkArea};
+use crate::mini_games::{Duel, GameKind, Schedule};
+use crate::state::{CompanionModel, DesktopToy, Particle, ParticleKind, ToyKind, WorkArea};
 
 /// Same pull as the companion's own `Fall` state.
 const GRAVITY_PX_S2: f32 = 1650.0;
+/// Shorter than a round between two players, so everyone gets to answer.
+const GAME_LINE_SECS: f32 = 2.8;
 
 /// Pill-sized version of the labels from `CompanionModel::current_activity_label`.
 fn short_activity(label: &str) -> Option<&str> {
@@ -46,9 +50,18 @@ pub struct PeerSlot<V> {
     pub view: V,
 }
 
+enum Game {
+    Ball(BallGame),
+    Duel(Duel),
+}
+
 /// Every linked friend on screen, each with their own chibi, name and messages.
 pub struct PeerGroup<V> {
     pub slots: Vec<PeerSlot<V>>,
+    game: Option<Game>,
+    schedule: Schedule,
+    /// Lines said in the current game.
+    spoken: Vec<String>,
     guests: GuestCharacters,
     last_scan: Instant,
 }
@@ -57,6 +70,9 @@ impl<V: Default> PeerGroup<V> {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            game: None,
+            schedule: Schedule::default(),
+            spoken: Vec::new(),
             guests: GuestCharacters::new(crate::process::runtime_dir().join(".link-guests")),
             last_scan: Instant::now(),
         }
@@ -100,6 +116,138 @@ impl<V: Default> PeerGroup<V> {
 
     pub fn get_mut(&mut self, sid: &str) -> Option<&mut PeerSlot<V>> {
         self.slots.iter_mut().find(|s| s.model.sid == sid)
+    }
+
+    /// A toy tossed by us (`thrower` is `None`) or by a friend. With friends around, a ball
+    /// starts a game of catch.
+    pub fn toss(
+        &mut self,
+        kind: ToyKind,
+        thrower: Option<&str>,
+        me: &mut CompanionModel,
+        area: WorkArea,
+    ) {
+        let known = thrower.is_none_or(|sid| self.slots.iter().any(|s| s.model.sid == sid));
+        let catch = kind == ToyKind::Ball
+            && known
+            && !self.slots.is_empty()
+            && !me.closing
+            && me.settings.toys_enabled;
+        if thrower.is_none() && !catch {
+            for slot in &mut self.slots {
+                slot.model.react_to_toy(kind);
+            }
+        }
+        if !catch {
+            me.spawn_toy(kind, area);
+        } else if let Some(Game::Ball(game)) = &mut self.game {
+            game.extend();
+        } else {
+            let mut friends: Vec<_> = self.slots.iter_mut().map(|s| &mut s.model).collect();
+            me.play_pose = None;
+            self.game = Some(Game::Ball(BallGame::start(thrower, me, &mut friends, area)));
+        }
+    }
+
+    /// Starts, plays and ends the games between chibis. `my_sid` is our id in the group.
+    pub fn tick_games(
+        &mut self,
+        dt: f32,
+        me: &mut CompanionModel,
+        phrases: &PlayPhrases,
+        my_sid: &str,
+        area: WorkArea,
+    ) {
+        if self.game.is_none() && !self.slots.is_empty() {
+            self.plan_game(me, my_sid, area);
+        }
+        let mut friends: Vec<_> = self.slots.iter_mut().map(|s| &mut s.model).collect();
+        let (running, lines) = match &mut self.game {
+            None => return,
+            Some(Game::Ball(g)) => (g.tick(dt, me, &mut friends, area), std::mem::take(&mut g.lines)),
+            Some(Game::Duel(g)) => (g.tick(dt, me, &mut friends, area), std::mem::take(&mut g.lines)),
+        };
+        if !running {
+            self.game = None;
+        }
+        for (player, line) in lines {
+            self.speak(player, line, me, phrases);
+        }
+        if !running {
+            self.spoken.clear();
+        }
+    }
+
+    fn plan_game(&mut self, me: &mut CompanionModel, my_sid: &str, area: WorkArea) {
+        if !me.settings.chibi_link.mini_games
+            || me.closing
+            || me.should_dnd()
+            || me.is_visually_hidden()
+        {
+            return;
+        }
+        let my_label = me.current_activity_label();
+        let friends = self.slots.iter().map(|s| &s.model);
+        let group: Vec<_> = std::iter::once((my_sid, my_label))
+            .chain(friends.map(|f| (f.sid.as_str(), f.activity_label.as_str())))
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let Some(mut plan) = self.schedule.next(now, &group) else {
+            return;
+        };
+        // A chibi told to stay in place does not run around.
+        if plan.kind == GameKind::Tag && !me.settings.auto_move {
+            plan.kind = GameKind::RockPaperScissors;
+        }
+        if plan.kind == GameKind::Ball {
+            let thrower = (plan.players[0] != my_sid).then_some(plan.players[0].as_str());
+            self.toss(ToyKind::Ball, thrower, me, area);
+        } else {
+            self.game = Some(Game::Duel(Duel::new(&plan, my_sid)));
+        }
+    }
+
+    /// Small talk never covers a chat message or a reminder, only what was said in this game.
+    fn speak(
+        &mut self,
+        player: Option<String>,
+        line: Line,
+        me: &mut CompanionModel,
+        phrases: &PlayPhrases,
+    ) {
+        if !me.settings.show_bubbles {
+            return;
+        }
+        let spoken = &self.spoken;
+        let free = |text: &String, timer: f32| timer <= 0.0 || spoken.contains(text);
+        let text = match player {
+            None if free(&me.bubble_text, me.bubble_timer) => {
+                let Some(text) = line.text(phrases) else {
+                    return;
+                };
+                me.say(std::slice::from_ref(&text), GAME_LINE_SECS);
+                text
+            }
+            None => return,
+            Some(sid) => {
+                let Some(slot) = self.slots.iter_mut().find(|s| s.model.sid == sid) else {
+                    return;
+                };
+                let own = slot.character.as_ref().map(|c| &c.manifest.phrases.play);
+                let Some(text) = own.and_then(|p| line.text(p)) else {
+                    return;
+                };
+                if !free(&slot.model.bubble_text, slot.model.bubble_timer) {
+                    return;
+                }
+                slot.model.bubble_text.clone_from(&text);
+                slot.model.bubble_timer = GAME_LINE_SECS;
+                text
+            }
+        };
+        self.spoken.push(text);
     }
 
     /// Loads each friend's character: the installed one, or a copy borrowed from the
@@ -202,6 +350,10 @@ pub struct PeerChibiModel {
     pub bubble_timer: f32,
     pub particles: Vec<Particle>,
     pub particle_spawn_timer: f32,
+
+    /// Set by the games linked chibis play.
+    pub ball: Option<DesktopToy>,
+    pub play_pose: Option<(SpriteKey, bool)>,
 }
 
 impl PeerChibiModel {
@@ -246,6 +398,8 @@ impl PeerChibiModel {
             bubble_timer: 0.0,
             particles: Vec::new(),
             particle_spawn_timer: 0.0,
+            ball: None,
+            play_pose: None,
         }
     }
 
@@ -280,6 +434,41 @@ impl PeerChibiModel {
     /// Places a group member in slot `0..4`, alternating left and right of the main chibi.
     pub fn place_beside_slot(&mut self, slot: usize, my_x: f32, my_win_w: i32, area: WorkArea) {
         let gap = (self.size as f32 * 0.92).max(140.0);
+        self.pos_x = self.x_beside(slot, gap, my_x, my_win_w, area);
+        self.pos_y = self.floor_y(area);
+        self.stop_falling();
+        self.clamp_to_area(area);
+        self.initialized_pos = true;
+    }
+
+    /// Runs to a place next to `me` with room to throw a ball. `true` once there.
+    pub fn run_to_play_spot(&mut self, dt: f32, me: &CompanionModel, area: WorkArea) -> bool {
+        if self.dragging || self.falling {
+            return false;
+        }
+        let gap = self.size as f32 * 1.4;
+        let (min_x, max_x) = self.x_bounds(area);
+        let target = self
+            .x_beside(self.place, gap, me.pos_x, me.window_width(), area)
+            .clamp(min_x, max_x);
+        let step = self.size as f32 * 2.4 * dt;
+        let dx = target - self.pos_x;
+        self.pos_x += dx.clamp(-step, step);
+        if !me.settings.gravity {
+            let dy = me.pos_y + me.pad_top as f32 - self.pad_top as f32 - self.pos_y;
+            self.pos_y += dy.clamp(-step, step);
+        }
+        self.play_pose = Some(if dx.abs() > step {
+            (SpriteKey::Run, dx < 0.0)
+        } else if self.is_blinking {
+            (SpriteKey::Blink, false)
+        } else {
+            (SpriteKey::Idle, false)
+        });
+        dx.abs() <= step
+    }
+
+    fn x_beside(&self, slot: usize, gap: f32, my_x: f32, my_win_w: i32, area: WorkArea) -> f32 {
         let my_cx = my_x + my_win_w as f32 * 0.5;
         let half_w = self.window_width() as f32 * 0.5;
         let min_cx = (area.left - self.pad_x + 8) as f32 + half_w;
@@ -290,11 +479,7 @@ impl PeerChibiModel {
             .filter(|cx| (min_cx..=max_cx).contains(cx))
             .nth(slot)
             .unwrap_or(my_cx - gap);
-        self.pos_x = target_cx - half_w;
-        self.pos_y = self.floor_y(area);
-        self.stop_falling();
-        self.clamp_to_area(area);
-        self.initialized_pos = true;
+        target_cx - half_w
     }
 
     fn x_bounds(&self, area: WorkArea) -> (f32, f32) {
@@ -328,6 +513,7 @@ impl PeerChibiModel {
         let base = companion.recommended_frame_interval_ms();
         let moving = self.visible
             && (self.dragging
+                || self.play_pose.is_some()
                 || self.falling
                 || self.slide_offset_y.abs() > 0.2
                 || (self.squash_x - self.target_squash_x).abs() > 0.005
@@ -666,6 +852,9 @@ impl PeerChibiModel {
         if self.falling {
             return (SpriteKey::Fall, false);
         }
+        if let Some(pose) = self.play_pose {
+            return pose;
+        }
         if self.wave_boost_timer > 0.0 {
             return (SpriteKey::Wave, false);
         }
@@ -866,6 +1055,30 @@ mod tests {
         assert_eq!(places, [("Lenis", 1), ("Otra", 0)]);
         group.sync(false, &both, 190, 900.0, 342, AREA);
         assert!(group.slots.is_empty());
+    }
+
+    #[test]
+    fn friends_talk_while_playing_without_covering_a_chat_message() {
+        let mut me = CompanionModel::new(Settings::default(), AREA, &Default::default());
+        (me.visual_opacity, me.pos_x, me.bubble_timer) = (1.0, 900.0, 0.0);
+        let phrases = PlayPhrases::default();
+        let mut group = PeerGroup::<()>::new();
+        let peers = [status("Disponible", "idle")];
+        group.sync(true, &peers, me.settings.size, me.pos_x, me.window_width(), AREA);
+        group.load_characters(&mut Vec::new(), &Settings::default());
+        group.slots[0].model.bubble_text = "chat".into();
+        group.slots[0].model.bubble_timer = 1.0;
+        group.toss(ToyKind::Ball, None, &mut me, AREA);
+        group.tick_games(DT, &mut me, &phrases, "me", AREA);
+        assert!(phrases.ball_throw.contains(&me.bubble_text));
+        assert_eq!(group.slots[0].model.bubble_text, "chat");
+        while group.game.is_some() {
+            group.tick_games(DT, &mut me, &phrases, "me", AREA);
+            group.slots[0].model.tick(DT, AREA, true);
+            me.bubble_timer = (me.bubble_timer - DT).max(0.0);
+        }
+        assert!(phrases.ball_win.contains(&me.bubble_text));
+        assert!(phrases.ball_win.contains(&group.slots[0].model.bubble_text));
     }
 
     #[test]

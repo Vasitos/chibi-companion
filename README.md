@@ -20,17 +20,18 @@ Una compañera de escritorio ligera y nativa para **Windows y Linux (Ubuntu, Fed
 
 ---
 
-## 5 personajes incluidos
+## 4 personajes incluidos
 
 Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin reiniciar la app:
 
 | ID | Personaje | Sprites | Descripción |
 | --- | --- | :---: | --- |
-| `drx-akali-elite` | **DRX Akali (Elite)** ⭐ | **26 expresivos** *(+ animaciones y caída alta)* | Chroma Elite Worlds 2022 con paleta dorada, blanca y azul marino, cabello cian, personalidad tsundere fiel al lore, baile multi-cuadro (`[animations]`) y reacción `HighDropReaction` desde ≥ 120 px |
 | `rias` | **Rias** | **27 expresivos** | Cobertura casi completa del estándar: timidez, puchero, enfado, té, galletas, carrera, caída, música, estudio, espía y modo gamer |
 | `reizon` | **Reizon** | **9** | Lobo chibi gris plateado con mechón morado, rayas azules y espíritu gamer |
 | `mochi-cat` | **Mochi Cat** | **15** | Gatito chibi suave con sudadera oscura, audífonos, palomitas y cuaderno de estudio |
 | `sunny-star` | **Sunny Star** | **15** | Estrellita chibi alegre con audífonos, palomitas y cuaderno de estudio |
+
+**DRX Akali (Elite)**, Kiku y Endercito se instalan gratis desde **Extensiones** en Chibi Studio.
 
 ---
 
@@ -65,7 +66,7 @@ Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, 
 | **Fluido** | 60 / 30 / 15 | 512 px | 12 | Sí | 0,8 s |
 
 ### Actualizaciones
-La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza el ejecutable y reinicia la app, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
+La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. De fábrica, la nueva versión se descarga y verifica en segundo plano y se usa la próxima vez que abras la app; puedes desactivarlo en **Ajustes → Actualizaciones**. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza el ejecutable y reinicia la app, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
 
 ---
 
@@ -175,7 +176,6 @@ chibi-companion/
 ├── examples/
 │   └── render_demos.rs                # Generador de GIFs de demo + benchmark reproducible
 ├── characters/
-│   ├── drx-akali-elite/               # DRX Akali (Elite) — 14 sprites expresivos + fallback semántico
 │   ├── mochi-cat/                     # Mochi Cat (15 sprites)
 │   ├── reizon/                        # Reizon — lobo chibi (9 sprites)
 │   ├── rias/                          # Rias (27 sprites expresivos)

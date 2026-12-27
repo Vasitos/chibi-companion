@@ -39,6 +39,10 @@ pub fn mark_companion_running() -> Option<File> {
     mark_running(&runtime_dir(), std::process::id())
 }
 
+pub fn is_studio_running() -> bool {
+    is_locked(&runtime_file(STUDIO_LOCK))
+}
+
 pub fn is_companion_running() -> bool {
     !running_companions(&runtime_dir()).is_empty()
 }
@@ -228,8 +232,7 @@ fn open_lock(path: &Path) -> Option<File> {
 
 /// Launches another process of this same program.
 pub fn spawn_self(args: &[&str]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(installed_path(&exe));
+    let mut cmd = Command::new(self_exe().map_err(|e| e.to_string())?);
     cmd.args(args);
     // Set here and not in `spawn_reaped`, whose callers choose their own flags.
     #[cfg(windows)]
@@ -239,6 +242,11 @@ pub fn spawn_self(args: &[&str]) -> Result<(), String> {
         cmd.creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0);
     }
     spawn_reaped(cmd).map_err(|e| trf("No se pudo abrir Chibi Companion: {0}", &[&e]))
+}
+
+/// Where this program is installed, also right after an update.
+pub fn self_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(|exe| installed_path(&exe))
 }
 
 /// After an update, Linux reports a program that is still running as `X.old` or

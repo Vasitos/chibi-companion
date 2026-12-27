@@ -146,7 +146,7 @@ impl Renderer {
         }
 
         // 3b. Interactive desktop toy (ball / cookie)
-        if let Some(ref toy) = model.active_toy {
+        for toy in model.active_toy.iter().chain(&model.passing_ball) {
             draw_desktop_toy(&mut self.pixmap, toy, opacity);
         }
 
@@ -283,6 +283,9 @@ impl Renderer {
         };
         for (idx, p) in peer.particles.iter().enumerate() {
             draw_particle(&mut self.pixmap, p, opacity, peer_theme, idx);
+        }
+        if let Some(ball) = &peer.ball {
+            draw_desktop_toy(&mut self.pixmap, ball, opacity);
         }
 
         // 4. Online friend nameplate pill below feet

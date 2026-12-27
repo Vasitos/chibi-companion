@@ -137,7 +137,7 @@ mod imp {
         if !enabled {
             return fs::remove_file(path).is_ok();
         }
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = crate::process::self_exe() else {
             return false;
         };
         if let Some(parent) = path.parent() {
@@ -178,7 +178,7 @@ mod imp {
         if !enabled {
             return fs::remove_file(path).is_ok();
         }
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = crate::process::self_exe() else {
             return false;
         };
         if let Some(parent) = path.parent() {

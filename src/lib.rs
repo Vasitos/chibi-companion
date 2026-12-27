@@ -1,3 +1,4 @@
+pub mod ball_game;
 pub mod calendar;
 pub mod character;
 pub mod chibi_link;
@@ -7,6 +8,7 @@ pub mod extensions;
 pub mod guest_characters;
 pub mod http_client;
 pub mod i18n;
+pub mod mini_games;
 pub mod music;
 pub mod peer_chibi;
 pub mod plugin_host;

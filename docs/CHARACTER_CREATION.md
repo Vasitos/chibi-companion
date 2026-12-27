@@ -34,7 +34,7 @@ characters/mi-chibi/
 
 ## Configuración de `character.toml`
 
-Ejemplo basado en [`characters/drx-akali-elite/character.toml`](../characters/drx-akali-elite/character.toml) y [`characters/_template/character.toml`](../characters/_template/character.toml):
+Ejemplo basado en [`drx-akali-elite`](https://github.com/Vasitos/chibi-extensions/tree/main/characters/drx-akali-elite) y [`characters/_template/character.toml`](../characters/_template/character.toml):
 
 ```toml
 name = "Mi Chibi"
@@ -78,6 +78,19 @@ angry = ["¡Oye, deja de hacerme tantos clics!"]
 pout = ["Hmph... hazme caso un poquito"]
 snack = ["¡Hora de recargar energía!"]
 tea = ["Una pausa para el té siempre viene bien~"]
+ball_ready = ["¡Pásala para acá!"]
+ball_throw = ["¡Ahí va!"]
+ball_catch = ["¡La tengo!"]
+ball_win = ["¡Otra ronda, porfa!"]
+game_invite = ["¿Piedra, papel o tijera?"]
+game_accept = ["¡Va, te voy a ganar!"]
+game_win = ["¡Gané! ¡Yupi!"]
+game_lose = ["Jo… ¡la revancha!"]
+tag_chase = ["¡Te voy a atrapar!"]
+tag_run = ["¡A que no me alcanzas!"]
+dance_off = ["¡Mira este paso!"]
+versus = ["¡Esta ronda es mía!"]
+movie = ["¿Me das palomitas?"]
 ```
 
 ### Campos principales
@@ -86,7 +99,7 @@ tea = ["Una pausa para el té siempre viene bien~"]
 - `default_size`: tamaño inicial en píxeles (recomendado entre `180` y `210`).
 - `music_silent`: si es `true`, el personaje escucha música con audífonos en silencio sin mostrar burbujas distractivas.
 - `[sprites]`: mapa `clave = "ruta/relativa.png"`. Puedes reutilizar un mismo PNG en varias claves o dejar que actúe el fallback automático.
-- `[phrases]`: listas de frases en español (o el idioma que prefieras) que se eligen aleatoriamente según el evento.
+- `[phrases]`: listas de frases en español (o el idioma que prefieras) que se eligen aleatoriamente según el evento. Las `ball_*` se usan al jugar a la pelota en Chibi Link: esperar, lanzar, atrapar y terminar. Las demás son de los minijuegos entre chibis: retar, aceptar, ganar, perder, perseguir y huir (`tag_*`), duelo de baile, partida juntos y película. Si no las escribes, la app usa unas predefinidas en el idioma del usuario; con una lista vacía (`[]`) el personaje juega en silencio.
 
 ---
 
@@ -98,7 +111,7 @@ Consulta la tabla completa con los 28 estados oficiales, sus alias y su cadena d
 
 ### Packs de referencia incluidos
 - **Pack completo (27 sprites)**: `characters/rias/` — ejemplo de cobertura casi total del estándar.
-- **Pack compacto expresivo (14 sprites + fallback semántico)**: `characters/drx-akali-elite/` — demuestra cómo lograr gran expresividad con 14 poses clave (`idle`, `blink`, `sitting_idle`, `wave`, `walk`, `run`, `happy`, `jump`, `wink`, `shy`, `surprised`, `drinking`, `drag`, `climb`) y mapeo inteligente en `character.toml`.
+- **Pack compacto expresivo (14 sprites + fallback semántico)**: [`drx-akali-elite`](https://github.com/Vasitos/chibi-extensions/tree/main/characters/drx-akali-elite) (en Extensiones) — demuestra cómo lograr gran expresividad con 14 poses clave (`idle`, `blink`, `sitting_idle`, `wave`, `walk`, `run`, `happy`, `jump`, `wink`, `shy`, `surprised`, `drinking`, `drag`, `climb`) y mapeo inteligente en `character.toml`.
 
 ---
 

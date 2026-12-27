@@ -141,6 +141,15 @@ impl ChibiLink {
             self.draft.announce_peer_activity = announce;
             cx.update_settings(|s| s.chibi_link.announce_peer_activity = announce);
         }
+        let mut games = self.draft.mini_games;
+        if ui
+            .checkbox(&mut games, tr("Los chibis juegan entre ellos de vez en cuando"))
+            .changed()
+        {
+            self.draft.mini_games = games;
+            cx.update_settings(|s| s.chibi_link.mini_games = games);
+        }
+        muted(ui, &p, tr("Piedra, papel o tijera, atrapadas, duelos de baile o pelota. Si los dos juegan, escuchan música o ven algo a la vez, sus chibis también. No interrumpen mientras estudias."));
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
             text_field(
                 ui,
@@ -310,6 +319,7 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
         enabled,
         max_group_peers: draft.effective_max_peers() as u8,
         announce_peer_activity: draft.announce_peer_activity,
+        mini_games: draft.mini_games,
         ..LinkConfig::default()
     };
     let nickname: String = draft.nickname.trim().chars().take(MAX_NICKNAME).collect();

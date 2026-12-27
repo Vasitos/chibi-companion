@@ -5,32 +5,32 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Chibi Link ya no confunde a tu amigo contigo: cada persona del grupo tiene su propio chibi, con su nombre, sus mensajes y sus reacciones.",
-  "Si no tienes el personaje de tu amigo y está en Extensiones, se descarga solo mientras están conectados y se borra al terminar, salvo que lo instales.",
-  "Nuevo personaje: Endercito, un enderman bebé hecho en vóxeles, con su propio tema del Nether. Descárgalo desde Extensiones.",
-  "Los personajes ahora pueden tener voz: Endercito no habla, así que hace sus propios vwoops y chirridos cuando sale su burbuja.",
-  "Si prefieres silencio, apaga «Voz del personaje» en Chibi Studio, junto al sonido de alarmas. Tampoco suena durante un Pomodoro con No molestar.",
-  "Los temas con letra propia ya no la pierden al abrir Ajustes."
+  "En Chibi Link los chibis juegan a pasarse la pelota: elige «Lanzar pelotita» y tu amigo corre a su sitio para atraparla y devolverla. En grupo, le toca a cada uno, y cada personaje tiene sus propias frases.",
+  "Nuevos minijuegos entre chibis: piedra, papel o tijera, atrapadas y duelo de baile, de vez en cuando y sin que hagas nada. Si tú y tu amigo están jugando, oyendo música o viendo algo a la vez, sus chibis también. Se apagan en Chibi Link.",
+  "La app ahora se actualiza sola: descarga y verifica la nueva versión en segundo plano, y la usa la próxima vez que la abras. Si no quieres esperar, pulsa «Reiniciar ahora» en Chibi Studio.",
+  "¿Prefieres decidir tú? Apaga «Instalar actualizaciones automáticamente» en Ajustes, sección Actualizaciones.",
+  "«Liberar memoria al minimizar» ahora viene activada: al minimizar Studio se libera su RAM y tu chibi sigue en pantalla. Puedes apagarla en Rendimiento.",
+  "DRX Akali ya no viene incluida: ahora se instala gratis desde Extensiones."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Chibi Link no longer mixes your friend up with you: everyone in the group gets their own chibi, with their name, messages and reactions.",
-  "If you do not have your friend's character and it is in Extensions, it is downloaded just while you are connected and deleted afterwards, unless you install it.",
-  "New character: Endercito, a voxel baby enderman with its own Nether theme. Get it from Extensions.",
-  "Characters can now have a voice: Endercito does not talk, so it makes its own vwoops and chirps when its bubble appears.",
-  "Prefer silence? Turn off \"Character voice\" in Chibi Studio, next to the alarm sound. It also stays quiet during a Pomodoro with Do Not Disturb.",
-  "Themes with their own font no longer lose it when you open Settings."
+  "In Chibi Link, chibis now play catch: choose \"Toss ball\" and your friend runs into place to catch it and throw it back. In a group, everyone gets a turn, and each character has its own lines.",
+  "New mini games between chibis: rock paper scissors, tag and dance-offs, now and then and all by themselves. If you and your friend are both gaming, listening to music or watching something, your chibis join in. Turn them off in Chibi Link.",
+  "The app now updates itself: it downloads and verifies the new version in the background, and uses it the next time you open it. If you would rather not wait, press \"Restart now\" in Chibi Studio.",
+  "Prefer to decide yourself? Turn off \"Install updates automatically\" in Settings, under Updates.",
+  "\"Free memory when minimized\" is now on by default: minimizing Studio frees its RAM while your chibi stays on screen. You can turn it off in Performance.",
+  "DRX Akali is no longer bundled: install her for free from Extensions."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "Chibi Link で友だちと自分が混ざる問題を直しました。グループの一人ひとりに、名前・メッセージ・リアクションを持つ専用のちびが表示されます。",
-  "友だちのキャラクターを持っていなくても、拡張機能にあれば接続中だけ自動でダウンロードし、終わると削除します（インストールすれば残ります）。",
-  "新キャラクター「Endercito」：ボクセルで作った赤ちゃんエンダーマン。ネザー風の専用テーマ付きです。拡張機能から入手できます。",
-  "キャラクターが声を出せるようになりました。Endercito は言葉を話さず、吹き出しが出るときに独自の鳴き声を出します。",
-  "静かに使いたいときは、Chibi Studio のアラーム音の設定にある「キャラクターの声」をオフにしてください。おやすみモード中のポモドーロでも鳴りません。",
-  "専用フォント付きのテーマで、設定を開くとフォントが元に戻ってしまう問題を直しました。"
+  "Chibi Link で、ちび同士がキャッチボールをするようになりました。「ボールを投げる」を選ぶと、友だちのちびが位置について受け取り、投げ返します。グループなら順番に回り、キャラクターごとに専用のセリフがあります。",
+  "ちび同士の新しいミニゲーム：じゃんけん、鬼ごっこ、ダンス対決をときどき自分たちで始めます。友だちと同時にゲーム・音楽・動画を楽しんでいると、ちびたちも一緒に遊びます。Chibi Link でオフにできます。",
+  "アプリが自動で更新されるようになりました。新しいバージョンをバックグラウンドでダウンロード・検証し、次回開いたときに使います。すぐに使いたいときは、Chibi Studio の「今すぐ再起動」を押してください。",
+  "自分で決めたいときは、設定の「アップデート」にある「アップデートを自動でインストールする」をオフにしてください。",
+  "「最小化時にメモリを解放」が初期設定でオンになりました。Studio を最小化すると RAM を解放し、ちびは画面に残ります。「パフォーマンス」でオフにできます。",
+  "DRX Akali は同梱されなくなりました。「拡張機能」から無料でインストールできます。"
 ]

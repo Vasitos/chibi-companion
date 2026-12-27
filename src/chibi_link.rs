@@ -72,6 +72,8 @@ pub struct LinkConfig {
     pub max_group_peers: u8,
     /// Announce in a speech bubble when a linked friend starts music, video, or gaming.
     pub announce_peer_activity: bool,
+    /// Linked chibis play together on their own.
+    pub mini_games: bool,
 }
 
 impl Default for LinkConfig {
@@ -85,6 +87,7 @@ impl Default for LinkConfig {
             last_peer_char_id: String::new(),
             max_group_peers: MAX_GROUP_PEERS as u8,
             announce_peer_activity: true,
+            mini_games: true,
         }
     }
 }
@@ -106,6 +109,7 @@ impl LinkConfig {
             last_peer_char_id: other.last_peer_char_id.clone(),
             max_group_peers: other.max_group_peers,
             announce_peer_activity: other.announce_peer_activity,
+            mini_games: other.mini_games,
             ..self.clone()
         };
         same_peer == *other
@@ -666,6 +670,11 @@ impl ChibiLinkClient {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Our sender id in the current group.
+    pub fn my_sid(&self) -> &str {
+        &self.session_id
     }
 
     pub fn pop_event(&self) -> Option<IncomingLinkEvent> {

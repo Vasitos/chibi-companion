@@ -53,7 +53,7 @@ use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
 use crate::theme::ThemeId;
 use crate::studio::tray::{self, TrayCommand, TrayHandle};
-use crate::updater::UpdateMonitor;
+use crate::updater::{monitor_for_companion, UpdateMonitor};
 use crate::unix_menu::{MenuAction, MenuSnapshot, UnixContextMenu};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
@@ -222,7 +222,7 @@ impl UnixApp {
         });
         let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
-        let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
+        let updates = monitor_for_companion(&model.settings);
 
         eprintln!(
             "Chibi Companion iniciado: {} ({} personajes disponibles). Controles: clic derecho = menu completo | clic central o N = siguiente personaje | Q/Esc = salir",
@@ -418,10 +418,7 @@ impl UnixApp {
             }
             MenuAction::RunPluginCommand(cmd) => self.model.run_plugin_command(&cmd, area),
             MenuAction::SpawnToy(kind) => {
-                self.model.spawn_toy(kind, area);
-                for slot in &mut self.peers.slots {
-                    slot.model.react_to_toy(kind);
-                }
+                self.peers.toss(kind, None, &mut self.model, area);
                 if self.link.is_connected() {
                     let act = self.model.current_activity_label().to_string();
                     let st = self.model.link_state_key().to_string();
@@ -1363,7 +1360,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     slot.model.on_incoming_event(&ev, announce_enabled);
                 }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
-                    self.model.spawn_toy(kind, area);
+                    self.peers
+                        .toss(kind, Some(&ev.sender_sid), &mut self.model, area);
                 }
                 if ev.is_chat_message && !self.model.should_dnd() {
                     play_event_sound(
@@ -1399,6 +1397,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             self.peers.load_characters(
                 &mut self.available_characters,
                 &self.model.settings,
+            );
+            self.peers.tick_games(
+                dt,
+                &mut self.model,
+                &self.character.manifest.phrases.play,
+                self.link.my_sid(),
+                area,
             );
             for slot in &mut self.peers.slots {
                 ensure_peer_window(slot, event_loop, self.model.settings.always_on_top);

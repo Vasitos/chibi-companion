@@ -53,6 +53,8 @@ pub enum InstallState {
     Downloading(u8),
     Verifying,
     Installing,
+    /// Installed; it runs the next time the app starts.
+    Ready,
     Restarting,
     Error(String),
 }
@@ -368,10 +370,36 @@ impl SelfUpdater {
     }
 
     pub fn is_working(&self) -> bool {
-        !matches!(self.state(), InstallState::Idle | InstallState::Error(_))
+        !matches!(
+            self.state(),
+            InstallState::Idle | InstallState::Ready | InstallState::Error(_)
+        )
     }
 
+    /// Installs and then asks for a restart.
     pub fn start(&self, package: Package, on_change: impl Fn() + Send + 'static) {
+        self.run(package, InstallState::Restarting, on_change);
+    }
+
+    /// Installs without restarting anything. Does nothing where only the package manager
+    /// can replace the program.
+    pub fn start_for_later(&self, package: Package, on_change: impl Fn() + Send + 'static) {
+        let dir = self.exe.as_deref().and_then(Path::parent);
+        if !self.is_working() && dir.is_some_and(|d| Staging::create(d).is_ok()) {
+            self.run(package, InstallState::Ready, on_change);
+        }
+    }
+
+    /// Asks for the restart that [`Self::start_for_later`] left pending.
+    pub fn restart(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            if *state == InstallState::Ready {
+                *state = InstallState::Restarting;
+            }
+        }
+    }
+
+    fn run(&self, package: Package, done: InstallState, on_change: impl Fn() + Send + 'static) {
         if self.is_working() {
             return;
         }
@@ -389,7 +417,7 @@ impl SelfUpdater {
         report(InstallState::Downloading(0));
         std::thread::spawn(move || {
             report(match install(&package, &exe, &report) {
-                Ok(()) => InstallState::Restarting,
+                Ok(()) => done,
                 Err(e) => InstallState::Error(e),
             });
         });

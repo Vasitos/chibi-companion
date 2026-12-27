@@ -37,6 +37,19 @@ const PHRASES: &[(&str, Lines)] = &[
     ("Merienda", |p| &mut p.snack),
     ("Té", |p| &mut p.tea),
     ("Caída alta", |p| &mut p.hard_land),
+    ("Pelota: esperando", |p| &mut p.play.ball_ready),
+    ("Pelota: al lanzar", |p| &mut p.play.ball_throw),
+    ("Pelota: al atrapar", |p| &mut p.play.ball_catch),
+    ("Pelota: al terminar", |p| &mut p.play.ball_win),
+    ("Juego: al invitar", |p| &mut p.play.game_invite),
+    ("Juego: al aceptar", |p| &mut p.play.game_accept),
+    ("Juego: al ganar", |p| &mut p.play.game_win),
+    ("Juego: al perder", |p| &mut p.play.game_lose),
+    ("Atrapadas: al perseguir", |p| &mut p.play.tag_chase),
+    ("Atrapadas: al huir", |p| &mut p.play.tag_run),
+    ("Duelo de baile", |p| &mut p.play.dance_off),
+    ("Partida juntos", |p| &mut p.play.versus),
+    ("Viendo algo juntos", |p| &mut p.play.movie),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -601,7 +614,7 @@ mod tests {
 
     #[test]
     fn saved_manifest_reads_back_identical() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("characters/rias");
         let mut manifest = read_manifest(&root, "x").unwrap();
         manifest.phrases.hard_land.push("¡Ay! \"comillas\"".into());
         let entry = temp_pack("roundtrip");

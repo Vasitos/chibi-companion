@@ -770,6 +770,7 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
     ui.set_width(ui.available_width());
     section(ui, tr("Actualizaciones"));
     let mut enabled = cx.settings.auto_check_updates;
+    let mut install = cx.settings.auto_install_updates;
     let mut hours = cx.settings.update_check_hours.clamp(1, 168);
     let mut changed = ui
         .checkbox(&mut enabled, tr("Buscar actualizaciones automáticamente"))
@@ -784,10 +785,16 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
                         .changed();
                 }
             });
+        changed |= ui
+            .checkbox(&mut install, tr("Instalar actualizaciones automáticamente"))
+            .changed();
     });
+    let p = cx.palette();
+    muted(ui, &p, tr("Se descargan y verifican en segundo plano. La nueva versión se usa la próxima vez que abras la app."));
     if changed {
         cx.update_settings(|s| {
             s.auto_check_updates = enabled;
+            s.auto_install_updates = install;
             s.update_check_hours = hours;
         });
     }

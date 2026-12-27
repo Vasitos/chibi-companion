@@ -232,6 +232,10 @@ pub struct CompanionModel {
     pub bubble_timer: f32,
 
     pub active_toy: Option<DesktopToy>,
+    /// Ball being passed around with linked friends (`BallGame`).
+    pub passing_ball: Option<DesktopToy>,
+    /// Pose of a game with a linked friend, over whatever we were doing.
+    pub play_pose: Option<(SpriteKey, bool)>,
     pub toy_catch_sound_pending: bool,
     pub wellness: WellnessTracker,
     pub wellness_sound_pending: bool,
@@ -313,6 +317,8 @@ impl CompanionModel {
             bubble_text: String::new(),
             bubble_timer: 0.0,
             active_toy: None,
+            passing_ball: None,
+            play_pose: None,
             toy_catch_sound_pending: false,
             wellness: WellnessTracker::default(),
             wellness_sound_pending: false,
@@ -429,7 +435,9 @@ impl CompanionModel {
         let has_transient_motion = (self.squash_x - 1.0).abs() > 0.005
             || (self.squash_y - 1.0).abs() > 0.005
             || self.slide_offset_y.abs() > 0.2
-            || self.active_toy.is_some();
+            || self.active_toy.is_some()
+            || self.passing_ball.is_some()
+            || self.play_pose.is_some();
 
         if has_transient_motion || stopwatch_running || bubble_fading {
             return active;
@@ -2188,6 +2196,13 @@ impl CompanionModel {
     }
 
     pub fn current_sprite(&self) -> (SpriteKey, bool) {
+        let held = matches!(
+            self.state,
+            CompanionState::Drag | CompanionState::Fall | CompanionState::HardLand
+        );
+        if let Some(pose) = self.play_pose.filter(|_| !held) {
+            return pose;
+        }
         match self.state {
             CompanionState::Drag => (SpriteKey::Drag, false),
             CompanionState::Fall => (SpriteKey::Fall, false),
@@ -2284,7 +2299,7 @@ impl CompanionModel {
         }
     }
 
-    fn say(&mut self, pool: &[String], duration: f32) {
+    pub(crate) fn say(&mut self, pool: &[String], duration: f32) {
         if !self.settings.show_bubbles || pool.is_empty() {
             return;
         }

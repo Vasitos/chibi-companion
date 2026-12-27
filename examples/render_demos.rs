@@ -39,7 +39,7 @@ fn main() {
 
     let entries = discover_characters(&chars_dir);
     let akali_entry = find_entry(&entries, "drx-akali-elite")
-        .expect("characters/drx-akali-elite pack must exist");
+        .expect("install drx-akali-elite from Extensions (or copy it from chibi-extensions/characters)");
     let rias_entry = find_entry(&entries, "rias").expect("characters/rias pack must exist");
 
     println!("=== Chibi Companion — Engine Demo GIF Generator ===");

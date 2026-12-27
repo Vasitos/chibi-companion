@@ -29,7 +29,7 @@ fn is_excluded_char(manifest_dir: &Path, id: &str) -> bool {
         || lower.starts_with('.')
         || lower == "lenis"
         || lower == "aura"
-        || lower == "kiku"
+        || ["kiku", "endercito", "drx-akali-elite"].contains(&lower.as_str())
         || manifest_dir.join("extensions").join(id).is_dir()
 }
 
@@ -38,7 +38,7 @@ fn main() {
     println!("cargo:rerun-if-changed=characters");
 
     // Embed all public characters from `characters/` (excluding `_template`, hidden dirs,
-    // and private local packs `lenis` and `aura`) so the single-file Portable `.exe`
+    // private local packs `lenis` and `aura`, and the ones of the extension store) so the single-file Portable `.exe`
     // works out-of-the-box with the full public cast.
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let chars_root = manifest_dir.join("characters");

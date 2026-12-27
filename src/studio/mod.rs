@@ -28,8 +28,8 @@ use chibi_companion::updater::install::{
     clean_abandoned_downloads, clean_old_version, InstallState, Package, SelfUpdater, UPDATED_FLAG,
 };
 use chibi_companion::updater::{
-    choose_announcer, notify_os_update, open_release_page, Announcer, UpdateInfo, UpdateMonitor,
-    UpdateStatus, CURRENT_VERSION, RELEASES_PAGE,
+    auto_package, choose_announcer, notify_os_update, open_release_page, Announcer, UpdateInfo,
+    UpdateMonitor, UpdateStatus, CURRENT_VERSION, PUBLISHED_BUILD, RELEASES_PAGE,
 };
 use chibi_companion::APP_ICON_PNG;
 use eframe::egui::{self, RichText, ViewportCommand};
@@ -476,6 +476,10 @@ struct StudioApp {
     link: views::chibi_link::ChibiLink,
     performance: views::performance::Performance,
     installer: SelfUpdater,
+    /// Release already installed (or tried) without asking.
+    auto_tried: String,
+    /// The installation in progress was not started by a click.
+    auto_installing: bool,
     force_quit: bool,
     was_focused: bool,
     about_open: bool,
@@ -588,6 +592,8 @@ impl StudioApp {
             editor,
             creator: Default::default(),
             installer: SelfUpdater::default(),
+            auto_tried: String::new(),
+            auto_installing: false,
             force_quit: false,
             was_focused: true,
             welcome_open,
@@ -767,7 +773,7 @@ impl StudioApp {
         } else if let Some(label) = self.cx.busy.filter(|label| *label != LAUNCHING) {
             self.cx
                 .error(trf("Todavía no se puede cerrar: {0}", &[&label]));
-        } else if !self.installer.is_working() {
+        } else if !self.update_blocks_closing() {
             if let Leave::Quit(mut stream) = action {
                 let _ = stream.write_all(b"ok");
             }
@@ -1080,6 +1086,34 @@ impl StudioApp {
         }
     }
 
+    /// A download nobody asked for can be dropped; it is tried again later.
+    fn update_blocks_closing(&self) -> bool {
+        let droppable = matches!(
+            self.installer.state(),
+            InstallState::Downloading(_) | InstallState::Verifying
+        );
+        self.installer.is_working() && !(self.auto_installing && droppable)
+    }
+
+    fn auto_install(&mut self) {
+        if !PUBLISHED_BUILD || self.installer.is_working() {
+            return;
+        }
+        let UpdateStatus::Available(info) = self.cx.updates.status() else {
+            return;
+        };
+        if self.auto_tried == info.tag {
+            return;
+        }
+        if let Some(package) = auto_package(&self.cx.settings, &info) {
+            self.auto_tried = info.tag;
+            self.auto_installing = true;
+            let remote = self.cx.remote.clone();
+            self.installer
+                .start_for_later(package, move || remote.send(Event::UpdateStatus));
+        }
+    }
+
     fn update_banner(&mut self, ctx: &egui::Context) {
         let UpdateStatus::Available(info) = self.cx.updates.status() else {
             return;
@@ -1109,6 +1143,16 @@ impl StudioApp {
 
     fn update_buttons(&mut self, ui: &mut egui::Ui, info: &UpdateInfo) {
         let p = self.cx.palette();
+        if self.installer.state() == InstallState::Ready {
+            if primary(ui, &p, tr("Reiniciar ahora")).clicked() {
+                self.installer.restart();
+                ui.ctx().request_repaint();
+            }
+            if ui.link(tr("Notas de la versión")).clicked() {
+                self.open_release(&info.html_url);
+            }
+            return;
+        }
         // Without a package for this system, the release page is the only way.
         let text = match info.package {
             Some(_) => tr("Actualizar ahora"),
@@ -1118,6 +1162,7 @@ impl StudioApp {
             match &info.package {
                 Some(package) => {
                     let remote = self.cx.remote.clone();
+                    self.auto_installing = false;
                     self.installer.start(Package::clone(package), move || {
                         remote.send(Event::UpdateStatus)
                     });
@@ -1156,6 +1201,10 @@ impl StudioApp {
             ),
             InstallState::Verifying => (tr("Verificando la descarga…").into(), String::new()),
             InstallState::Installing => (tr("Instalando…").into(), String::new()),
+            InstallState::Ready => (
+                trf("{0} está lista", &[&info.tag]),
+                tr("Se usará la próxima vez que abras la app").into(),
+            ),
             InstallState::Restarting if self.can_restart() => {
                 (tr("Reiniciando…").into(), String::new())
             }
@@ -1481,6 +1530,7 @@ impl eframe::App for StudioApp {
         }
         self.extensions.ensure_checked(&self.cx, ctx.clone());
         self.extensions.poll_bg(&mut self.cx);
+        self.auto_install();
         self.finish_update(ctx);
         if !self.force_quit && ctx.input(|i| i.viewport().close_requested()) {
             self.request_leave(ctx, Leave::Close);
@@ -1746,7 +1796,7 @@ pub fn run() -> Result<(), String> {
     let listener = listen_for_instances();
     std::thread::spawn(file_icon::register);
     let companion = std::thread::spawn(move || {
-        let shown = if updated {
+        let shown = if updated || news {
             // Still running the previous version.
             process::replace_companion(&Settings::load().active_character)
         } else {

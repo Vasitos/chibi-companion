@@ -267,6 +267,8 @@ pub struct CharacterPhrases {
     pub snack: Vec<String>,
     pub tea: Vec<String>,
     pub hard_land: Vec<String>,
+    #[serde(flatten)]
+    pub play: PlayPhrases,
 }
 
 impl Default for CharacterPhrases {
@@ -340,6 +342,90 @@ impl Default for CharacterPhrases {
                 tr("¡Qué paz y calma~!").to_string(),
             ],
             hard_land: Vec::new(),
+            play: PlayPhrases::default(),
+        }
+    }
+}
+
+/// Lines for the games linked chibis play together. A pack without them uses these generic
+/// ones, and an empty list keeps the character quiet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PlayPhrases {
+    pub ball_ready: Vec<String>,
+    pub ball_throw: Vec<String>,
+    pub ball_catch: Vec<String>,
+    pub ball_win: Vec<String>,
+    pub game_invite: Vec<String>,
+    pub game_accept: Vec<String>,
+    pub game_win: Vec<String>,
+    pub game_lose: Vec<String>,
+    pub tag_chase: Vec<String>,
+    pub tag_run: Vec<String>,
+    pub dance_off: Vec<String>,
+    pub versus: Vec<String>,
+    pub movie: Vec<String>,
+}
+
+impl Default for PlayPhrases {
+    fn default() -> Self {
+        Self {
+            ball_ready: vec![
+                tr("¡Pásala para acá!").to_string(),
+                tr("¡Aquí, aquí!").to_string(),
+                tr("¡Lánzala, no la dejo caer!").to_string(),
+            ],
+            ball_throw: vec![
+                tr("¡Ahí va!").to_string(),
+                tr("¡Atrápala!").to_string(),
+                tr("¡Esta va con efecto!").to_string(),
+            ],
+            ball_catch: vec![
+                tr("¡La tengo!").to_string(),
+                tr("¡Buen pase!").to_string(),
+                tr("¡Uy, casi se me va!").to_string(),
+            ],
+            ball_win: vec![
+                tr("¡La atrapé! ¿Otra vez?").to_string(),
+                tr("¡Qué buen equipo hacemos!").to_string(),
+                tr("¡Otra ronda, porfa!").to_string(),
+            ],
+            game_invite: vec![
+                tr("¿Piedra, papel o tijera?").to_string(),
+                tr("¡Te reto a un juego!").to_string(),
+            ],
+            game_accept: vec![
+                tr("¡Va, te voy a ganar!").to_string(),
+                tr("¡Acepto el reto!").to_string(),
+            ],
+            game_win: vec![
+                tr("¡Gané! ¡Yupi!").to_string(),
+                tr("¡Qué buena partida!").to_string(),
+            ],
+            game_lose: vec![
+                tr("Jo… ¡la revancha!").to_string(),
+                tr("¡Me dejé ganar!").to_string(),
+            ],
+            tag_chase: vec![
+                tr("¡Te voy a atrapar!").to_string(),
+                tr("¡Tú corres, yo te sigo!").to_string(),
+            ],
+            tag_run: vec![
+                tr("¡A que no me alcanzas!").to_string(),
+                tr("¡Más rápido, tortuga!").to_string(),
+            ],
+            dance_off: vec![
+                tr("¡Mira este paso!").to_string(),
+                tr("¡Supera esto!").to_string(),
+            ],
+            versus: vec![
+                tr("¡Esta ronda es mía!").to_string(),
+                tr("¡Cúbreme, cúbreme!").to_string(),
+            ],
+            movie: vec![
+                tr("¿Me das palomitas?").to_string(),
+                tr("¡Shhh, viene lo bueno!").to_string(),
+            ],
         }
     }
 }
@@ -991,12 +1077,28 @@ pub fn discover_characters(characters_dir: &Path) -> Vec<CharacterEntry> {
     entries
 }
 
+/// App updates never touch installed packs, so a bundled character installed before these
+/// lines existed takes them from the copy inside the app.
+fn adopt_bundled_play_lines(id: &str, phrases: &mut CharacterPhrases) {
+    let bundled = EMBEDDED_DEFAULT_FILES
+        .iter()
+        .find(|(rel, _)| rel.strip_suffix("/character.toml") == Some(id))
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .and_then(|text| toml::from_str::<CharacterManifest>(text).ok());
+    if let Some(bundled) = bundled {
+        phrases.play = bundled.phrases.play;
+    }
+}
+
 pub fn load_manifest(char_dir: &Path, fallback_id: &str) -> CharacterManifest {
     let toml_path = char_dir.join("character.toml");
     if let Ok(text) = fs::read_to_string(&toml_path) {
         if let Ok(mut parsed) = toml::from_str::<CharacterManifest>(&text) {
             if parsed.name.trim().is_empty() {
                 parsed.name = fallback_id.to_string();
+            }
+            if !text.contains("ball_") {
+                adopt_bundled_play_lines(fallback_id, &mut parsed.phrases);
             }
             return parsed;
         }
@@ -1453,95 +1555,13 @@ intro = ["Hello!"]
     }
 
     #[test]
-    fn drx_akali_elite_pack_loads_all_sprites() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite");
-        let entry = CharacterEntry {
-            id: "drx-akali-elite".to_string(),
-            name: "DRX Akali (Elite)".to_string(),
-            dir: dir.clone(),
-        };
-        let ch = load_character(&entry).expect("drx-akali-elite pack should load");
-        assert_eq!(ch.manifest.name, "DRX Akali (Elite)");
-        assert_eq!(ch.manifest.default_size, 195);
-        assert!(ch.manifest.music_silent);
-
-        let expected_files = [
-            "idle.png",
-            "blink.png",
-            "sitting_idle.png",
-            "wave.png",
-            "walk.png",
-            "run.png",
-            "happy.png",
-            "jump.png",
-            "wink.png",
-            "shy.png",
-            "pout.png",
-            "angry.png",
-            "surprised.png",
-            "sleep.png",
-            "relax.png",
-            "drinking.png",
-            "snack.png",
-            "drag.png",
-            "climb.png",
-            "music.png",
-            "popcorn.png",
-            "study.png",
-            "gaming.png",
-            "dance_1.png",
-            "dance_2.png",
-            "hard_land.png",
-        ];
-        for file in expected_files {
-            let p = dir.join("sprites").join(file);
-            assert!(p.is_file(), "missing sprite file: {}", p.display());
-            let img = image::open(&p).expect("valid PNG sprite");
-            assert_eq!(
-                (img.width(), img.height()),
-                (512, 512),
-                "sprite {file} must be 512x512"
-            );
-        }
-
-        // Verify semantic fallback & lazy decode work cleanly across all keys
-        for key in [
-            SpriteKey::Idle,
-            SpriteKey::Blink,
-            SpriteKey::Wave,
-            SpriteKey::Walk,
-            SpriteKey::Run,
-            SpriteKey::Happy,
-            SpriteKey::Drag,
-            SpriteKey::Fall,
-            SpriteKey::Sleep,
-            SpriteKey::Gaming,
-            SpriteKey::Dance,
-            SpriteKey::HardLand,
-        ] {
-            ch.with_sprite(key, 195, |pm| {
-                assert!(pm.width() > 0 && pm.height() > 0);
-            });
-        }
-
-        // Verify DRX Akali opts into HighDropReaction & multi-frame Dance animation
-        assert!(ch.manifest.supports_high_drop_reaction());
-        assert!(!ch.manifest.high_drop_phrases().is_empty());
-        let frame0 = ch.with_sprite_frame(SpriteKey::Dance, 0.0, 195, |pm| pm.data()[..64].to_vec());
-        let frame1 = ch.with_sprite_frame(SpriteKey::Dance, 0.3, 195, |pm| pm.data()[..64].to_vec());
-        assert_eq!(frame0.len(), 64);
-        assert_eq!(frame1.len(), 64);
-        assert!(ch.cached_sprite_count() <= 9);
-    }
-
-    #[test]
     fn eco_preset_clamps_decode_size_cache_and_animation() {
         use crate::config::PerformancePreset;
         let eco = PerformanceConfig::default().with_preset(PerformancePreset::Eco);
         let entry = CharacterEntry {
-            id: "drx-akali-elite".to_string(),
-            name: "DRX Akali (Elite)".to_string(),
-            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/drx-akali-elite"),
+            id: "kiku".to_string(),
+            name: "Kiku".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku"),
         };
         let ch = load_character(&entry).expect("pack should load");
         let poses = &SpriteKey::ALL[1..12];
@@ -1586,13 +1606,40 @@ intro = ["Hello!"]
     }
 
     #[test]
+    fn every_character_has_something_to_say_while_playing() {
+        let lines = |p: &CharacterPhrases| -> Vec<Vec<String>> {
+            let fields = serde_json::to_value(&p.play).unwrap();
+            let fields = fields.as_object().unwrap().values().cloned();
+            fields.map(|l| serde_json::from_value(l).unwrap()).collect()
+        };
+        let generic = lines(&CharacterPhrases::default());
+        assert!(generic.iter().all(|l| !l.is_empty()));
+
+        let root = tempfile::tempdir().unwrap();
+        let old_pack = |id: &str| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("character.toml"), "[phrases]\nintro = [\"Hola\"]\n").unwrap();
+            lines(&load_manifest(&dir, id).phrases)
+        };
+        for id in ["mochi-cat", "reizon", "rias", "sunny-star"] {
+            for (own, generic) in old_pack(id).iter().zip(&generic) {
+                assert!(!own.is_empty() && own != generic, "{id}");
+            }
+        }
+        assert_eq!(old_pack("someone-else"), generic);
+    }
+
+    #[test]
     fn kiku_extension_pack_is_not_bundled_and_supports_all_features() {
         // Kiku must stay an opt-in extension and never be embedded in default installs.
         assert!(
-            !EMBEDDED_DEFAULT_FILES
-                .iter()
-                .any(|(rel, _)| rel.starts_with("kiku/")),
-            "kiku must not be embedded in default bundled characters"
+            !EMBEDDED_DEFAULT_FILES.iter().any(|(rel, _)| {
+                ["kiku/", "endercito/", "drx-akali-elite/"]
+                    .iter()
+                    .any(|id| rel.starts_with(id))
+            }),
+            "store characters must not be embedded in default bundled characters"
         );
 
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku");

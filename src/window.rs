@@ -60,7 +60,7 @@ use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
 use crate::theme::ThemeId;
-use crate::updater::UpdateMonitor;
+use crate::updater::{monitor_for_companion, UpdateMonitor};
 use crate::themed_menu::{handle_draw_item, handle_measure_item, ThemedMenuBuilder};
 
 const AUTOSTART_KEY_NAME: &str = "ChibiCompanion";
@@ -362,7 +362,7 @@ pub fn run_app() {
         });
         let weather = WeatherMonitor::start(model.settings.weather.clone());
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
-        let updates = UpdateMonitor::start((&model.settings).into(), |_, _| {});
+        let updates = monitor_for_companion(&model.settings);
 
         let runtime = AppRuntime {
             hwnd,
@@ -651,7 +651,8 @@ unsafe fn on_tick() {
                     slot.model.on_incoming_event(&ev, announce_enabled);
                 }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
-                    rt.model.spawn_toy(kind, area);
+                    rt.peers
+                        .toss(kind, Some(&ev.sender_sid), &mut rt.model, area);
                 }
                 if ev.is_chat_message && !rt.model.should_dnd() {
                     play_event_sound(
@@ -686,6 +687,8 @@ unsafe fn on_tick() {
 
             rt.peers
                 .load_characters(&mut rt.available_characters, &rt.model.settings);
+            rt.peers
+                .tick_games(dt, &mut rt.model, &rt.character.manifest.phrases.play, rt.link.my_sid(), area);
             for slot in &mut rt.peers.slots {
                 if slot.view.hwnd.is_none() {
                     slot.view.hwnd =
@@ -1805,10 +1808,7 @@ unsafe fn handle_menu_command(cmd: u32) {
                         CMD_TOY_YARN => crate::state::ToyKind::Yarn,
                         _ => crate::state::ToyKind::WateringCan,
                     };
-                    rt.model.spawn_toy(kind, area);
-                    for slot in &mut rt.peers.slots {
-                        slot.model.react_to_toy(kind);
-                    }
+                    rt.peers.toss(kind, None, &mut rt.model, area);
                     if rt.link.is_connected() {
                         let act = rt.model.current_activity_label().to_string();
                         let st = rt.model.link_state_key().to_string();

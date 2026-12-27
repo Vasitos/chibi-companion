@@ -13,8 +13,8 @@ use serde::Deserialize;
 use crate::config::Settings;
 use crate::http_client;
 use crate::i18n::{tr, trf};
-use crate::process::spawn_reaped;
-use install::{Asset, Package};
+use crate::process::{self, spawn_reaped};
+use install::{Asset, InstallState, Package, SelfUpdater};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_URL: &str = "https://api.github.com/repos/Vasitos/chibi-companion/releases/latest";
@@ -45,6 +45,38 @@ pub enum UpdateStatus {
 pub struct UpdateConfig {
     pub enabled: bool,
     pub every_hours: u32,
+}
+
+/// Only builds published by GitHub Actions replace themselves without a click, so a local
+/// build is never overwritten while someone is testing it.
+pub const PUBLISHED_BUILD: bool = option_env!("GITHUB_ACTIONS").is_some();
+
+/// What to install without asking, if the user allows it.
+pub fn auto_package(settings: &Settings, info: &UpdateInfo) -> Option<Package> {
+    let allowed = settings.auto_check_updates
+        && settings.auto_install_updates
+        && settings.dismissed_update_version != info.tag;
+    info.package.as_deref().filter(|_| allowed).cloned()
+}
+
+/// Update monitor of the desktop pet. It has no window to show progress in, so it leaves
+/// the installation to Chibi Studio while that is open.
+pub fn monitor_for_companion(settings: &Settings) -> UpdateMonitor {
+    let installer = SelfUpdater::default();
+    let tried = std::cell::RefCell::new(String::new());
+    UpdateMonitor::start(settings.into(), move |status, _| {
+        let UpdateStatus::Available(info) = status else {
+            return;
+        };
+        let failed = matches!(installer.state(), InstallState::Error(_));
+        if !PUBLISHED_BUILD || (*tried.borrow() == info.tag && !failed) || process::is_studio_running() {
+            return;
+        }
+        if let Some(package) = auto_package(&Settings::load(), info) {
+            tried.replace(info.tag.clone());
+            installer.start_for_later(package, || {});
+        }
+    })
 }
 
 impl From<&Settings> for UpdateConfig {
@@ -404,6 +436,35 @@ mod tests {
         enabled: true,
         every_hours: 6,
     };
+
+    #[test]
+    fn installs_by_itself_only_when_allowed() {
+        let asset = install::Asset {
+            name: "a".into(),
+            browser_download_url: String::new(),
+            size: 1,
+        };
+        let package = Package {
+            archive: asset.clone(),
+            sums: asset,
+        };
+        let ready = UpdateInfo {
+            package: Some(Box::new(package.clone())),
+            ..info("v9.0.0")
+        };
+        let on = Settings::default();
+        assert_eq!(auto_package(&on, &ready), Some(package));
+        assert_eq!(auto_package(&on, &info("v9.0.0")), None);
+        for change in [
+            (|s| s.auto_install_updates = false) as fn(&mut Settings),
+            |s| s.auto_check_updates = false,
+            |s| s.dismissed_update_version = "v9.0.0".into(),
+        ] {
+            let mut off = Settings::default();
+            change(&mut off);
+            assert_eq!(auto_package(&off, &ready), None);
+        }
+    }
 
     #[test]
     fn compares_semver_tags() {

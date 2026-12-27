@@ -277,8 +277,13 @@ pub struct Settings {
     pub calendar_custom_dates: Vec<CustomImportantDate>,
     pub chibi_link: LinkConfig,
     pub performance: PerformanceConfig,
+    /// Saved under a new name: it used to be off by default, and that old value is not a
+    /// choice the user made.
+    #[serde(rename = "free_memory_on_minimize")]
     pub release_studio_on_minimize: bool,
     pub auto_check_updates: bool,
+    /// Applied the next time the app starts. Needs `auto_check_updates`.
+    pub auto_install_updates: bool,
     pub update_check_hours: u32,
     pub dismissed_update_version: String,
     pub language: Language,
@@ -341,8 +346,9 @@ impl Default for Settings {
             calendar_custom_dates: Vec::new(),
             chibi_link: LinkConfig::default(),
             performance: PerformanceConfig::default(),
-            release_studio_on_minimize: false,
+            release_studio_on_minimize: true,
             auto_check_updates: true,
+            auto_install_updates: true,
             update_check_hours: 6,
             dismissed_update_version: String::new(),
             language: Language::Auto,
@@ -461,6 +467,7 @@ impl Settings {
         self.character_voice = fresh.character_voice;
         self.chibi_link = fresh.chibi_link.clone();
         self.auto_check_updates = fresh.auto_check_updates;
+        self.auto_install_updates = fresh.auto_install_updates;
         self.update_check_hours = fresh.update_check_hours;
         self.dismissed_update_version = fresh.dismissed_update_version.clone();
         self.language = fresh.language;
@@ -597,8 +604,12 @@ mod tests {
             serde_json::from_str(r#"{"active_character":"rias","size":240}"#).unwrap();
         assert_eq!(cfg.active_character, "rias");
         assert_eq!(cfg.performance, PerformanceConfig::default());
-        assert!(!cfg.release_studio_on_minimize);
+        assert!(cfg.release_studio_on_minimize);
+        let old: Settings =
+            serde_json::from_str(r#"{"release_studio_on_minimize":false}"#).unwrap();
+        assert!(old.release_studio_on_minimize);
         assert!(cfg.auto_check_updates && cfg.update_check_hours == 6);
+        assert!(cfg.auto_install_updates);
         assert_eq!(cfg.language, Language::Auto);
         assert!(cfg.last_seen_version.is_empty());
         let saved = serde_json::to_string(&Settings {
