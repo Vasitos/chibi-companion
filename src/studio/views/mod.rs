@@ -4,3 +4,4 @@ pub mod editor;
 pub mod extensions;
 pub mod gallery;
 pub mod performance;
+pub mod qol;

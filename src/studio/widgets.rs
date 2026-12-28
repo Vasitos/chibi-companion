@@ -320,6 +320,7 @@ pub enum Icon {
     Editor,
     Creator,
     Link,
+    QualityOfLife,
     Settings,
     Performance,
     Info,
@@ -409,6 +410,13 @@ fn draw_floral_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Co
             painter.circle_filled(at(-4.5, 3.2), 1.2, tint);
             painter.circle_filled(at(4.5, -3.2), 1.2, tint);
         }
+        Icon::QualityOfLife => {
+            // Blooming wellness heart/leaf
+            painter.circle_stroke(at(-2.8, -1.8), 3.0, line);
+            painter.circle_stroke(at(2.8, -1.8), 3.0, line);
+            painter.line_segment([at(-5.2, 0.2), at(0.0, 6.2)], line);
+            painter.line_segment([at(5.2, 0.2), at(0.0, 6.2)], line);
+        }
         Icon::Performance => {
             // 5-petal star pulse
             let pts = [
@@ -490,6 +498,13 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             painter.circle_stroke(at(-4.5, 3.5), 3.6, line);
             painter.circle_stroke(at(4.5, -3.5), 3.6, line);
             painter.line_segment([at(-1.7, 1.3), at(1.7, -1.3)], line);
+        }
+        Icon::QualityOfLife => {
+            // Clean heart / wellness spark icon
+            painter.circle_stroke(at(-3.0, -2.0), 3.1, line);
+            painter.circle_stroke(at(3.0, -2.0), 3.1, line);
+            painter.line_segment([at(-5.4, 0.2), at(0.0, 6.4)], line);
+            painter.line_segment([at(5.4, 0.2), at(0.0, 6.4)], line);
         }
         Icon::Performance => {
             let points = [

@@ -18,6 +18,22 @@ const ES_DOCS_PANELS = Object.fromEntries($$('[role=tabpanel]').map((p) => [p.id
 
 let activeArchNode = 'catalog';
 let activeSim = null;
+let activeAiProvider = 'pollinations';
+
+function renderAiGuide() {
+  const s = t();
+  const guide = s.aiGuides?.[activeAiProvider];
+  if (!guide) return;
+  $('#ai-guide-title').textContent = guide.title;
+  $('#ai-guide-summary').textContent = guide.summary;
+  const ol = $('#ai-guide-steps');
+  ol.replaceChildren(...guide.steps.map((step) => el('li', { textContent: step })));
+  $('#ai-guide-snippet').textContent = guide.snippet;
+  const link = $('#ai-guide-link');
+  link.href = guide.portalUrl;
+  link.textContent = guide.portalLabel;
+  $('#ai-guide-copy').dataset.copyValue = guide.copyUrl;
+}
 
 function renderArchDetail() {
   const s = t();
@@ -53,6 +69,7 @@ const applyLanguage = (code, save = true) => {
   for (const p of $$('[role=tabpanel]')) if (p.id in panels) p.innerHTML = panels[p.id];
   press($$('#lang-switch button'), $(`#lang-switch [data-lang="${code}"]`));
   renderArchDetail();
+  renderAiGuide();
 };
 
 for (const b of $$('#lang-switch button')) {
@@ -69,6 +86,22 @@ async function copy(text, button) {
   }
   clearTimeout(button.timer);
   button.timer = setTimeout(() => { button.textContent = label; }, 2200);
+}
+
+// Interactive AI Provider setup guides
+{
+  const aiBtns = $$('#ai-guide-flow .arch-node');
+  for (const btn of aiBtns) {
+    btn.addEventListener('click', () => {
+      activeAiProvider = btn.dataset.ai;
+      press(aiBtns, btn);
+      renderAiGuide();
+    });
+  }
+  $('#ai-guide-copy').addEventListener('click', (e) => {
+    const val = e.currentTarget.dataset.copyValue || 'https://text.pollinations.ai/v1';
+    copy(val, e.currentTarget);
+  });
 }
 
 // Interactive Microkernel Architecture diagram & simulator

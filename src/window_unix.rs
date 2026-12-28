@@ -454,10 +454,10 @@ impl UnixApp {
                     self.model.settings.save();
                     self.link.reconfigure(self.model.settings.chibi_link.clone());
                     if next_on {
-                        let act_label = self.model.current_activity_label();
+                        let act_label = self.model.current_link_activity_label();
                         let skey = self.model.link_state_key();
                         self.link
-                            .maybe_publish_presence(act_label, &self.character.id, skey);
+                            .maybe_publish_presence(&act_label, &self.character.id, skey);
                         let last = self.model.settings.chibi_link.last_peer_name.trim();
                         let msg = if !last.is_empty() {
                             trf("Buscando a {0}...", &[&last])
@@ -1234,10 +1234,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                                 self.model.settings.save();
                                 self.link.reconfigure(self.model.settings.chibi_link.clone());
                                 if next_on {
-                                    let act_label = self.model.current_activity_label();
+                                    let act_label = self.model.current_link_activity_label();
                                     let skey = self.model.link_state_key();
                                     self.link.maybe_publish_presence(
-                                        act_label,
+                                        &act_label,
                                         &self.character.id,
                                         skey,
                                     );
@@ -1367,10 +1367,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
 
-            let act_label = self.model.current_activity_label();
+            let act_label = self.model.current_link_activity_label();
             let state_key = self.model.link_state_key();
             self.link
-                .maybe_publish_presence(act_label, &self.character.id, state_key);
+                .maybe_publish_presence(&act_label, &self.character.id, state_key);
 
             if self.link.is_connected() && self.model.settings.chibi_link.share_private_preview {
                 self.link.set_share_private_preview(true);
@@ -1384,11 +1384,12 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 while let Some(req) = self.link.pop_preview_request() {
                     if req.char_id.eq_ignore_ascii_case(&self.character.id) {
                         self.shared_preview_char = Some(self.character.id.clone());
-                        if let Some(key) = SpriteKey::from_name(&req.pose_key) {
+                        if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(key);
                             if let Some(png) = self.character.encode_pose_preview_png(key, 128) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
-                                    &req.pose_key,
+                                    canon,
                                     &png,
                                 );
                                 self.shared_preview_poses.insert(key);
@@ -1397,12 +1398,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                 }
                 if self.shared_preview_char.as_deref() == Some(self.character.id.as_str()) {
-                    if let Some(cur_key) = SpriteKey::from_name(state_key) {
+                    if let Some(cur_key) = crate::peer_chibi::state_key_to_sprite_key(state_key) {
                         if self.shared_preview_poses.insert(cur_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(cur_key);
                             if let Some(png) = self.character.encode_pose_preview_png(cur_key, 128) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
-                                    state_key,
+                                    canon,
                                     &png,
                                 );
                             }

@@ -41,7 +41,9 @@ impl ChibiLink {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
-        ui.horizontal(|ui| {
+        let enabled = cx.settings.chibi_link.enabled;
+        let snap = load_group_snapshot();
+        ui.horizontal_wrapped(|ui| {
             title(
                 ui,
                 &p,
@@ -49,16 +51,41 @@ impl ChibiLink {
                 tr("El chibi de tu amigo aparece en tu pantalla, y el tuyo en la suya"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Single prominent master toggle button to activate / deactivate Chibi Link!
+                if enabled {
+                    if ui.button(tr("Desactivar Chibi Link")).clicked() {
+                        self.disconnect(cx);
+                    }
+                } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() {
+                    self.save(cx, true);
+                }
                 let dirty = self.config_changed(&cx.settings.chibi_link);
-                ui.add_enabled_ui(dirty, |ui| {
-                    if primary(ui, &p, tr("Guardar cambios")).clicked() {
+                if dirty {
+                    if ui.button(tr("Guardar cambios")).clicked() {
                         self.save(cx, cx.settings.chibi_link.enabled);
                     }
-                });
-                if dirty && ui.button(tr("Descartar")).clicked() {
-                    self.draft = cx.settings.chibi_link.clone();
+                    if ui.button(tr("Descartar")).clicked() {
+                        self.draft = cx.settings.chibi_link.clone();
+                    }
                 }
             });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if enabled && !snap.peers.is_empty() {
+                badge(
+                    ui,
+                    &trf("Conectado ({0} en línea)", &[&snap.peers.len()]),
+                    success(&p),
+                );
+            } else if enabled {
+                badge(ui, tr("Activado · Buscando amigos…"), color(p.accent));
+            } else {
+                badge(ui, tr("Desactivado"), color(p.text_muted));
+            }
+            if cx.settings.chibi_link.share_private_preview {
+                muted(ui, &p, tr("Chibis privados visibles en RAM (E2EE)"));
+            }
         });
         ui.add_space(10.0);
 
@@ -67,6 +94,7 @@ impl ChibiLink {
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                 card(&p).show(ui, |ui| self.connection(ui, cx));
+                ui.add_space(10.0);
                 card(&p).show(ui, |ui| self.friend(ui, cx));
             });
     }
@@ -74,23 +102,7 @@ impl ChibiLink {
     fn connection(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            section(ui, tr("Conexión"));
-            if cx.settings.chibi_link.enabled {
-                badge(ui, tr("Activado"), success(&p));
-            }
-        });
-        let mut enabled = cx.settings.chibi_link.enabled;
-        if ui
-            .checkbox(&mut enabled, tr("Activar Chibi Link"))
-            .changed()
-        {
-            if enabled {
-                self.save(cx, true);
-            } else {
-                self.disconnect(cx);
-            }
-        }
+        section(ui, tr("Conexión y emparejamiento"));
         ui.add_space(4.0);
         text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
         text_field(
@@ -99,7 +111,7 @@ impl ChibiLink {
             tr("Código de emparejamiento (el mismo en los dos equipos)"),
             &mut self.draft.pairing_code,
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button(tr("Generar código")).clicked() {
                 self.draft.pairing_code = generate_pairing_code();
             }
@@ -111,6 +123,16 @@ impl ChibiLink {
                 ui.ctx()
                     .copy_text(self.draft.pairing_code.trim().to_string());
                 cx.toast(tr("Código copiado"));
+            }
+            let saved = !cx.settings.chibi_link.pairing_code.is_empty();
+            if ui
+                .add_enabled(saved, egui::Button::new(tr("Olvidar conexión")))
+                .on_hover_text(tr("Borra el código y el amigo recordado de este equipo"))
+                .clicked()
+                && cx.update_settings(|s| s.chibi_link.forget())
+            {
+                self.draft = cx.settings.chibi_link.clone();
+                cx.toast(tr("Conexión olvidada"));
             }
         });
         muted(
@@ -271,26 +293,6 @@ impl ChibiLink {
                 });
             }
         }
-
-        ui.add_space(8.0);
-        let (enabled, saved) = (link.enabled, !link.pairing_code.is_empty());
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(enabled, egui::Button::new(tr("Desconectar")))
-                .clicked()
-            {
-                self.disconnect(cx);
-            }
-            if ui
-                .add_enabled(saved, egui::Button::new(tr("Olvidar conexión")))
-                .on_hover_text(tr("Borra el código y el amigo recordado de este equipo"))
-                .clicked()
-                && cx.update_settings(|s| s.chibi_link.forget())
-            {
-                self.draft = cx.settings.chibi_link.clone();
-                cx.toast(tr("Conexión olvidada"));
-            }
-        });
     }
 
     /// Leaves unsaved edits alone, so it works even with a half-typed code.

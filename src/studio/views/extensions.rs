@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use chibi_companion::calendar::days_in_month;
 use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
@@ -19,7 +18,6 @@ use chibi_companion::sound::{play_installed_sound_pack, play_sound_pack_manifest
 use chibi_companion::sound_packs;
 use chibi_companion::theme::parse_hex_rgb;
 use chibi_companion::theme_packs;
-use chibi_companion::weather::{self, WeatherSnapshot};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::studio::theme_bridge::{color, success, warning};
@@ -32,7 +30,7 @@ enum ExtTab {
     Characters,
     Themes,
     Sounds,
-    Modules,
+    Plugins,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +51,6 @@ enum BgMsg {
         kind: InstallKind,
         result: Result<PackMeta, String>,
     },
-    WeatherChecked(Result<WeatherSnapshot, String>),
 }
 
 pub struct Extensions {
@@ -68,10 +65,6 @@ pub struct Extensions {
     /// Installed characters that are not as they were published.
     edited: HashSet<String>,
     banner_dismissed: bool,
-    weather_checking: bool,
-    weather_preview: Option<Result<WeatherSnapshot, String>>,
-    weather_city_draft: String,
-    weather_city_synced: bool,
 }
 
 impl Default for Extensions {
@@ -87,10 +80,6 @@ impl Default for Extensions {
             pending_updates: Vec::new(),
             edited: HashSet::new(),
             banner_dismissed: false,
-            weather_checking: false,
-            weather_preview: None,
-            weather_city_draft: String::new(),
-            weather_city_synced: false,
         }
     }
 }
@@ -210,14 +199,9 @@ impl Extensions {
                         Err(e) => cx.error(e),
                     }
                 }
-                BgMsg::WeatherChecked(res) => {
-                    self.weather_checking = false;
-                    self.weather_preview = Some(res);
-                    finished = true;
-                }
             }
         }
-        if finished && !self.loading && self.installing_id.is_none() && !self.weather_checking {
+        if finished && !self.loading && self.installing_id.is_none() {
             self.rx = None;
         }
         replaced
@@ -290,17 +274,13 @@ impl Extensions {
         }
 
         let p = cx.palette();
-        if !self.weather_city_synced {
-            self.weather_city_draft = cx.settings.weather.city.clone();
-            self.weather_city_synced = true;
-        }
 
         ui.horizontal_wrapped(|ui| {
             title(
                 ui,
                 &p,
                 tr("Extensiones"),
-                tr("Personajes, temas independientes, packs de sonidos y módulos opcionales"),
+                tr("Personajes, temas independientes, packs de sonidos y plugins (.chibiext)"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match self.tab {
@@ -353,7 +333,7 @@ impl Extensions {
                             cx.pick(Purpose::ImportSoundPack, dialog.pick_file());
                         }
                     }
-                    ExtTab::Modules => {
+                    ExtTab::Plugins => {
                         if ui
                             .add_enabled(
                                 !cx.is_busy(),
@@ -378,9 +358,9 @@ impl Extensions {
                 (ExtTab::Themes, tr("Temas"), cx.settings.active_theme_pack.is_some()),
                 (ExtTab::Sounds, tr("Sonidos"), cx.settings.active_sound_pack.is_some()),
                 (
-                    ExtTab::Modules,
-                    tr("Módulos"),
-                    cx.settings.wellness.enabled || cx.settings.weather.enabled,
+                    ExtTab::Plugins,
+                    tr("Plugins"),
+                    !cx.settings.enabled_plugins.is_empty(),
                 ),
             ];
             for (t, label, marked) in tabs {
@@ -399,7 +379,7 @@ impl Extensions {
                     match self.tab {
                         ExtTab::Themes => self.ui_themes(ui, cx),
                         ExtTab::Sounds => self.ui_sounds(ui, cx),
-                        ExtTab::Modules => self.ui_modules(ui, cx),
+                        ExtTab::Plugins => self.ui_plugins(ui, cx),
                         ExtTab::Characters => {}
                     }
                 });
@@ -963,181 +943,10 @@ impl Extensions {
         }
     }
 
-    fn ui_modules(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    fn ui_plugins(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
 
-        // 1. Wellness & Active Breaks
-        card(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                section(ui, tr("Bienestar y pausas activas"));
-                if cx.settings.wellness.enabled {
-                    badge(ui, tr("Activo"), success(&p));
-                }
-            });
-            muted(
-                ui,
-                &p,
-                tr("Tu chibi te recuerda tomar agua, descansar la vista (20-20-20) y estirarte sin interrumpir tus bloques de enfoque."),
-            );
-            ui.add_space(6.0);
-            let mut w = cx.settings.wellness.clone();
-            let mut changed = ui
-                .checkbox(&mut w.enabled, tr("Activar recordatorios de bienestar"))
-                .changed();
-            if w.enabled {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Agua (min):"));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut w.water_mins).range(0..=180))
-                        .changed();
-                    ui.add_space(8.0);
-                    ui.label(tr("Vista 20-20-20 (min):"));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut w.eye_rest_mins).range(0..=180))
-                        .changed();
-                    ui.add_space(8.0);
-                    ui.label(tr("Estiramiento (min):"));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut w.stretch_mins).range(0..=240))
-                        .changed();
-                });
-                changed |= ui
-                    .checkbox(&mut w.play_sound, tr("Reproducir aviso suave"))
-                    .changed();
-            }
-            if changed {
-                cx.update_settings(|s| s.wellness = w.clone());
-            }
-        });
-        ui.add_space(10.0);
-
-        // 2. Desktop Weather & Air Quality
-        card(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                section(ui, tr("Clima y calidad del aire"));
-                if cx.settings.weather.enabled {
-                    badge(ui, tr("Activo"), success(&p));
-                }
-            });
-            muted(
-                ui,
-                &p,
-                tr("Consulta clima y contaminación cada 30 min (Open-Meteo, gratis y sin API key). Avisa si hay mucho sol, lluvia o mala calidad del aire."),
-            );
-            ui.add_space(6.0);
-            let mut wc = cx.settings.weather.clone();
-            let mut changed = ui
-                .checkbox(&mut wc.enabled, tr("Activar clima en el escritorio"))
-                .changed();
-            if wc.enabled {
-                ui.add_space(4.0);
-                text_field(
-                    ui,
-                    &p,
-                    tr("Ciudad (vacío = ubicación aproximada)"),
-                    &mut self.weather_city_draft,
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr("Guardar ciudad")).clicked() {
-                        wc.city = self.weather_city_draft.trim().to_string();
-                        changed = true;
-                        cx.toast(tr("Ciudad del clima actualizada"));
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.weather_checking,
-                            egui::Button::new(tr("Consultar ahora")),
-                        )
-                        .clicked()
-                    {
-                        let city = self.weather_city_draft.trim().to_string();
-                        let ctx = ui.ctx().clone();
-                        let (tx, rx) = mpsc::channel();
-                        self.rx = Some(rx);
-                        self.weather_checking = true;
-                        std::thread::spawn(move || {
-                            let res = weather::fetch_weather_snapshot(&city);
-                            let _ = tx.send(BgMsg::WeatherChecked(res));
-                            ctx.request_repaint();
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    changed |= ui.checkbox(&mut wc.alert_sun, tr("Avisar sol / UV alto")).changed();
-                    changed |= ui.checkbox(&mut wc.alert_rain, tr("Avisar lluvia")).changed();
-                    changed |= ui
-                        .checkbox(&mut wc.alert_pollution, tr("Avisar contaminación (AQI)"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut wc.particles_enabled, tr("Partículas de clima"))
-                        .changed();
-                });
-
-                if let Some(ref preview) = self.weather_preview {
-                    ui.add_space(6.0);
-                    match preview {
-                        Ok(snap) => {
-                            let aqi_text = snap
-                                .us_aqi
-                                .map(|a| format!("AQI {a}"))
-                                .unwrap_or_else(|| "AQI —".to_string());
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {:.0}°C · {} · UV {:.0} · {}",
-                                    snap.city_label,
-                                    snap.temp_c,
-                                    snap.kind.label(),
-                                    snap.uv_index,
-                                    aqi_text
-                                ))
-                                .strong(),
-                            );
-                            if let Some((_, msg)) = weather::weather_advisory(snap, &wc) {
-                                ui.label(RichText::new(msg).small().color(warning(&p)));
-                            }
-                        }
-                        Err(err) => {
-                            muted(ui, &p, err);
-                        }
-                    }
-                }
-            }
-            if changed {
-                cx.update_settings(|s| s.weather = wc.clone());
-            }
-        });
-        ui.add_space(10.0);
-
-        // 3. Mini-interactions / Toys
-        card(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                section(ui, tr("Mini-interacciones y juguetes"));
-                if cx.settings.toys_enabled {
-                    badge(ui, tr("Activo"), success(&p));
-                }
-            });
-            muted(
-                ui,
-                &p,
-                tr("Lanza una pelotita, una galleta, un ovillo o una regadera desde el menú clic derecho de tu chibi (Juguetes y juegos) para que corra a atraparlos."),
-            );
-            ui.add_space(6.0);
-            let mut toys = cx.settings.toys_enabled;
-            if ui
-                .checkbox(&mut toys, tr("Permitir juguetes en el escritorio"))
-                .changed()
-            {
-                cx.update_settings(|s| s.toys_enabled = toys);
-            }
-        });
-        ui.add_space(10.0);
-
-        // 4. Installed .chibiext Plugins (VS Code-style Microkernel Extension Host)
+        // Installed .chibiext Plugins (VS Code-style Microkernel Extension Host)
         let plugins_root = plugin_host::plugins_dir();
         let installed_plugins = plugin_host::discover_plugins(&plugins_root);
         card(&p).show(ui, |ui| {
@@ -1146,37 +955,8 @@ impl Extensions {
             muted(
                 ui,
                 &p,
-                tr("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Importa un .chibiext arriba."),
+                tr("Extensiones externas con permisos explícitos (burbujas, poses, partículas, sonidos o juguetes). Bienestar, Clima y Calendario ahora tienen su propio menú «Calidad de vida»."),
             );
-            ui.add_space(6.0);
-            let mut birthday = cx.settings.birthday;
-            let mut has_birthday = birthday.is_some();
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut has_birthday, tr("Celebrar mi cumpleaños"))
-                    .changed()
-                {
-                    birthday = has_birthday.then_some((1, 1));
-                }
-                if let Some((month, day)) = &mut birthday {
-                    ui.label(tr("Día:"));
-                    // 2024: leap year, so Feb 29 can be chosen
-                    let last_day = days_in_month(2024, *month);
-                    ui.add(egui::DragValue::new(day).range(1..=last_day));
-                    ui.label(tr("Mes:"));
-                    if ui.add(egui::DragValue::new(month).range(1..=12)).changed() {
-                        *day = (*day).min(days_in_month(2024, *month));
-                    }
-                }
-            });
-            muted(
-                ui,
-                &p,
-                tr("Lo usan plugins como Saludos por Hora. La fecha se queda en tu PC."),
-            );
-            if birthday != cx.settings.birthday {
-                cx.update_settings(|s| s.birthday = birthday);
-            }
             ui.add_space(6.0);
             if installed_plugins.is_empty() {
                 muted(ui, &p, tr("Aún no hay plugins .chibiext instalados."));
