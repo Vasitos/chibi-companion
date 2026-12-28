@@ -1745,9 +1745,9 @@ intro = ["Hello!"]
         use crate::config::PerformancePreset;
         let eco = PerformanceConfig::default().with_preset(PerformancePreset::Eco);
         let entry = CharacterEntry {
-            id: "kiku".to_string(),
-            name: "Kiku".to_string(),
-            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku"),
+            id: "reizon".to_string(),
+            name: "Reizon".to_string(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/reizon"),
         };
         let ch = load_character(&entry).expect("pack should load");
         let poses = &SpriteKey::ALL[1..12];
@@ -1839,8 +1839,7 @@ intro = ["Hello!"]
     }
 
     #[test]
-    fn kiku_extension_pack_is_not_bundled_and_supports_all_features() {
-        // Kiku must stay an opt-in extension and never be embedded in default installs.
+    fn store_characters_are_not_bundled() {
         assert!(
             !EMBEDDED_DEFAULT_FILES.iter().any(|(rel, _)| {
                 ["kiku/", "endercito/", "drx-akali-elite/"]
@@ -1849,38 +1848,78 @@ intro = ["Hello!"]
             }),
             "store characters must not be embedded in default bundled characters"
         );
+        // Kiku lives only in the chibi-extensions repo.
+        assert!(!PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku").exists());
+    }
 
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions/kiku");
+    #[test]
+    fn full_pack_supports_theme_license_animations_skins_and_round_trip() {
+        // A full-featured pack made from the art of an included character.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("full-pack");
+        let art = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("characters/reizon/sprites");
+        fs::create_dir_all(dir.join("sprites")).unwrap();
+        fs::create_dir_all(dir.join("skins/casual")).unwrap();
+        for e in fs::read_dir(&art).unwrap().flatten() {
+            fs::copy(e.path(), dir.join("sprites").join(e.file_name())).unwrap();
+        }
+        for (from, to) in [("happy", "dance"), ("fall", "hard_land")] {
+            fs::copy(art.join(format!("{from}.png")), dir.join(format!("sprites/{to}.png"))).unwrap();
+        }
+        fs::copy(art.join("wave.png"), dir.join("skins/casual/idle.png")).unwrap();
+        let animated = ["idle", "wave", "walk", "run", "dance", "music_hype", "sleep"];
+        let animations: String = animated
+            .iter()
+            .map(|n| format!("{n} = {{ frames = [\"sprites/{n}.png\", \"sprites/wink.png\"], fps = 4.0 }}\n"))
+            .collect();
+        fs::write(
+            dir.join("character.toml"),
+            format!(
+                r##"name = "Full Pack"
+author = "Test"
+high_drop_threshold_px = 120.0
+[animations]
+{animations}
+[[skins]]
+id = "casual"
+name = "Casual"
+dir = "skins/casual"
+[theme]
+name = "Test Theme"
+bg = "#123456"
+[license]
+id = "exclusive"
+holder = "Holder"
+allow_in_app = true
+allow_other_apps = false
+allow_derivatives = false
+allow_redistribution = false
+allow_commercial = false
+[phrases]
+hard_land = ["Ouch."]
+"##
+            ),
+        )
+        .unwrap();
+
         let entry = CharacterEntry {
-            id: "kiku".to_string(),
-            name: "Kiku".to_string(),
+            id: "full-pack".to_string(),
+            name: "Full Pack".to_string(),
             dir: dir.clone(),
         };
-        let mut ch = load_character(&entry).expect("kiku extension pack should load");
-        assert_eq!(ch.manifest.name, "Kiku");
-        assert_eq!(ch.manifest.author, "Vasitos");
+        let mut ch = load_character(&entry).expect("full pack should load");
+        assert_eq!(ch.manifest.name, "Full Pack");
         assert!(ch.manifest.supports_high_drop_reaction());
         assert!(!ch.manifest.high_drop_phrases().is_empty());
 
-        // Kiku must declare her specialized theme & Vasitos Exclusive license.
-        let theme = ch.manifest.theme.as_ref().expect("kiku should declare [theme]");
-        assert_eq!(theme.name, "Todoroki Blossom");
-        let kiku_pal = crate::theme::resolve_palette(
-            crate::theme::ThemeId::Dark,
-            true,
-            Some(theme),
-        );
-        assert_ne!(kiku_pal, crate::theme::ThemeId::Dark.palette());
-        let fallback_pal = crate::theme::resolve_palette(
-            crate::theme::ThemeId::Dark,
-            false,
-            Some(theme),
-        );
-        assert_eq!(fallback_pal, crate::theme::ThemeId::Dark.palette());
+        let theme = ch.manifest.theme.as_ref().expect("[theme] should load");
+        assert_eq!(theme.name, "Test Theme");
+        let dark = crate::theme::ThemeId::Dark;
+        assert_ne!(crate::theme::resolve_palette(dark, true, Some(theme)), dark.palette());
+        assert_eq!(crate::theme::resolve_palette(dark, false, Some(theme)), dark.palette());
 
-        let lic = ch.manifest.license.as_ref().expect("kiku should declare [license]");
-        assert_eq!(lic.id, "vasitos-exclusive");
-        assert_eq!(lic.holder, "Vasitos");
+        let lic = ch.manifest.license.as_ref().expect("[license] should load");
+        assert_eq!((lic.id.as_str(), lic.holder.as_str()), ("exclusive", "Holder"));
         assert!(lic.allow_in_app);
         assert!(!lic.allow_other_apps);
         assert!(!lic.allow_derivatives);
@@ -1893,78 +1932,46 @@ intro = ["Hello!"]
         assert!(legacy.theme.is_none());
         assert!(legacy.license.is_none());
 
-        // Every single SpriteKey pose must have a dedicated 512x512 sprite.
         for &(key, stem) in SpriteKey::ALL {
-            assert!(ch.has_sprite(key), "kiku is missing pose {stem}");
+            assert!(ch.has_sprite(key), "missing pose {stem}");
         }
-        for sub in ["sprites", "skins/casual-tokyo"] {
-            let folder = dir.join(sub);
-            assert!(folder.is_dir(), "missing folder {}", folder.display());
-            let pngs: Vec<_> = fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
-                .collect();
-            assert!(!pngs.is_empty(), "{sub} should contain PNG sprites");
-            for p in pngs {
-                let (w, h) = image::image_dimensions(&p).expect("valid PNG dimensions");
-                assert_eq!((w, h), (512, 512), "sprite {} must be 512x512", p.display());
-            }
+        for name in animated {
+            let key = SpriteKey::from_name(name).unwrap();
+            assert_ne!(
+                ch.frame_index(key, 0.0),
+                ch.frame_index(key, 0.26),
+                "animation {name} should advance frames"
+            );
         }
 
-        // Multi-frame animations must animate in base outfit.
-        for (anim_key, name) in [
-            (SpriteKey::Idle, "idle"),
-            (SpriteKey::Wave, "wave"),
-            (SpriteKey::Walk, "walk"),
-            (SpriteKey::Run, "run"),
-            (SpriteKey::Dance, "dance"),
-            (SpriteKey::MusicHype, "music_hype"),
-            (SpriteKey::Sleep, "sleep"),
-        ] {
-            let step = 1.05 / ch.manifest.animations[name].fps;
-            let f0 = ch.frame_index(anim_key, 0.0);
-            let f1 = ch.frame_index(anim_key, step);
-            assert_ne!(f0, f1, "kiku animation {anim_key:?} should advance frames");
-        }
-
-        // Switching to Casual Tokio skin must override idle without flashing base outfit animation.
+        // A skin must override idle without flashing the base outfit's animation.
         assert_eq!(ch.available_skins().len(), 1);
-        assert_eq!(ch.available_skins()[0].id, "casual-tokyo");
-        let base_idle = ch.with_sprite_frame(SpriteKey::Idle, 0.0, 195, |pm| pm.data().to_vec());
-        assert!(ch.set_skin(Some("casual-tokyo")));
-        let casual_idle_0 =
-            ch.with_sprite_frame(SpriteKey::Idle, 0.0, 195, |pm| pm.data().to_vec());
-        let casual_idle_1 =
-            ch.with_sprite_frame(SpriteKey::Idle, 1.0, 195, |pm| pm.data().to_vec());
-        assert_ne!(base_idle, casual_idle_0, "casual skin should change idle appearance");
-        assert_eq!(
-            casual_idle_0, casual_idle_1,
-            "casual skin static idle must not flash back to base idle_2 animation"
-        );
+        assert_eq!(ch.available_skins()[0].id, "casual");
+        let idle = |ch: &LoadedCharacter, t: f32| {
+            ch.with_sprite_frame(SpriteKey::Idle, t, 195, |pm| pm.data().to_vec())
+        };
+        let base_idle = idle(&ch, 0.0);
+        assert!(ch.set_skin(Some("casual")));
+        assert_ne!(base_idle, idle(&ch, 0.0), "the skin should change idle");
+        assert_eq!(idle(&ch, 0.0), idle(&ch, 0.26), "the skin's static idle must not animate");
         assert!(ch.set_skin(None));
         assert_ne!(
             ch.frame_index(SpriteKey::Idle, 0.0),
-            ch.frame_index(SpriteKey::Idle, 1.0),
-            "restoring base outfit should restore idle animation"
+            ch.frame_index(SpriteKey::Idle, 0.26),
+            "restoring the base outfit should restore the idle animation"
         );
 
-        // Exporting & importing as a .chibipack must round-trip cleanly with all 48 sprites.
-        let tmp_root = std::env::temp_dir().join(format!("chibi_kiku_pack_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp_root);
-        fs::create_dir_all(&tmp_root).unwrap();
-        let pack_path = tmp_root.join("kiku.chibipack");
-        let exported = crate::chibipack::export_chibipack(&dir, &pack_path)
-            .expect("kiku should export to .chibipack");
-        assert_eq!(exported.id, "kiku");
-        assert_eq!(exported.sprite_count, 69);
-        let imported_dir = tmp_root.join("installed");
-        fs::create_dir_all(&imported_dir).unwrap();
-        let imported = crate::chibipack::import_chibipack(&pack_path, &imported_dir)
-            .expect("kiku .chibipack should import cleanly");
-        assert_eq!(imported.id, "kiku");
-        assert!(imported_dir.join("kiku/skins/casual-tokyo/idle.png").is_file());
-        let _ = fs::remove_dir_all(&tmp_root);
+        // Exporting and importing as a .chibipack must keep everything.
+        let pack_path = tmp.path().join("full-pack.chibipack");
+        let exported = crate::chibipack::export_chibipack(&dir, &pack_path).expect("should export");
+        assert_eq!(exported.id, "full-pack");
+        let sprites = fs::read_dir(dir.join("sprites")).unwrap().count();
+        assert_eq!(exported.sprite_count, sprites + 1);
+        let installed = tmp.path().join("installed");
+        fs::create_dir_all(&installed).unwrap();
+        let imported =
+            crate::chibipack::import_chibipack(&pack_path, &installed).expect("should import");
+        assert_eq!(imported.id, "full-pack");
+        assert!(installed.join("full-pack/skins/casual/idle.png").is_file());
     }
 }
