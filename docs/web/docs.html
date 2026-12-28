@@ -35,6 +35,7 @@
     <p class="lead" data-i18n="docsPageLead">Referencia completa para creadores de packs (.chibipack), temas personalizados, licencias, instalación avanzada y mediciones de rendimiento.</p>
     <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem">
       <a class="soft" href="#docs" data-i18n="docsTitle">Documentación</a>
+      <a class="soft" href="#ia" data-i18n="docsNavAi">Guía interactiva de IA</a>
       <a class="soft" href="#arquitectura" data-i18n="docsNavArch">Arquitectura Microkernel</a>
       <a class="soft" href="#crear-pack" data-i18n="docsNavPack">Guía de .chibipack y temas</a>
       <a class="soft" href="#generador" data-i18n="genTitle">Genera tu character.toml</a>
@@ -109,6 +110,61 @@
           <p>Tu chibi te recuerda los próximos eventos con su burbuja desde cualquier enlace <code>.ics</code> (Google Calendar, Outlook, iCloud, Nextcloud o Proton). Solo lectura, con protección SSRF frente a direcciones locales.</p>
         </article>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Guía interactiva de proveedores IA ============ -->
+<section id="ia" class="make">
+  <div class="wrap">
+    <div class="split-head">
+      <h2 data-i18n="aiGuideTitle">Guía interactiva de proveedores IA y API keys</h2>
+      <p class="lead" data-i18n="aiGuideLead">Chibi Companion funciona gratis y sin API key usando Pollinations por defecto. También puedes añadir Gemini, OpenRouter, Ollama o N proveedores compatibles con OpenAI con respaldo automático si uno se agota.</p>
+    </div>
+
+    <div class="arch-card">
+      <div class="arch-flow" id="ai-guide-flow" role="group" data-i18n-aria="aiGuideAria" aria-label="Selector interactivo de proveedor IA">
+        <button type="button" class="arch-node" data-ai="pollinations" aria-pressed="true">
+          <span class="arch-step">Default · Gratis</span>
+          <b>Pollinations</b>
+          <small data-i18n="aiP1Sub">Sin API key · listo al instante</small>
+        </button>
+        <button type="button" class="arch-node" data-ai="gemini" aria-pressed="false">
+          <span class="arch-step">Google</span>
+          <b>Gemini AI Studio</b>
+          <small data-i18n="aiP2Sub">API key gratuita de Google</small>
+        </button>
+        <button type="button" class="arch-node" data-ai="openrouter" aria-pressed="false">
+          <span class="arch-step">Router</span>
+          <b>OpenRouter</b>
+          <small data-i18n="aiP3Sub">Modelos :free y catálogo amplio</small>
+        </button>
+        <button type="button" class="arch-node" data-ai="ollama" aria-pressed="false">
+          <span class="arch-step">100 % Local</span>
+          <b>Ollama</b>
+          <small data-i18n="aiP4Sub">Sin nube ni clave, en tu PC</small>
+        </button>
+        <button type="button" class="arch-node" data-ai="custom" aria-pressed="false">
+          <span class="arch-step">+ N extra</span>
+          <b data-i18n="aiP5Title">OpenAI-Compatible</b>
+          <small data-i18n="aiP5Sub">Groq, DeepSeek, LM Studio…</small>
+        </button>
+      </div>
+
+      <div class="arch-detail" aria-live="polite">
+        <h3 id="ai-guide-title">Pollinations (Gratis, sin API key)</h3>
+        <p id="ai-guide-summary">Activado por defecto en Ajustes → IA y Proveedores. No requiere cuenta ni tarjeta: solo activa el interruptor de IA en Chibi Studio.</p>
+        <ol id="ai-guide-steps" style="margin:.6rem 0 1rem 1.2rem;display:grid;gap:.45rem"></ol>
+        <pre class="code"><code id="ai-guide-snippet">URL: https://text.pollinations.ai/v1
+Modelo: openai-fast
+API Key: (vacío — no necesaria)</code></pre>
+        <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.85rem">
+          <button type="button" class="soft" id="ai-guide-copy" data-i18n="aiCopyUrl">Copiar URL del proveedor</button>
+          <a class="cta small" id="ai-guide-link" href="https://text.pollinations.ai/" target="_blank" rel="noopener noreferrer" data-i18n="aiOpenPortal">Abrir portal del proveedor →</a>
+        </div>
+      </div>
+
+      <p class="arch-sim-out" style="margin-top:.8rem" data-i18n="aiFallbackNote">Respaldo automático: si un proveedor no tiene API key se omite sin marcar error. Si el proveedor activo se queda sin créditos o alcanza el límite (402/429), Chibi Companion cambia automáticamente al siguiente proveedor activo en tu lista.</p>
     </div>
   </div>
 </section>
