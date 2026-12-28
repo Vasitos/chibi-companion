@@ -1372,7 +1372,11 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             self.link
                 .maybe_publish_presence(&act_label, &self.character.id, state_key);
 
-            if self.link.is_connected() && self.model.settings.chibi_link.share_private_preview {
+            const MAX_PROACTIVE_PREVIEW_POSES: usize = 6;
+            if self.link.is_connected()
+                && self.model.settings.chibi_link.share_private_preview
+                && !self.link.is_rate_limited()
+            {
                 self.link.set_share_private_preview(true);
                 if self.shared_preview_char.as_deref() != Some(self.character.id.as_str()) {
                     self.shared_preview_char = None;
@@ -1386,7 +1390,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         self.shared_preview_char = Some(self.character.id.clone());
                         if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(key);
-                            if let Some(png) = self.character.encode_pose_preview_png(key, 128) {
+                            if let Some(png) = self.character.encode_pose_preview_png(key, 96) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     canon,
@@ -1397,11 +1401,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         }
                     }
                 }
-                if self.shared_preview_char.as_deref() == Some(self.character.id.as_str()) {
+                if self.shared_preview_char.as_deref() == Some(self.character.id.as_str())
+                    && self.shared_preview_poses.len() < MAX_PROACTIVE_PREVIEW_POSES
+                {
                     if let Some(cur_key) = crate::peer_chibi::state_key_to_sprite_key(state_key) {
                         if self.shared_preview_poses.insert(cur_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(cur_key);
-                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 128) {
+                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 96) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     canon,
@@ -1412,7 +1418,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                 }
             } else {
-                self.link.set_share_private_preview(false);
+                self.link
+                    .set_share_private_preview(self.model.settings.chibi_link.share_private_preview);
                 while self.link.pop_preview_request().is_some() {}
             }
 
@@ -1516,7 +1523,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     &self.model.settings,
                 );
             }
-            if self.link.is_connected() {
+            if self.link.is_connected() && !self.link.is_rate_limited() {
                 for (cid, pose) in self.peers.collect_preview_requests(&self.available_characters) {
                     self.link.send_preview_request(&cid, &pose);
                 }

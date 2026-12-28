@@ -139,9 +139,9 @@ pub struct PeerGroup<V> {
     /// Lines said in the current game.
     spoken: Vec<String>,
     guests: GuestCharacters,
-    /// Tracks `(sid, char_id, pose_key)` last requested for RAM preview so dropped or late-enabled
-    /// private previews automatically retry every 20 seconds until received.
-    requested_previews: std::collections::HashMap<(String, String, String), Instant>,
+    /// Tracks `(sid, char_id, pose_key)` last requested + attempt count so private previews
+    /// retry gently without ever spamming relay quotas.
+    requested_previews: std::collections::HashMap<(String, String, String), (Instant, u8)>,
     last_scan: Instant,
 }
 
@@ -393,14 +393,15 @@ impl<V: Default> PeerGroup<V> {
             .retain(|(sid, _, _), _| self.slots.iter().any(|s| s.model.sid == *sid));
     }
 
-    /// Returns `(char_id, pose_key)` preview requests for online friends using a private
-    /// character that is neither installed locally nor present in the extension store.
-    /// Retries every 20s while the pose is still missing (handles packet loss or late opt-in).
+    /// Returns at most ONE `(char_id, pose_key)` preview request per call for online friends
+    /// using a private character that is neither installed locally nor present in the extension
+    /// store. Retries gently (every 90s, max 2 attempts per pose) to avoid burning relay quotas.
     pub fn collect_preview_requests(
         &mut self,
         available: &[CharacterEntry],
     ) -> Vec<(String, String)> {
-        const RETRY_INTERVAL: Duration = Duration::from_secs(20);
+        const RETRY_INTERVAL: Duration = Duration::from_secs(90);
+        const MAX_PREVIEW_ATTEMPTS: u8 = 2;
         let mut reqs = Vec::new();
         for slot in &self.slots {
             if is_local_companion_sid(&slot.model.sid) {
@@ -429,14 +430,17 @@ impl<V: Default> PeerGroup<V> {
             // Always request `idle` first so the friend's private chibi appears immediately.
             if !has_pose(SpriteKey::Idle) {
                 let idle_k = (slot.model.sid.clone(), lower.clone(), "idle".to_string());
-                let due = self
-                    .requested_previews
-                    .get(&idle_k)
-                    .map(|t| t.elapsed() >= RETRY_INTERVAL)
-                    .unwrap_or(true);
+                let (due, next_count) = match self.requested_previews.get(&idle_k) {
+                    Some((t, count)) => {
+                        (*count < MAX_PREVIEW_ATTEMPTS && t.elapsed() >= RETRY_INTERVAL, count + 1)
+                    }
+                    None => (true, 1),
+                };
                 if due {
-                    self.requested_previews.insert(idle_k, Instant::now());
+                    self.requested_previews
+                        .insert(idle_k, (Instant::now(), next_count));
                     reqs.push((cid.to_string(), "idle".to_string()));
+                    return reqs;
                 }
             }
             let pose = slot.model.state_key.trim().to_lowercase();
@@ -445,14 +449,18 @@ impl<V: Default> PeerGroup<V> {
                     if !has_pose(key) {
                         let canon = canonical_pose_name(key).to_string();
                         let pose_k = (slot.model.sid.clone(), lower, canon.clone());
-                        let due = self
-                            .requested_previews
-                            .get(&pose_k)
-                            .map(|t| t.elapsed() >= RETRY_INTERVAL)
-                            .unwrap_or(true);
+                        let (due, next_count) = match self.requested_previews.get(&pose_k) {
+                            Some((t, count)) => (
+                                *count < MAX_PREVIEW_ATTEMPTS && t.elapsed() >= RETRY_INTERVAL,
+                                count + 1,
+                            ),
+                            None => (true, 1),
+                        };
                         if due {
-                            self.requested_previews.insert(pose_k, Instant::now());
+                            self.requested_previews
+                                .insert(pose_k, (Instant::now(), next_count));
                             reqs.push((cid.to_string(), canon));
+                            return reqs;
                         }
                     }
                 }

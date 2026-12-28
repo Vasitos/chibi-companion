@@ -526,7 +526,8 @@ impl CompanionModel {
         self.current_activity_label().to_string()
     }
 
-    /// Compact state pose key shared over Chibi Link so the friend's peer chibi mirrors our pose.
+    /// Compact state pose key shared over Chibi Link so the friend's peer chibi mirrors
+    /// meaningful activities without broadcasting noisy local idle animations.
     pub fn link_state_key(&self) -> &'static str {
         match self.state {
             CompanionState::Drag => "drag",
@@ -536,25 +537,6 @@ impl CompanionModel {
             CompanionState::Peeking => "peeking",
             CompanionState::Studying => "studying",
             CompanionState::Sleep => "sleep",
-            CompanionState::Drinking => "drinking",
-            CompanionState::Snack => "snack",
-            CompanionState::Relax => "relax",
-            CompanionState::Curious => "curious",
-            CompanionState::SittingIdle => "sitting_idle",
-            CompanionState::Dance => "dance",
-            CompanionState::Happy => "happy",
-            CompanionState::Jump => "jump",
-            CompanionState::Wave | CompanionState::IntroWave | CompanionState::OutroWave => "wave",
-            CompanionState::Wink => "wink",
-            CompanionState::Shy => "shy",
-            CompanionState::Pout => "pout",
-            CompanionState::Angry => "angry",
-            CompanionState::Surprised => "surprised",
-            CompanionState::Cry => "cry",
-            CompanionState::Walk => "walk",
-            CompanionState::Run => "run",
-            CompanionState::Fall => "fall",
-            CompanionState::HardLand => "hard_land",
             _ => match self.study_mode {
                 StudyTimerMode::PomodoroFocus | StudyTimerMode::Stopwatch => "studying",
                 _ => "idle",
@@ -2881,5 +2863,51 @@ mod tests {
             model.tick(0.016, area, &study_act, &akali_manifest);
         }
         assert_eq!(model.state, CompanionState::HardLand);
+    }
+
+    #[test]
+    fn link_state_key_only_emits_meaningful_remote_states() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let manifest = CharacterManifest::default();
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+
+        // Meaningful activity states MUST stay distinct on the wire
+        for (st, expected) in [
+            (CompanionState::Gaming, "gaming"),
+            (CompanionState::Music, "music"),
+            (CompanionState::Watching, "watching"),
+            (CompanionState::Peeking, "peeking"),
+            (CompanionState::Studying, "studying"),
+            (CompanionState::Sleep, "sleep"),
+            (CompanionState::Drag, "drag"),
+        ] {
+            model.state = st;
+            assert_eq!(model.link_state_key(), expected, "state {st:?}");
+        }
+
+        // Local ambient flavor animations MUST collapse to "idle" to avoid burning relay quota
+        for local_only in [
+            CompanionState::Walk,
+            CompanionState::Run,
+            CompanionState::Relax,
+            CompanionState::Happy,
+            CompanionState::Wink,
+            CompanionState::Snack,
+            CompanionState::Drinking,
+            CompanionState::SittingIdle,
+            CompanionState::Jump,
+        ] {
+            model.state = local_only;
+            assert_eq!(
+                model.link_state_key(),
+                "idle",
+                "local idle animation {local_only:?} should not spam relay presence"
+            );
+        }
     }
 }

@@ -812,7 +812,7 @@ impl LoadedCharacter {
         limits.max_alloc = Some(128 * 1024 * 1024);
         reader.limits(limits);
         let dyn_img = reader.decode().ok()?;
-        let cap = max_px.clamp(96, 192);
+        let cap = max_px.clamp(80, 192);
         let resized = if dyn_img.width() > cap || dyn_img.height() > cap {
             dyn_img.resize(cap, cap, FilterType::Triangle)
         } else {

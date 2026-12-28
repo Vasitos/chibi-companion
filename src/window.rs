@@ -607,8 +607,13 @@ unsafe fn on_tick() {
             rt.link
                 .maybe_publish_presence(&act_label, &rt.character.id, state_key);
 
-            // Private chibi view-only RAM preview: respond to friend requests & stream new poses.
-            if rt.link.is_connected() && rt.model.settings.chibi_link.share_private_preview {
+            // Private chibi view-only RAM preview: respond to friend requests & stream core poses.
+            // Compact 96px encoding keeps each pose to 1-2 packets and never spams under HTTP 429.
+            const MAX_PROACTIVE_PREVIEW_POSES: usize = 6;
+            if rt.link.is_connected()
+                && rt.model.settings.chibi_link.share_private_preview
+                && !rt.link.is_rate_limited()
+            {
                 rt.link.set_share_private_preview(true);
                 if rt.shared_preview_char.as_deref() != Some(rt.character.id.as_str()) {
                     rt.shared_preview_char = None;
@@ -622,7 +627,7 @@ unsafe fn on_tick() {
                         rt.shared_preview_char = Some(rt.character.id.clone());
                         if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(key);
-                            if let Some(png) = rt.character.encode_pose_preview_png(key, 128) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(key, 96) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     canon,
@@ -633,11 +638,13 @@ unsafe fn on_tick() {
                         }
                     }
                 }
-                if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str()) {
+                if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str())
+                    && rt.shared_preview_poses.len() < MAX_PROACTIVE_PREVIEW_POSES
+                {
                     if let Some(cur_key) = crate::peer_chibi::state_key_to_sprite_key(state_key) {
                         if rt.shared_preview_poses.insert(cur_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(cur_key);
-                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 128) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 96) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     canon,
@@ -648,7 +655,8 @@ unsafe fn on_tick() {
                     }
                 }
             } else {
-                rt.link.set_share_private_preview(false);
+                rt.link
+                    .set_share_private_preview(rt.model.settings.chibi_link.share_private_preview);
                 while rt.link.pop_preview_request().is_some() {}
             }
             if let Some(fb) = rt.link.pop_tx_feedback() {
@@ -666,6 +674,15 @@ unsafe fn on_tick() {
                             3.2,
                             ParticleKind::Sparkle,
                         );
+                    }
+                    TxFeedback::RateLimited(secs) => {
+                        let mins = secs.div_ceil(60).max(1);
+                        let msg = trf(
+                            "Límite temporal del servidor (429). Espera ~{0} min.",
+                            &[&mins],
+                        );
+                        rt.model
+                            .show_important_bubble(&msg, 5.0, ParticleKind::Sparkle);
                     }
                 }
             }
@@ -769,7 +786,7 @@ unsafe fn on_tick() {
                     &rt.model.settings,
                 );
             }
-            if rt.link.is_connected() {
+            if rt.link.is_connected() && !rt.link.is_rate_limited() {
                 for (cid, pose) in rt.peers.collect_preview_requests(&rt.available_characters) {
                     rt.link.send_preview_request(&cid, &pose);
                 }

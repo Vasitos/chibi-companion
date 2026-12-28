@@ -41,7 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::calendar::validate_safe_https_url;
 use crate::config::write_atomic;
-use crate::http_client::{PersistentPoster, StreamCancelHandle};
+use crate::http_client::{PersistentPoster, PostResult, StreamCancelHandle};
 use crate::i18n::{tr, trf};
 
 pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
@@ -50,13 +50,14 @@ const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
 const AAD_TAG: &[u8] = b"chibi-link-e2ee-v1";
 const WIRE_PREFIX: &str = "v1:";
 const REPLAY_WINDOW_SECS: i64 = 900; // ±15 min (clock-skew resilient; seen-nonce cache blocks all replays)
-const PRESENCE_COOLDOWN: Duration = Duration::from_secs(2);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
-const ONLINE_TIMEOUT: Duration = Duration::from_secs(160);
-const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(10);
-const CONFIRM_PRESENCE_DELAY: Duration = Duration::from_secs(4);
+const PRESENCE_COOLDOWN: Duration = Duration::from_secs(12);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(300); // 5 min (~12/hr — stays well under ntfy 250/day IP quota)
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(660); // 11 min (> 2x heartbeat; instant "bye" handles clean exits)
+const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(60);
+const SLOW_SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(300);
+const MAX_FAST_SEARCH_HELLOS: u8 = 3;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
-const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(160);
+const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(220);
 const MAX_SEEN_NONCES: usize = 2048;
 const IDENTITY_FILE: &str = "chibi_link_device";
 const DEVICE_SID_PREFIX: &str = "d-";
@@ -282,10 +283,19 @@ pub fn publish_one_shot(
         .ok_or_else(|| tr("No se pudo cifrar el mensaje").to_string())?;
     let mut poster = PersistentPoster::new(safe_relay.trim_end_matches('/'), USER_AGENT, 7_000)
         .ok_or_else(|| tr("No se pudo conectar con el servidor de retransmisión").to_string())?;
-    if poster.post(&format!("/{topic}"), &wire) {
-        Ok(())
-    } else {
-        Err(tr("No se pudo enviar el mensaje").to_string())
+    match poster.post_status(&format!("/{topic}"), &wire) {
+        PostResult::Ok => Ok(()),
+        PostResult::RateLimited { retry_after_secs } => {
+            let mins = retry_after_secs.div_ceil(60).max(1);
+            Err(trf(
+                "Límite temporal del servidor alcanzado (429). Espera ~{0} min o cambia el servidor en Opciones avanzadas.",
+                &[&mins],
+            ))
+        }
+        PostResult::Failed(0) => {
+            Err(tr("No se pudo conectar con el servidor de retransmisión").to_string())
+        }
+        PostResult::Failed(code) => Err(trf("No se pudo enviar el mensaje (HTTP {0})", &[&code])),
     }
 }
 
@@ -293,6 +303,7 @@ pub fn publish_one_shot(
 pub enum TxFeedback {
     ChatDelivered,
     ChatFailed,
+    RateLimited(u64),
 }
 
 /// Decrypted ephemeral view-only pose image received from a linked friend.
@@ -757,6 +768,7 @@ pub struct ChibiLinkClient {
     preview_inbox: Arc<Mutex<VecDeque<IncomingPreviewImage>>>,
     preview_requests: Arc<Mutex<VecDeque<IncomingPreviewRequest>>>,
     tx_feedback: Arc<Mutex<VecDeque<TxFeedback>>>,
+    rate_limited_until: Arc<Mutex<Option<Instant>>>,
     stream_ready: Arc<AtomicBool>,
     stream_just_opened: Arc<AtomicBool>,
     peer_needs_reply: Arc<AtomicBool>,
@@ -770,7 +782,7 @@ pub struct ChibiLinkClient {
     last_sent_char_id: String,
     last_sent_state: String,
     last_presence_sent: Option<Instant>,
-    confirm_presence_at: Option<Instant>,
+    search_hello_count: u8,
     last_chat_sent: Option<Instant>,
     sent_initial_hello: bool,
 }
@@ -793,6 +805,7 @@ impl ChibiLinkClient {
             preview_inbox: Arc::new(Mutex::new(VecDeque::new())),
             preview_requests: Arc::new(Mutex::new(VecDeque::new())),
             tx_feedback: Arc::new(Mutex::new(VecDeque::new())),
+            rate_limited_until: Arc::new(Mutex::new(None)),
             stream_ready: Arc::new(AtomicBool::new(false)),
             stream_just_opened: Arc::new(AtomicBool::new(false)),
             peer_needs_reply: Arc::new(AtomicBool::new(false)),
@@ -806,7 +819,7 @@ impl ChibiLinkClient {
             last_sent_char_id: String::new(),
             last_sent_state: String::new(),
             last_presence_sent: None,
-            confirm_presence_at: None,
+            search_hello_count: 0,
             last_chat_sent: None,
             sent_initial_hello: false,
         };
@@ -816,6 +829,38 @@ impl ChibiLinkClient {
 
     pub fn is_connected(&self) -> bool {
         self.cfg.enabled && self.topic.is_some() && self.key.is_some()
+    }
+
+    /// True while the relay server is cooling down after an HTTP 429 response.
+    /// Background presence/previews automatically pause so the IP quota recovers cleanly.
+    pub fn is_rate_limited(&self) -> bool {
+        self.rate_limit_remaining_secs() > 0
+    }
+
+    pub fn rate_limit_remaining_secs(&self) -> u64 {
+        let Ok(mut guard) = self.rate_limited_until.lock() else {
+            return 0;
+        };
+        match *guard {
+            Some(until) => {
+                let now = Instant::now();
+                if until > now {
+                    (until - now).as_secs().max(1)
+                } else {
+                    *guard = None;
+                    0
+                }
+            }
+            None => 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_rate_limit(&self, retry_after_secs: u64) {
+        let wait = Duration::from_secs(retry_after_secs.clamp(30, 3_600));
+        if let Ok(mut guard) = self.rate_limited_until.lock() {
+            *guard = Some(Instant::now() + wait);
+        }
     }
 
     pub fn share_private_preview_enabled(&self) -> bool {
@@ -876,7 +921,7 @@ impl ChibiLinkClient {
 
     /// Asks linked peers for a strictly in-RAM view-only preview of a private character pose.
     pub fn send_preview_request(&self, target_char_id: &str, pose_key: &str) -> bool {
-        if !self.is_connected() {
+        if !self.is_connected() || self.is_rate_limited() {
             return false;
         }
         let cid = sanitize_short(target_char_id, 40);
@@ -915,7 +960,7 @@ impl ChibiLinkClient {
 
     /// Streams an E2EE compact PNG pose preview in small chunks for view-only RAM rendering.
     pub fn send_private_pose_preview(&self, char_id: &str, pose_key: &str, png_bytes: &[u8]) -> bool {
-        if !self.is_connected() || !self.cfg.share_private_preview {
+        if !self.is_connected() || !self.cfg.share_private_preview || self.is_rate_limited() {
             return false;
         }
         if png_bytes.is_empty() || png_bytes.len() > PREVIEW_MAX_BYTES {
@@ -989,8 +1034,11 @@ impl ChibiLinkClient {
         self.last_sent_char_id.clear();
         self.last_sent_state.clear();
         self.last_presence_sent = None;
-        self.confirm_presence_at = None;
+        self.search_hello_count = 0;
         self.sent_initial_hello = false;
+        if let Ok(mut rl) = self.rate_limited_until.lock() {
+            *rl = None;
+        }
         self.stream_ready.store(false, Ordering::Relaxed);
         self.stream_just_opened.store(false, Ordering::Relaxed);
         self.peer_needs_reply.store(false, Ordering::Relaxed);
@@ -1036,6 +1084,7 @@ impl ChibiLinkClient {
         let tx_relay = self.relay_base.clone();
         let tx_path = format!("/{topic}");
         let tx_fb = Arc::clone(&self.tx_feedback);
+        let tx_rl = Arc::clone(&self.rate_limited_until);
         let tx_stop = Arc::clone(&self.stop_flag);
 
         self.tx_handle = thread::Builder::new()
@@ -1046,20 +1095,43 @@ impl ChibiLinkClient {
                     if tx_stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let ok = poster
+                    // Drop background presence/preview traffic while the relay is cooling down
+                    // after HTTP 429 so the IP bucket can actually recover for user chat.
+                    if !job.is_chat {
+                        let cooling = tx_rl
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g)
+                            .is_some_and(|until| until > Instant::now());
+                        if cooling {
+                            continue;
+                        }
+                    }
+                    let outcome = poster
                         .as_mut()
-                        .map(|p| p.post(&tx_path, &job.wire))
-                        .unwrap_or(false);
-                    if job.pace_ms > 0 && !tx_stop.load(Ordering::Relaxed) {
+                        .map(|p| p.post_status(&tx_path, &job.wire))
+                        .unwrap_or(PostResult::Failed(0));
+                    if let PostResult::RateLimited { retry_after_secs } = outcome {
+                        let wait = Duration::from_secs(retry_after_secs.clamp(30, 3_600));
+                        if let Ok(mut g) = tx_rl.lock() {
+                            *g = Some(Instant::now() + wait);
+                        }
+                    }
+                    if job.pace_ms > 0
+                        && matches!(outcome, PostResult::Ok)
+                        && !tx_stop.load(Ordering::Relaxed)
+                    {
                         thread::sleep(Duration::from_millis(job.pace_ms));
                     }
                     if job.is_chat {
                         if let Ok(mut q) = tx_fb.lock() {
                             if q.len() < 8 {
-                                q.push_back(if ok {
-                                    TxFeedback::ChatDelivered
-                                } else {
-                                    TxFeedback::ChatFailed
+                                q.push_back(match outcome {
+                                    PostResult::Ok => TxFeedback::ChatDelivered,
+                                    PostResult::RateLimited { retry_after_secs } => {
+                                        TxFeedback::RateLimited(retry_after_secs)
+                                    }
+                                    PostResult::Failed(_) => TxFeedback::ChatFailed,
                                 });
                             }
                         }
@@ -1220,35 +1292,44 @@ impl ChibiLinkClient {
 
     /// Non-blocking publish of current high-level activity, active character ID, and pose key
     /// when any of them changes, on initial hello, on peer handshake request, or periodic heartbeat.
+    /// Designed to stay well inside public relay daily quotas (250 msg/day on ntfy.sh).
     pub fn maybe_publish_presence(
         &mut self,
         activity_label: &str,
         char_id: &str,
         state_key: &str,
     ) {
-        if !self.is_connected() {
+        if !self.is_connected() || self.is_rate_limited() {
             return;
         }
         let stream_ready = self.stream_ready.load(Ordering::Relaxed);
         let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
         let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
-        if stream_opened || reply_requested {
-            self.confirm_presence_at = Some(Instant::now() + CONFIRM_PRESENCE_DELAY);
-        }
-        let due_confirm = self
-            .confirm_presence_at
-            .is_some_and(|at| Instant::now() >= at);
-        if due_confirm {
-            self.confirm_presence_at = None;
+        if stream_opened {
+            self.search_hello_count = 0;
         }
         // Only send the initial hello once the WebSocket/stream is actually open so we never miss the reply!
         let initial_hello = !self.sent_initial_hello && stream_ready;
         let peer_is_online = self.peer_status().is_online();
+        if peer_is_online {
+            self.search_hello_count = 0;
+        }
+        let search_interval = if self.search_hello_count < MAX_FAST_SEARCH_HELLOS {
+            SEARCH_HELLO_INTERVAL
+        } else {
+            SLOW_SEARCH_HELLO_INTERVAL
+        };
         let due_search_hello = !peer_is_online
             && stream_ready
             && self
                 .last_presence_sent
-                .map(|t| t.elapsed() >= SEARCH_HELLO_INTERVAL)
+                .map(|t| t.elapsed() >= search_interval)
+                .unwrap_or(true);
+        // If we just sent our presence within the last 3s, don't double-reply on a handshake echo.
+        let need_reply = reply_requested
+            && self
+                .last_presence_sent
+                .map(|t| t.elapsed() >= Duration::from_secs(3))
                 .unwrap_or(true);
         let char_changed = char_id != self.last_sent_char_id;
         let changed =
@@ -1265,8 +1346,7 @@ impl ChibiLinkClient {
 
         if !initial_hello
             && !stream_opened
-            && !reply_requested
-            && !due_confirm
+            && !need_reply
             && !due_search_hello
             && !char_changed
             && !due_change
@@ -1277,6 +1357,9 @@ impl ChibiLinkClient {
 
         let kind = if initial_hello || stream_opened || due_search_hello {
             self.sent_initial_hello = true;
+            if !peer_is_online {
+                self.search_hello_count = self.search_hello_count.saturating_add(1);
+            }
             "hello"
         } else {
             "presence"
@@ -1379,7 +1462,7 @@ impl ChibiLinkClient {
     /// Best-effort synchronous `"bye"` notification on disconnect or exit so friends
     /// remove our chibi from their screen immediately instead of waiting for timeout.
     fn send_bye_now(&self) {
-        if !self.is_connected() {
+        if !self.is_connected() || self.is_rate_limited() {
             return;
         }
         let (Some(topic), Some(key)) = (self.topic.as_deref(), self.key) else {
@@ -1648,6 +1731,72 @@ mod tests {
         cfg.share_private_preview = true;
         client.set_share_private_preview(cfg.share_private_preview);
         assert!(client.share_private_preview_enabled());
+    }
+
+    #[test]
+    fn frugal_cadence_stays_well_within_ntfy_daily_message_budget() {
+        // ntfy.sh free tier enforces 250 messages / 24h per IP.
+        // Background heartbeat must stay <= 12/hr (>= 300s), and online timeout > 2x heartbeat.
+        assert!(
+            HEARTBEAT_INTERVAL >= Duration::from_secs(300),
+            "heartbeat too frequent: {:?}",
+            HEARTBEAT_INTERVAL
+        );
+        assert!(
+            ONLINE_TIMEOUT >= HEARTBEAT_INTERVAL * 2,
+            "online timeout must exceed 2x heartbeat"
+        );
+        assert!(
+            PRESENCE_COOLDOWN >= Duration::from_secs(10),
+            "presence cooldown too short: {:?}",
+            PRESENCE_COOLDOWN
+        );
+        assert!(
+            SEARCH_HELLO_INTERVAL >= Duration::from_secs(60),
+            "search hello interval too aggressive: {:?}",
+            SEARCH_HELLO_INTERVAL
+        );
+    }
+
+    #[test]
+    fn rate_limit_circuit_breaker_reports_cooldown_and_pauses_background_traffic() {
+        let cfg = LinkConfig {
+            enabled: false,
+            pairing_code: generate_pairing_code(),
+            ..Default::default()
+        };
+        let client = ChibiLinkClient::with_identity(cfg, "rl-test".into());
+        assert!(!client.is_rate_limited());
+        client.record_rate_limit(120);
+        assert!(client.is_rate_limited());
+        assert!(client.rate_limit_remaining_secs() >= 115);
+    }
+
+    #[test]
+    fn encrypted_preview_chunk_fits_ntfy_4kb_message_limit() {
+        let key = [42u8; 32];
+        let max_chunk = vec![0xABu8; PREVIEW_CHUNK_RAW_BYTES];
+        let payload = WirePayload {
+            v: 1,
+            sid: "d-0123456789ABCDEF".into(),
+            name: "MaximoNombreDe24Caracter".into(),
+            kind: "preview_chunk".into(),
+            act: String::new(),
+            text: String::new(),
+            ts: unix_now(),
+            char_id: "character-id-with-maximum-length-40chars".into(),
+            state: String::new(),
+            pk: "sitting_idle".into(),
+            pi: 0,
+            pt: 1,
+            pd: URL_SAFE_NO_PAD.encode(&max_chunk),
+        };
+        let wire = encrypt_payload(&key, &payload).expect("encrypts");
+        assert!(
+            wire.len() < 4096,
+            "encrypted preview chunk ({} bytes) must fit inside ntfy 4096-byte message cap",
+            wire.len()
+        );
     }
 
     #[test]

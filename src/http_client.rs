@@ -8,6 +8,17 @@ use std::sync::Arc;
 
 use crate::i18n::tr;
 
+/// Outcome of an HTTP POST to the Chibi Link relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostResult {
+    Ok,
+    /// Server rejected the request with HTTP 429; caller must honor `retry_after_secs`
+    /// and MUST NOT retry immediately.
+    RateLimited { retry_after_secs: u64 },
+    /// Transport failure (`0`) or non-2xx HTTP status code.
+    Failed(u16),
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use crate::i18n::{tr, trf};
@@ -22,10 +33,10 @@ mod imp {
         WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive,
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_REFRESH,
         WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
-        WINHTTP_WEB_SOCKET_BUFFER_TYPE, WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE,
-        WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE,
-        WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER,
+        WINHTTP_QUERY_STATUS_CODE, WINHTTP_WEB_SOCKET_BUFFER_TYPE,
+        WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,
+        WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
     };
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -113,6 +124,26 @@ mod imp {
 
     unsafe fn check_status_2xx(hreq: *mut c_void) -> bool {
         matches!(query_status_code(hreq), Some(200..=299))
+    }
+
+    unsafe fn query_retry_after_secs(hreq: *mut c_void) -> u64 {
+        let mut secs: u32 = 0;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            hreq,
+            WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut secs as *mut u32 as *mut c_void),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+            && secs > 0
+        {
+            (secs as u64).clamp(10, 86_400)
+        } else {
+            60
+        }
     }
 
     /// Cancels an in-flight blocking WinHTTP request/WebSocket handle safely from another thread.
@@ -225,9 +256,9 @@ mod imp {
             }
         }
 
-        fn send_once(&mut self, path: &str, body: &str) -> bool {
+        fn send_once(&mut self, path: &str, body: &str) -> super::PostResult {
             if !self.ensure_connected() {
-                return false;
+                return super::PostResult::Failed(0);
             }
             unsafe {
                 let verb_w = to_wide("POST");
@@ -242,7 +273,7 @@ mod imp {
                     WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
                 ));
                 if h_req.0.is_null() {
-                    return false;
+                    return super::PostResult::Failed(0);
                 }
 
                 let hdrs = to_wide(
@@ -261,12 +292,19 @@ mod imp {
                 )
                 .is_err()
                 {
-                    return false;
+                    return super::PostResult::Failed(0);
                 }
                 if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
-                    return false;
+                    return super::PostResult::Failed(0);
                 }
-                let ok = check_status_2xx(h_req.0);
+                let status = query_status_code(h_req.0).unwrap_or(0);
+                let result = match status {
+                    200..=299 => super::PostResult::Ok,
+                    429 => super::PostResult::RateLimited {
+                        retry_after_secs: query_retry_after_secs(h_req.0),
+                    },
+                    code => super::PostResult::Failed(code as u16),
+                };
                 // Drain short JSON ack body so WinHTTP cleanly reuses the Keep-Alive socket!
                 let mut drain = [0u8; 512];
                 loop {
@@ -288,17 +326,26 @@ mod imp {
                         break;
                     }
                 }
-                ok
+                result
             }
         }
 
-        /// Posts `body` to `path`, retrying once with a fresh connection if the pooled socket went stale.
-        pub fn post(&mut self, path: &str, body: &str) -> bool {
-            if self.send_once(path, body) {
-                return true;
+        /// Posts `body` to `path`, retrying once with a fresh connection ONLY on transport
+        /// drops (`0`) or 5xx errors — NEVER retrying on HTTP 429 or other 4xx responses.
+        pub fn post_status(&mut self, path: &str, body: &str) -> super::PostResult {
+            match self.send_once(path, body) {
+                super::PostResult::Failed(0) | super::PostResult::Failed(500..=599) => {
+                    self.reset_handles();
+                    self.send_once(path, body)
+                }
+                other => other,
             }
-            self.reset_handles();
-            self.send_once(path, body)
+        }
+
+        /// Convenience wrapper returning true iff the POST succeeded with HTTP 2xx.
+        #[allow(dead_code)]
+        pub fn post(&mut self, path: &str, body: &str) -> bool {
+            matches!(self.post_status(path, body), super::PostResult::Ok)
         }
     }
 
@@ -985,9 +1032,9 @@ mod imp {
             })
         }
 
-        pub fn post(&mut self, path: &str, body: &str) -> bool {
+        pub fn post_status(&mut self, path: &str, body: &str) -> super::PostResult {
             let url = format!("{}{}", self.base_url, path);
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 let res = self
                     .agent
                     .post(&url)
@@ -995,11 +1042,39 @@ mod imp {
                     .set("Cache", "yes")
                     .set("Content-Type", "text/plain; charset=utf-8")
                     .send_string(body);
-                if res.is_ok() {
-                    return true;
+                match res {
+                    Ok(_) => return super::PostResult::Ok,
+                    Err(ureq::Error::Status(429, resp)) => {
+                        let secs = resp
+                            .header("Retry-After")
+                            .and_then(|v| v.trim().parse::<u64>().ok())
+                            .map(|s| s.clamp(10, 86_400))
+                            .unwrap_or(60);
+                        return super::PostResult::RateLimited {
+                            retry_after_secs: secs,
+                        };
+                    }
+                    Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) => {
+                        return super::PostResult::Failed(code);
+                    }
+                    Err(ureq::Error::Status(code, _)) => {
+                        if attempt == 1 {
+                            return super::PostResult::Failed(code);
+                        }
+                    }
+                    Err(ureq::Error::Transport(_)) => {
+                        if attempt == 1 {
+                            return super::PostResult::Failed(0);
+                        }
+                    }
                 }
             }
-            false
+            super::PostResult::Failed(0)
+        }
+
+        #[allow(dead_code)]
+        pub fn post(&mut self, path: &str, body: &str) -> bool {
+            matches!(self.post_status(path, body), super::PostResult::Ok)
         }
     }
 
