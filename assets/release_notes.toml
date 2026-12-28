@@ -5,29 +5,26 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Nuevo modo Multi-Chibi en Chibi Studio: mantén varios personajes en pantalla al mismo tiempo y elige un Chibi Principal para tu conexión online de Chibi Link.",
-  "IA (LLM) mejorada con verificación automática al elegir proveedor, estado claro de conexión/errores y selector de modelos disponibles con búsqueda más entrada manual.",
-  "Correcciones en Chibi Link online: los chibis privados ahora cargan de forma fiable en memoria RAM, los amigos aparecen al instante al conectarse y desaparecen inmediatamente al desconectarte.",
-  "Catálogo de Extensiones organizado en Default Companions (Mochi Cat, Sunny Star), Oficiales (Kiku) y No oficiales (Aina, Reizon, Rias, Klein Moretti, Amon y Raiden Mei).",
-  "Mejoras visuales en sprites: cola de Aina corregida, monóculo en el ojo derecho en todos los sprites de Amon y diseño pulido de Raiden Mei."
+  "Nueva IA multi-proveedor inspirada en AchievementHelper: Pollinations listo por defecto gratis y sin API key, respaldo automático si un proveedor se agota, soporte para agregar N proveedores OpenAI-compatible y enlace a guías interactivas web.",
+  "Detección automática de juegos de Steam (y juegos en ventana/sin bordes) mostrando exactamente qué juego estás jugando en tu chibi y en Chibi Link.",
+  "Correcciones en Chibi Link: conexiones bidireccionales fiables, sincronización correcta de poses de acción (ver videos, estudiar, espiar), chibis privados compartidos por defecto en RAM, botón único Activar/Desactivar y todos los chibis alineados a ras de suelo con el nombre arriba.",
+  "Nuevo menú independiente «Calidad de vida» (agua, descansos, estiramientos, clima, calendario y juguetes) separado de Extensiones, y Ajustes organizados por secciones (General, Apariencia, IA, Sonido)."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "New Multi-Chibi mode in Chibi Studio: keep multiple characters on screen at once while designating a Primary Chibi for your Chibi Link online presence.",
-  "Upgraded AI (LLM) setup with automatic provider probe, clear Connected/Error status details, and a searchable available-models dropdown alongside manual model input.",
-  "Chibi Link online fixes: private custom chibis now reliably appear in RAM-only preview, friends spawn right away on connect, and disconnecting removes your chibi immediately.",
-  "Extensions catalog organized into Default Companions (Mochi Cat, Sunny Star), Official (Kiku), and Unofficial (Aina, Reizon, Rias, Klein Moretti, Amon, and Raiden Mei).",
-  "Sprite quality updates: fixed Aina's relax tail placement, added Amon's right-eye monocle across all sprites, and polished Raiden Mei's full sprite set."
+  "New multi-provider AI inspired by AchievementHelper: Pollinations ready out of the box (free, no API key), automatic fallback when a provider runs out of quota, unlimited custom OpenAI-compatible providers, and interactive web setup guides.",
+  "Automatic Steam game detection (including windowed/borderless games) showing the exact game you are playing on your chibi and across Chibi Link.",
+  "Chibi Link fixes: reliable two-way connections, accurate action pose sync (watching, studying, peeking), private chibis shared in RAM by default, clean Enable/Disable toggle button, and all chibis aligned flush on the same floor line with nameplates above their heads.",
+  "New dedicated “Quality of Life” menu (water, breaks, stretches, weather, calendar, and toys) moved outside Extensions, plus neatly sectioned Settings (General, Appearance, AI, Sound)."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "Chibi Studio にマルチちび機能を追加：複数のキャラクターを同時に画面表示しつつ、Chibi Link オンライン用のメインちびを指定できます。",
-  "AI（LLM）設定を強化：プロバイダー選択時の自動接続チェック、接続状態・エラー詳細の表示、検索可能なモデル一覧と手入力に対応しました。",
-  "Chibi Link オンライン修正：非公開ちびのRAM限定プレビュー表示、接続直後のフレンド表示、切断時の即時退場を改善しました。",
-  "拡張カタログを Default Companions（Mochi Cat・Sunny Star）、公式（Kiku）、非公式（Aina・Reizon・Rias・Klein Moretti・Amon・Raiden Mei）に整理しました。",
-  "スプライト修正：Aina の relax ポーズの尻尾位置、Amon 全スプライトの右目モノクル、Raiden Mei の細部をブラッシュアップしました。"
+  "AchievementHelper に着想を得た複数プロバイダーAI：APIキー不要で無料利用可能な Pollinations を標準搭載し、上限時の自動フォールバック、OpenAI互換プロバイダーの自由追加、Web設定ガイド連携に対応しました。",
+  "Steamゲームの自動検出に対応（ウィンドウ／ボーダーレス含む）。プレイ中の正確なゲーム名をちびや Chibi Link 上に表示します。",
+  "Chibi Link の修正：双方向接続の安定化、アクションポーズ（視聴・勉強・覗き見）の同期修正、非公開ちびのRAM共有を標準ON、ワンボタン切替、全員の足元を同じ高さに揃えた頭上ネームプレートに変更しました。",
+  "水分補給・休憩・ストレッチ・天気・カレンダー・おもちゃを拡張機能から独立させた「生活サポート」メニューを新設し、設定画面もセクション別（一般・外観・AI・サウンド）に整理しました。"
 ]

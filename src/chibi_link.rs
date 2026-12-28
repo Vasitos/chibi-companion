@@ -50,10 +50,11 @@ const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
 const AAD_TAG: &[u8] = b"chibi-link-e2ee-v1";
 const WIRE_PREFIX: &str = "v1:";
 const REPLAY_WINDOW_SECS: i64 = 900; // ±15 min (clock-skew resilient; seen-nonce cache blocks all replays)
-const PRESENCE_COOLDOWN: Duration = Duration::from_secs(10);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(90);
-const ONLINE_TIMEOUT: Duration = Duration::from_secs(210);
-const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(12);
+const PRESENCE_COOLDOWN: Duration = Duration::from_secs(2);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(160);
+const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(10);
+const CONFIRM_PRESENCE_DELAY: Duration = Duration::from_secs(4);
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(160);
 const MAX_SEEN_NONCES: usize = 2048;
@@ -93,7 +94,7 @@ impl Default for LinkConfig {
             max_group_peers: MAX_GROUP_PEERS as u8,
             announce_peer_activity: true,
             mini_games: true,
-            share_private_preview: false,
+            share_private_preview: true,
         }
     }
 }
@@ -211,10 +212,21 @@ pub fn load_group_snapshot() -> GroupSnapshot {
 /// Returns a friendly localized announcement when a linked friend starts listening to music,
 /// watching a video/series, or gaming.
 pub fn activity_announcement_text(name: &str, activity_label: &str) -> Option<String> {
-    let lower = activity_label.to_lowercase();
+    let trimmed = activity_label.trim();
+    if let Some(game) = trimmed
+        .strip_prefix("Jugando: ")
+        .or_else(|| trimmed.strip_prefix("Playing: "))
+    {
+        let clean_game = game.trim();
+        if !clean_game.is_empty() {
+            return Some(trf("{0} está jugando {1} 🎮", &[&name, &clean_game]));
+        }
+    }
+    let lower = trimmed.to_lowercase();
     if lower.contains("música") || lower.contains("musica") || lower.contains("music") {
         Some(trf("{0} está escuchando música 🎵", &[&name]))
-    } else if lower.contains("video")
+    } else if lower.contains("viendo")
+        || lower.contains("video")
         || lower.contains("serie")
         || lower.contains("anime")
         || lower.contains("película")
@@ -677,11 +689,17 @@ fn receive(
         return ((is_chat && !cached).then_some(event), false);
     }
     // Ignore stale cached packets from a peer whose `"bye"` has a >= timestamp.
+    // A live `"hello"` (or strictly newer timestamp) ALWAYS revives the peer so same-second
+    // reconnects or minor clock skew can never leave a connection one-way!
     if let Some(&bye_ts) = departed.get(&sid) {
-        if payload.ts <= bye_ts {
+        let is_live_hello = !cached && payload.kind == "hello";
+        if is_live_hello || payload.ts > bye_ts {
+            departed.remove(&sid);
+        } else if cached || payload.ts < bye_ts {
             return (None, false);
+        } else {
+            departed.remove(&sid);
         }
-        departed.remove(&sid);
     }
     if !is_device_sid(&sid) {
         if cached && name == my_name {
@@ -752,6 +770,7 @@ pub struct ChibiLinkClient {
     last_sent_char_id: String,
     last_sent_state: String,
     last_presence_sent: Option<Instant>,
+    confirm_presence_at: Option<Instant>,
     last_chat_sent: Option<Instant>,
     sent_initial_hello: bool,
 }
@@ -787,6 +806,7 @@ impl ChibiLinkClient {
             last_sent_char_id: String::new(),
             last_sent_state: String::new(),
             last_presence_sent: None,
+            confirm_presence_at: None,
             last_chat_sent: None,
             sent_initial_hello: false,
         };
@@ -969,6 +989,7 @@ impl ChibiLinkClient {
         self.last_sent_char_id.clear();
         self.last_sent_state.clear();
         self.last_presence_sent = None;
+        self.confirm_presence_at = None;
         self.sent_initial_hello = false;
         self.stream_ready.store(false, Ordering::Relaxed);
         self.stream_just_opened.store(false, Ordering::Relaxed);
@@ -1211,6 +1232,15 @@ impl ChibiLinkClient {
         let stream_ready = self.stream_ready.load(Ordering::Relaxed);
         let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
         let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
+        if stream_opened || reply_requested {
+            self.confirm_presence_at = Some(Instant::now() + CONFIRM_PRESENCE_DELAY);
+        }
+        let due_confirm = self
+            .confirm_presence_at
+            .is_some_and(|at| Instant::now() >= at);
+        if due_confirm {
+            self.confirm_presence_at = None;
+        }
         // Only send the initial hello once the WebSocket/stream is actually open so we never miss the reply!
         let initial_hello = !self.sent_initial_hello && stream_ready;
         let peer_is_online = self.peer_status().is_online();
@@ -1236,6 +1266,7 @@ impl ChibiLinkClient {
         if !initial_hello
             && !stream_opened
             && !reply_requested
+            && !due_confirm
             && !due_search_hello
             && !char_changed
             && !due_change
@@ -1584,6 +1615,23 @@ mod tests {
         reconnect.ts = now;
         receive(&mut peers, &mut departed, &reconnect, "d-me000001", "Lenis", false, 4);
         assert!(peers.contains_key("d-friend01"), "fresh reconnect must appear again");
+
+        // Same-second bye + live reconnect hello must NEVER leave a connection one-way
+        let mut bye2 = packet("d-friend01", "Aina", "bye", "", "");
+        bye2.ts = now;
+        receive(&mut peers, &mut departed, &bye2, "d-me000001", "Lenis", false, 4);
+        assert!(!peers.contains_key("d-friend01"));
+        let mut same_sec_hello = packet("d-friend01", "Aina", "hello", "", "Disponible");
+        same_sec_hello.ts = now;
+        let (_, wants_reply) =
+            receive(&mut peers, &mut departed, &same_sec_hello, "d-me000001", "Lenis", false, 4);
+        assert!(peers.contains_key("d-friend01"), "live same-second hello must revive peer");
+        assert!(wants_reply, "live hello must trigger immediate presence reply");
+    }
+
+    #[test]
+    fn share_private_preview_is_enabled_by_default() {
+        assert!(LinkConfig::default().share_private_preview);
     }
 
     #[test]

@@ -94,6 +94,7 @@ enum View {
     Editor,
     Creator,
     Link,
+    QualityOfLife,
     Performance,
     Settings,
 }
@@ -478,6 +479,7 @@ struct StudioApp {
     editor: views::editor::Editor,
     creator: views::creator::Creator,
     link: views::chibi_link::ChibiLink,
+    qol: views::qol::QualityOfLife,
     performance: views::performance::Performance,
     installer: SelfUpdater,
     /// Release already installed (or tried) without asking.
@@ -575,6 +577,7 @@ impl StudioApp {
 
         Self {
             link: views::chibi_link::ChibiLink::new(&settings.chibi_link),
+            qol: Default::default(),
             performance: views::performance::Performance::new(&settings),
             cx: Cx {
                 remote,
@@ -966,6 +969,7 @@ impl StudioApp {
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),
+                    (View::QualityOfLife, Icon::QualityOfLife, tr("Calidad de vida")),
                     (View::Performance, Icon::Performance, tr("Rendimiento")),
                     (View::Settings, Icon::Settings, tr("Ajustes")),
                 ] {
@@ -1566,6 +1570,7 @@ impl eframe::App for StudioApp {
             self.handle_event(ctx, event);
         }
         let replaced = self.extensions.poll_bg(&mut self.cx);
+        self.qol.poll_bg();
         self.editor.reload_replaced(&replaced);
         self.auto_install();
         self.finish_update(ctx);
@@ -1655,6 +1660,7 @@ impl eframe::App for StudioApp {
                     View::Editor => self.editor.ui(ui, &mut self.cx),
                     View::Creator => self.creator.ui(ui, &mut self.cx),
                     View::Link => self.link.ui(ui, &mut self.cx),
+                    View::QualityOfLife => self.qol.ui(ui, &mut self.cx),
                     View::Performance => self.performance.ui(ui, &mut self.cx),
                     View::Settings => {
                         if self.performance.settings_ui(ui, &mut self.cx) {

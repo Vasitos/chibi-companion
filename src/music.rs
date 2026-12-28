@@ -29,6 +29,10 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 #[cfg(target_os = "windows")]
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -57,6 +61,8 @@ pub struct ActivityStatus {
     pub peak: f32,
     pub source: String,
     pub title: String,
+    /// Detected specific game name (e.g. from Steam `RunningAppID` / `appmanifest`, `steamapps/common`, or window title).
+    pub game_name: String,
     pub foreground_app: String,
     pub foreground_title: String,
     pub sessions_found: u32,
@@ -379,19 +385,23 @@ impl WindowsActivityDetector {
 
                 let mut last_media_kind: ActivityKind = ActivityKind::None;
                 let mut last_media_ts: Option<Instant> = None;
+                let mut steam_cache = SteamGameCache::default();
 
                 while !wake_bg.0.lock().map(|g| *g).unwrap_or(true) {
                     let (playing_sessions, sessions_found) = probe_media_sessions();
                     let peak = probe_audio_peak();
-                    let (fg_app, fg_title) = probe_foreground_window();
+                    let (fg_app, fg_path, fg_title) = probe_foreground_window();
                     let d3d_fullscreen = probe_d3d_fullscreen();
+                    let steam_game = probe_running_steam_game(&mut steam_cache, &fg_app, &fg_title);
 
-                    let (raw_kind, source, title) = classify_activity_full(
+                    let (raw_kind, source, title, game_name) = classify_activity_with_steam(
                         &playing_sessions,
                         peak,
                         &fg_app,
+                        &fg_path,
                         &fg_title,
                         d3d_fullscreen,
+                        steam_game.as_deref(),
                     );
 
                     let now = Instant::now();
@@ -420,6 +430,11 @@ impl WindowsActivityDetector {
                     };
 
                     let is_music = effective_kind == ActivityKind::Music;
+                    let effective_game = if effective_kind == ActivityKind::Gaming {
+                        game_name
+                    } else {
+                        String::new()
+                    };
                     let next = ActivityStatus {
                         kind: effective_kind,
                         is_playing: is_music,
@@ -434,6 +449,7 @@ impl WindowsActivityDetector {
                         },
                         source,
                         title,
+                        game_name: effective_game,
                         foreground_app: fg_app,
                         foreground_title: fg_title,
                         sessions_found,
@@ -496,6 +512,296 @@ impl Drop for WindowsActivityDetector {
     }
 }
 
+/// Steam background utilities/wallpapers that run as Steam AppIDs but are NOT games.
+const IGNORED_STEAM_TOOL_APPIDS: &[u32] = &[
+    250820,  // SteamVR
+    388080,  // Borderless Gaming
+    400040,  // ShareX
+    431960,  // Wallpaper Engine
+    629520,  // Soundpad
+    719950,  // OVRdrop / utilities
+    993090,  // Lossless Scaling
+    1009850, // OVR Toolkit
+    1325860, // VTube Studio
+];
+
+#[derive(Default)]
+struct SteamGameCache {
+    names: std::collections::HashMap<u32, String>,
+    library_dirs: Vec<std::path::PathBuf>,
+    libs_scanned: bool,
+}
+
+impl SteamGameCache {
+    fn resolve_name(&mut self, app_id: u32) -> Option<String> {
+        if app_id == 0 || IGNORED_STEAM_TOOL_APPIDS.contains(&app_id) {
+            return None;
+        }
+        if let Some(cached) = self.names.get(&app_id) {
+            return (!cached.is_empty()).then(|| cached.clone());
+        }
+        if !self.libs_scanned {
+            self.libs_scanned = true;
+            self.library_dirs = discover_steam_library_dirs();
+        }
+        let manifest_file = format!("appmanifest_{app_id}.acf");
+        let mut found = String::new();
+        for lib in &self.library_dirs {
+            let p = lib.join("steamapps").join(&manifest_file);
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                if let Some(name) = parse_acf_name(&raw) {
+                    found = clean_game_display_name(&name);
+                    break;
+                }
+            }
+        }
+        self.names.insert(app_id, found.clone());
+        (!found.is_empty()).then_some(found)
+    }
+}
+
+/// Parses `"name" "<Title>"` from a Steam `appmanifest_<appid>.acf` file.
+pub fn parse_acf_name(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"name\"") else {
+            continue;
+        };
+        let mut quotes = rest.split('"');
+        let _ws = quotes.next()?;
+        let val = quotes.next()?.trim();
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+/// Parses Steam library root paths from `steamapps/libraryfolders.vdf`.
+pub fn parse_library_folders_vdf(raw: &str) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"path\"") else {
+            continue;
+        };
+        let mut quotes = rest.split('"');
+        let _ws = quotes.next();
+        if let Some(val) = quotes.next() {
+            let unescaped = val.replace("\\\\", "\\");
+            let clean = unescaped.trim();
+            if !clean.is_empty() {
+                let pb = std::path::PathBuf::from(clean);
+                if !dirs.contains(&pb) {
+                    dirs.push(pb);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Extracts a clean game folder name from paths inside `steamapps/common/<Game>/...`
+/// or `Epic Games/<Game>/...`.
+pub fn steam_game_from_path(full_path: &str) -> Option<String> {
+    if full_path.trim().is_empty() {
+        return None;
+    }
+    let norm = full_path.replace('\\', "/");
+    let lower = norm.to_lowercase();
+    for marker in ["/steamapps/common/", "/epic games/"] {
+        if let Some(pos) = lower.find(marker) {
+            let after = &norm[pos + marker.len()..];
+            let folder = after.split('/').next().unwrap_or("").trim();
+            if !folder.is_empty()
+                && !folder.eq_ignore_ascii_case("steamworks shared")
+                && !folder.eq_ignore_ascii_case("wallpaper_engine")
+                && !folder.eq_ignore_ascii_case("lossless scaling")
+                && !folder.eq_ignore_ascii_case("soundpad")
+                && !folder.eq_ignore_ascii_case("vtube studio")
+                && !folder.eq_ignore_ascii_case("steamvr")
+            {
+                return Some(clean_game_display_name(folder));
+            }
+        }
+    }
+    None
+}
+
+/// Sanitizes a detected game name for speech bubbles and Chibi Link nameplates.
+pub fn clean_game_display_name(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '™' | '®' | '©'))
+        .collect();
+    let trimmed = stripped.trim();
+    let no_ext = trimmed
+        .strip_suffix(".exe")
+        .or_else(|| trimmed.strip_suffix(".EXE"))
+        .unwrap_or(trimmed);
+    let no_shipping = no_ext
+        .strip_suffix("-Win64-Shipping")
+        .or_else(|| no_ext.strip_suffix("-win64-shipping"))
+        .unwrap_or(no_ext);
+    let pretty = no_shipping.replace('_', " ");
+    let compact = pretty.split_whitespace().collect::<Vec<_>>().join(" ");
+    compact.chars().take(26).collect::<String>().trim().to_string()
+}
+
+fn resolve_game_name_fallback(fg_app: &str, fg_path: &str, fg_title: &str) -> String {
+    if let Some(from_path) = steam_game_from_path(fg_path) {
+        if !from_path.is_empty() {
+            return from_path;
+        }
+    }
+    let clean_title = clean_game_display_name(fg_title);
+    if !clean_title.is_empty() && clean_title.len() >= 2 {
+        return clean_title;
+    }
+    clean_game_display_name(fg_app)
+}
+
+fn discover_steam_library_dirs() -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(sp) = read_steam_registry_path() {
+            roots.push(std::path::PathBuf::from(sp));
+        }
+        for fallback in [
+            r"C:\Program Files (x86)\Steam",
+            r"C:\Program Files\Steam",
+            r"D:\Steam",
+            r"D:\SteamLibrary",
+        ] {
+            let p = std::path::PathBuf::from(fallback);
+            if p.is_dir() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let h = std::path::PathBuf::from(home);
+            for rel in [
+                ".local/share/Steam",
+                ".steam/steam",
+                ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+                "Library/Application Support/Steam",
+            ] {
+                let p = h.join(rel);
+                if p.is_dir() && !roots.contains(&p) {
+                    roots.push(p);
+                }
+            }
+        }
+    }
+    let initial = roots.clone();
+    for root in initial {
+        let vdf = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(raw) = std::fs::read_to_string(&vdf) {
+            for lib in parse_library_folders_vdf(&raw) {
+                if !roots.contains(&lib) {
+                    roots.push(lib);
+                }
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(target_os = "windows")]
+fn read_steam_registry_running_appid() -> u32 {
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Valve\\Steam\0".encode_utf16().collect();
+        let value: Vec<u16> = "RunningAppID\0".encode_utf16().collect();
+        let mut data: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            windows::core::PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        );
+        if err.is_ok() {
+            data
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_steam_registry_path() -> Option<String> {
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Valve\\Steam\0".encode_utf16().collect();
+        let value: Vec<u16> = "SteamPath\0".encode_utf16().collect();
+        let mut buf = [0u16; 512];
+        let mut size = (buf.len() * 2) as u32;
+        let err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            windows::core::PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+            Some(&mut size),
+        );
+        if err.is_ok() && size >= 2 {
+            let units = (size as usize / 2).min(buf.len());
+            let s = String::from_utf16_lossy(&buf[..units])
+                .trim_end_matches('\0')
+                .trim()
+                .to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+}
+
+fn probe_running_steam_game(
+    cache: &mut SteamGameCache,
+    fg_app: &str,
+    fg_title: &str,
+) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let app_id = read_steam_registry_running_appid();
+        if app_id > 0 && !IGNORED_STEAM_TOOL_APPIDS.contains(&app_id) {
+            return cache.resolve_name(app_id).or_else(|| {
+                let fallback = clean_game_display_name(fg_title);
+                if !fallback.is_empty() && !fg_app.eq_ignore_ascii_case("steam.exe") {
+                    Some(fallback)
+                } else {
+                    Some(format!("Steam #{app_id}"))
+                }
+            });
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Linux Proton / Steam windows report class `steam_app_<appid>`!
+        let lower = fg_app.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("steam_app_") {
+            if let Ok(app_id) = rest.trim().parse::<u32>() {
+                if !IGNORED_STEAM_TOOL_APPIDS.contains(&app_id) {
+                    return cache
+                        .resolve_name(app_id)
+                        .or_else(|| Some(clean_game_display_name(fg_title)));
+                }
+            }
+        }
+        None
+    }
+}
+
 #[allow(dead_code)]
 pub fn classify_activity(
     playing_sessions: &[MediaSessionSnapshot],
@@ -513,20 +819,82 @@ pub fn classify_activity_full(
     fg_title: &str,
     d3d_fullscreen: bool,
 ) -> (ActivityKind, String, String) {
+    let (k, s, t, _) = classify_activity_with_steam(
+        playing_sessions,
+        peak,
+        fg_app,
+        "",
+        fg_title,
+        d3d_fullscreen,
+        None,
+    );
+    (k, s, t)
+}
+
+pub fn classify_activity_with_steam(
+    playing_sessions: &[MediaSessionSnapshot],
+    peak: f32,
+    fg_app: &str,
+    fg_path: &str,
+    fg_title: &str,
+    d3d_fullscreen: bool,
+    steam_running_game: Option<&str>,
+) -> (ActivityKind, String, String, String) {
     let fg_app_l = fg_app.to_lowercase();
     let fg_title_l = fg_title.to_lowercase();
 
     // 0. Gaming detection (100% passive, anti-cheat safe):
-    //    Known game executables, D3D fullscreen games, or non-browser game titles.
+    //    Steam RunningAppID, steamapps/common or Epic Games process path,
+    //    known game executables, D3D fullscreen games, or non-browser game titles.
+    if let Some(steam_name) = steam_running_game.map(str::trim).filter(|s| !s.is_empty()) {
+        return (
+            ActivityKind::Gaming,
+            "Steam".to_string(),
+            steam_name.to_string(),
+            clean_game_display_name(steam_name),
+        );
+    }
+
     let is_browser_fg = BROWSER_IDENTIFIERS.iter().any(|k| fg_app_l.contains(k));
-    let is_game_proc = GAME_PROCESSES.iter().any(|p| fg_app_l == *p)
+    let path_game = steam_game_from_path(fg_path);
+    let is_game_proc = path_game.is_some()
+        || GAME_PROCESSES.iter().any(|p| fg_app_l == *p)
         || fg_app_l.ends_with("-win64-shipping.exe");
     let is_game_title = !is_browser_fg && GAME_TITLE_KEYWORDS.iter().any(|k| fg_title_l.contains(k));
-    let is_d3d_game = d3d_fullscreen && !is_browser_fg && !DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| fg_app_l.contains(k));
+    let is_d3d_game = d3d_fullscreen
+        && !is_browser_fg
+        && !DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| fg_app_l.contains(k));
 
     if is_game_proc || is_game_title || is_d3d_game {
-        return (ActivityKind::Gaming, fg_app.to_string(), fg_title.to_string());
+        let game_name = path_game.unwrap_or_else(|| resolve_game_name_fallback(fg_app, fg_path, fg_title));
+        return (
+            ActivityKind::Gaming,
+            fg_app.to_string(),
+            fg_title.to_string(),
+            game_name,
+        );
     }
+    let (kind, src, title) = classify_non_gaming_activity(
+        playing_sessions,
+        peak,
+        fg_app,
+        fg_title,
+        is_browser_fg,
+        &fg_app_l,
+        &fg_title_l,
+    );
+    (kind, src, title, String::new())
+}
+
+fn classify_non_gaming_activity(
+    playing_sessions: &[MediaSessionSnapshot],
+    peak: f32,
+    fg_app: &str,
+    fg_title: &str,
+    is_browser_fg: bool,
+    fg_app_l: &str,
+    fg_title_l: &str,
+) -> (ActivityKind, String, String) {
 
     let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
     let is_dedicated_music_fg = DEDICATED_MUSIC_APPS.iter().any(|k| fg_app_l.contains(k));
@@ -744,11 +1112,11 @@ fn read_playing_session(
 }
 
 #[cfg(target_os = "windows")]
-fn probe_foreground_window() -> (String, String) {
+fn probe_foreground_window() -> (String, String, String) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), String::new());
         }
 
         let mut title_buf = [0u16; 512];
@@ -762,6 +1130,7 @@ fn probe_foreground_window() -> (String, String) {
         let mut pid: u32 = 0;
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let mut proc_name = String::new();
+        let mut full_path = String::new();
         if pid != 0 {
             if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                 let mut path_buf = [0u16; 512];
@@ -774,8 +1143,8 @@ fn probe_foreground_window() -> (String, String) {
                 )
                 .is_ok()
                 {
-                    let full = String::from_utf16_lossy(&path_buf[..size as usize]);
-                    if let Some(fname) = std::path::Path::new(&full).file_name() {
+                    full_path = String::from_utf16_lossy(&path_buf[..size as usize]);
+                    if let Some(fname) = std::path::Path::new(&full_path).file_name() {
                         proc_name = fname.to_string_lossy().to_string();
                     }
                 }
@@ -783,7 +1152,7 @@ fn probe_foreground_window() -> (String, String) {
             }
         }
 
-        (proc_name, title)
+        (proc_name, full_path, title)
     }
 }
 
@@ -855,7 +1224,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_foreground_window() -> (String, String) {
+fn probe_foreground_window() -> (String, String, String) {
     let title = std::process::Command::new("xdotool")
         .args(["getactivewindow", "getwindowname"])
         .output()
@@ -870,7 +1239,16 @@ fn probe_foreground_window() -> (String, String) {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    (app, title)
+    let full_path = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowpid"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    (app, full_path, title)
 }
 
 #[cfg(target_os = "linux")]
@@ -914,7 +1292,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
 }
 
 #[cfg(target_os = "macos")]
-fn probe_foreground_window() -> (String, String) {
+fn probe_foreground_window() -> (String, String, String) {
     let script = r#"tell application "System Events"
         set frontApp to name of first application process whose frontmost is true
         return frontApp
@@ -926,7 +1304,7 @@ fn probe_foreground_window() -> (String, String) {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    (app.clone(), app)
+    (app.clone(), String::new(), app)
 }
 
 #[cfg(target_os = "macos")]
@@ -940,8 +1318,8 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-fn probe_foreground_window() -> (String, String) {
-    (String::new(), String::new())
+fn probe_foreground_window() -> (String, String, String) {
+    (String::new(), String::new(), String::new())
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
@@ -1094,6 +1472,68 @@ mod tests {
         // Watching a Minecraft video on Chrome must NOT trigger Gaming
         let (k4, _, _) = classify_activity(&[], 0.1, "chrome.exe", "Minecraft Let's Play - YouTube");
         assert_ne!(k4, ActivityKind::Gaming);
+    }
+
+    #[test]
+    fn steam_games_are_detected_by_running_appid_and_steamapps_path_with_exact_name() {
+        let acf = r#"
+"AppState"
+{
+    "appid"     "686060"
+    "name"      "Mewgenics"
+}
+"#;
+        assert_eq!(parse_acf_name(acf).as_deref(), Some("Mewgenics"));
+
+        let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path"      "C:\\Program Files (x86)\\Steam"
+    }
+    "1"
+    {
+        "path"      "D:\\SteamLibrary"
+    }
+}
+"#;
+        let libs = parse_library_folders_vdf(vdf);
+        assert_eq!(libs.len(), 2);
+
+        // Steam RunningAppID detects windowed/borderless games even while alt-tabbed!
+        let (k1, src1, _, g1) = classify_activity_with_steam(
+            &[],
+            0.0,
+            "Discord.exe",
+            "",
+            "Discord",
+            false,
+            Some("Mewgenics"),
+        );
+        assert_eq!(k1, ActivityKind::Gaming);
+        assert_eq!(src1, "Steam");
+        assert_eq!(g1, "Mewgenics");
+
+        // Any game launched from steamapps\common\<Game> is detected automatically!
+        let (k2, _, _, g2) = classify_activity_with_steam(
+            &[],
+            0.0,
+            "mewgenics.exe",
+            r"D:\SteamLibrary\steamapps\common\Mewgenics\mewgenics.exe",
+            "Mewgenics!",
+            false,
+            None,
+        );
+        assert_eq!(k2, ActivityKind::Gaming);
+        assert_eq!(g2, "Mewgenics");
+
+        // Wallpaper Engine is NOT treated as a game
+        assert_eq!(
+            steam_game_from_path(r"C:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"),
+            None
+        );
+        assert!(IGNORED_STEAM_TOOL_APPIDS.contains(&431960));
     }
 
     #[test]

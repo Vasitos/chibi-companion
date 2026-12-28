@@ -602,10 +602,10 @@ unsafe fn on_tick() {
 
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
             // to that friend's own chibi in `peers`!
-            let act_label = rt.model.current_activity_label();
+            let act_label = rt.model.current_link_activity_label();
             let state_key = rt.model.link_state_key();
             rt.link
-                .maybe_publish_presence(act_label, &rt.character.id, state_key);
+                .maybe_publish_presence(&act_label, &rt.character.id, state_key);
 
             // Private chibi view-only RAM preview: respond to friend requests & stream new poses.
             if rt.link.is_connected() && rt.model.settings.chibi_link.share_private_preview {
@@ -620,11 +620,12 @@ unsafe fn on_tick() {
                 while let Some(req) = rt.link.pop_preview_request() {
                     if req.char_id.eq_ignore_ascii_case(&rt.character.id) {
                         rt.shared_preview_char = Some(rt.character.id.clone());
-                        if let Some(key) = SpriteKey::from_name(&req.pose_key) {
+                        if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(key);
                             if let Some(png) = rt.character.encode_pose_preview_png(key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
-                                    &req.pose_key,
+                                    canon,
                                     &png,
                                 );
                                 rt.shared_preview_poses.insert(key);
@@ -633,12 +634,13 @@ unsafe fn on_tick() {
                     }
                 }
                 if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str()) {
-                    if let Some(cur_key) = SpriteKey::from_name(state_key) {
+                    if let Some(cur_key) = crate::peer_chibi::state_key_to_sprite_key(state_key) {
                         if rt.shared_preview_poses.insert(cur_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(cur_key);
                             if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
-                                    state_key,
+                                    canon,
                                     &png,
                                 );
                             }
@@ -1598,10 +1600,10 @@ unsafe fn handle_menu_command(cmd: u32) {
                                 }
                                 rt.model.settings.save();
                                 rt.link.reconfigure(rt.model.settings.chibi_link.clone());
-                                let label = rt.model.current_activity_label();
+                                let label = rt.model.current_link_activity_label();
                                 let skey = rt.model.link_state_key();
                                 rt.link
-                                    .maybe_publish_presence(label, &rt.character.id, skey);
+                                    .maybe_publish_presence(&label, &rt.character.id, skey);
                                 rt.model.show_important_bubble(
                                     tr("¡Chibi Link conectado!"),
                                     3.2,

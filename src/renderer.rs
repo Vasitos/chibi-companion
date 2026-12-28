@@ -288,10 +288,11 @@ impl Renderer {
             draw_desktop_toy(&mut self.pixmap, ball, opacity);
         }
 
-        // 4. Online friend nameplate pill below feet
-        if !peer.name.is_empty() {
-            let badge_y = (peer.pad_top as f32 + sprite_size + 4.0 + peer.slide_offset_y)
-                .min(self.pixmap.height() as f32 - 24.0);
+        // 4. Online friend nameplate pill ABOVE head so EVERY chibi's feet stand flush on the same floor line!
+        let has_nameplate = !peer.name.is_empty();
+        if has_nameplate {
+            let badge_y = (peer.pad_top as f32 - 24.0 + peer.slide_offset_y + peer.hop_offset_y * 0.25)
+                .clamp(4.0, (peer.pad_top as f32 - 20.0).max(4.0));
             draw_peer_name_badge(
                 &mut self.pixmap,
                 system_font(),
@@ -303,15 +304,20 @@ impl Renderer {
             );
         }
 
-        // 5. Friend's own speech bubble right above their head!
+        // 5. Friend's own speech bubble cleanly above their nameplate!
         if peer.bubble_timer > 0.0 && !peer.bubble_text.is_empty() {
+            let bubble_anchor = if has_nameplate {
+                peer.pad_top as f32 - 30.0
+            } else {
+                peer.pad_top as f32 - 6.0
+            };
             draw_bubble_custom(
                 &mut self.pixmap,
                 system_font(),
                 &mut self.glyph_cache,
                 &peer.bubble_text,
                 peer.bubble_timer,
-                peer.pad_top as f32 - 6.0,
+                bubble_anchor,
                 peer.hop_offset_y,
                 peer.slide_offset_y,
                 palette,

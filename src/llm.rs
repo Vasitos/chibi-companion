@@ -1,18 +1,25 @@
-//! Optional OpenAI-compatible LLM integration (local Ollama / LM Studio / llama.cpp or
-//! commercial HTTPS APIs like OpenAI, Gemini, OpenRouter, Groq, DeepSeek).
+//! Optional multi-provider LLM integration inspired by Vasitos/AchievementHelper.
 //!
-//! Design & Safety invariants:
+//! Architecture & Safety invariants:
+//! - Multi-provider priority list: supports Pollinations (default OpenAI-compatible, free &
+//!   keyless at `https://text.pollinations.ai/v1`), OpenRouter, Google Gemini (AI Studio),
+//!   local Ollama, and unlimited (`N`) custom OpenAI-compatible providers (LM Studio, Groq,
+//!   DeepSeek, Mistral, Together, vLLM, etc.).
+//! - Graceful unconfigured handling: a provider missing an optional API key is reported calmly
+//!   as `Unconfigured` (never an error) and is skipped automatically without blocking other
+//!   configured providers.
+//! - Automatic failover: if the active provider runs out of credits/rate-limit (HTTP 402/429),
+//!   returns 5xx, times out, or produces an empty reply, the client places it on a short
+//!   cooldown and automatically falls back to the next enabled & configured provider.
 //! - 100% opt-in (`enabled: false` by default): spawns ZERO threads and makes ZERO network
 //!   requests when disabled, falling back seamlessly to built-in character phrases.
 //! - Endpoint security: permits plaintext `http://` ONLY for explicit loopback hosts
-//!   (`localhost`, `127.0.0.1`, `[::1]`) so local LLMs work out-of-the-box; requires strict
-//!   `https://` for any remote API host (anti-SSRF).
-//! - Lightweight local user memory (`llm_memory.json` inside `data_dir()`): optional rolling
-//!   list of short facts learned from direct user chats, stored strictly on this PC and
-//!   clearable with one click.
+//!   (`localhost`, `127.0.0.1`, `[::1]`) and enforces strict `https://` for remote hosts.
+//! - Lightweight local user memory (`llm_memory.json` inside `data_dir()`): stored strictly
+//!   on this PC and clearable in one click.
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,24 +31,172 @@ use crate::config::{data_dir, write_atomic};
 use crate::http_client::{get_json_with_auth, post_json};
 use crate::i18n::{current as current_lang, tr, trf, Lang};
 
-const USER_AGENT: &str = "ChibiCompanion/3.22 (Optional-LLM)";
-const MAX_RESPONSE_BYTES: usize = 512 * 1024;
-const TIMEOUT_MS: i32 = 12_000;
+pub const DEFAULT_POLLINATIONS_ENDPOINT: &str = "https://text.pollinations.ai/v1";
+pub const DEFAULT_POLLINATIONS_MODEL: &str = "openai-fast";
+pub const DEFAULT_OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1";
+pub const DEFAULT_OPENROUTER_MODEL: &str = "openrouter/free";
+pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://localhost:11434";
+pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
+pub const AI_WEB_GUIDE_URL: &str = "https://vasitos.github.io/chibi-companion/docs.html#ia";
+
+const USER_AGENT: &str = "ChibiCompanion/3.23 (Optional-LLM)";
+const MAX_RESPONSE_BYTES: usize = 768 * 1024;
+const TIMEOUT_MS: i32 = 14_000;
 const AUTO_COOLDOWN: Duration = Duration::from_secs(28);
+const QUOTA_COOLDOWN: Duration = Duration::from_secs(180);
+const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(45);
 const MAX_MEMORY_FACTS: usize = 12;
 const MAX_HISTORY_TURNS: usize = 6;
 const MEMORY_FILE: &str = "llm_memory.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderKind {
+    #[default]
+    OpenAiCompatible,
+    OpenRouter,
+    Gemini,
+    Ollama,
+}
+
+impl AiProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProviderKind::OpenAiCompatible => tr("Compatible con OpenAI"),
+            AiProviderKind::OpenRouter => "OpenRouter",
+            AiProviderKind::Gemini => "Google Gemini",
+            AiProviderKind::Ollama => "Ollama (Local)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub kind: AiProviderKind,
+    pub enabled: bool,
+    pub endpoint_url: String,
+    pub model: String,
+    pub api_key: String,
+    /// Built-in default provider slots cannot be deleted (only disabled/reordered).
+    pub builtin: bool,
+}
+
+impl Default for AiProviderConfig {
+    fn default() -> Self {
+        Self {
+            id: "custom".to_string(),
+            name: "Compatible con OpenAI".to_string(),
+            kind: AiProviderKind::OpenAiCompatible,
+            enabled: true,
+            endpoint_url: DEFAULT_POLLINATIONS_ENDPOINT.to_string(),
+            model: DEFAULT_POLLINATIONS_MODEL.to_string(),
+            api_key: String::new(),
+            builtin: false,
+        }
+    }
+}
+
+impl AiProviderConfig {
+    pub fn requires_api_key(&self) -> bool {
+        matches!(self.kind, AiProviderKind::Gemini | AiProviderKind::OpenRouter)
+    }
+
+    /// True when this provider has enough configuration to attempt a request.
+    /// Providers that require a key (Gemini, OpenRouter) are simply `Unconfigured` when blank,
+    /// NEVER treated as an error.
+    pub fn is_configured(&self) -> bool {
+        if self.requires_api_key() && self.api_key.trim().is_empty() {
+            return false;
+        }
+        match self.kind {
+            AiProviderKind::Gemini | AiProviderKind::OpenRouter => true,
+            AiProviderKind::Ollama | AiProviderKind::OpenAiCompatible => {
+                !self.endpoint_url.trim().is_empty()
+            }
+        }
+    }
+
+    pub fn effective_model(&self) -> String {
+        let m = self.model.trim();
+        if !m.is_empty() {
+            return m.to_string();
+        }
+        match self.kind {
+            AiProviderKind::Gemini => DEFAULT_GEMINI_MODEL.to_string(),
+            AiProviderKind::OpenRouter => DEFAULT_OPENROUTER_MODEL.to_string(),
+            AiProviderKind::Ollama => DEFAULT_OLLAMA_MODEL.to_string(),
+            AiProviderKind::OpenAiCompatible => DEFAULT_POLLINATIONS_MODEL.to_string(),
+        }
+    }
+}
+
+/// Default built-in provider list: Pollinations first (free, zero API key needed), followed by
+/// OpenRouter, Google Gemini, and local Ollama. Users can also add N custom OpenAI-compatible
+/// providers and reorder fallback priority freely.
+pub fn default_providers() -> Vec<AiProviderConfig> {
+    vec![
+        AiProviderConfig {
+            id: "pollinations".to_string(),
+            name: "Pollinations (Gratis, sin API key)".to_string(),
+            kind: AiProviderKind::OpenAiCompatible,
+            enabled: true,
+            endpoint_url: DEFAULT_POLLINATIONS_ENDPOINT.to_string(),
+            model: DEFAULT_POLLINATIONS_MODEL.to_string(),
+            api_key: String::new(),
+            builtin: true,
+        },
+        AiProviderConfig {
+            id: "openrouter".to_string(),
+            name: "OpenRouter".to_string(),
+            kind: AiProviderKind::OpenRouter,
+            enabled: true,
+            endpoint_url: DEFAULT_OPENROUTER_ENDPOINT.to_string(),
+            model: DEFAULT_OPENROUTER_MODEL.to_string(),
+            api_key: String::new(),
+            builtin: true,
+        },
+        AiProviderConfig {
+            id: "gemini".to_string(),
+            name: "Google Gemini (AI Studio)".to_string(),
+            kind: AiProviderKind::Gemini,
+            enabled: true,
+            endpoint_url: DEFAULT_GEMINI_ENDPOINT.to_string(),
+            model: DEFAULT_GEMINI_MODEL.to_string(),
+            api_key: String::new(),
+            builtin: true,
+        },
+        AiProviderConfig {
+            id: "ollama".to_string(),
+            name: "Ollama (Local)".to_string(),
+            kind: AiProviderKind::Ollama,
+            enabled: false,
+            endpoint_url: DEFAULT_OLLAMA_ENDPOINT.to_string(),
+            model: DEFAULT_OLLAMA_MODEL.to_string(),
+            api_key: String::new(),
+            builtin: true,
+        },
+    ]
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LlmConfig {
     /// Master switch. When false, the companion uses only its built-in phrases.
     pub enabled: bool,
-    /// OpenAI-compatible chat completions URL (or base URL ending in `/v1`).
+    /// Ordered list of AI providers. Requests try enabled & configured providers in order,
+    /// falling back automatically if one hits rate limits or errors.
+    pub providers: Vec<AiProviderConfig>,
+    /// Legacy single-provider fields retained strictly for seamless settings migration.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint_url: String,
-    /// Model identifier (e.g. `llama3.2`, `gpt-4o-mini`, `gemini-2.5-flash`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    /// Optional Bearer API key (empty for local Ollama / LM Studio). Never logged or shared.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
     /// Optional extra personality instructions appended to the character's own profile.
     pub custom_persona: String,
@@ -55,8 +210,9 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            endpoint_url: "http://localhost:11434/v1/chat/completions".to_string(),
-            model: "llama3.2".to_string(),
+            providers: default_providers(),
+            endpoint_url: String::new(),
+            model: String::new(),
             api_key: String::new(),
             custom_persona: String::new(),
             dynamic_bubbles: true,
@@ -65,52 +221,115 @@ impl Default for LlmConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct LlmPreset {
-    pub label: &'static str,
-    pub endpoint_url: &'static str,
-    pub default_model: &'static str,
-    pub requires_api_key: bool,
+impl LlmConfig {
+    /// Ensures `providers` is populated and migrates any legacy single-provider settings
+    /// from versions <= 3.22 cleanly into the provider list without losing user keys.
+    pub fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        if out.providers.is_empty() {
+            out.providers = default_providers();
+        }
+        // Migrate legacy single-endpoint settings if present and not yet applied
+        let legacy_url = out.endpoint_url.trim().to_string();
+        let legacy_key = out.api_key.trim().to_string();
+        let legacy_model = out.model.trim().to_string();
+        if !legacy_url.is_empty() {
+            let lower = legacy_url.to_lowercase();
+            if lower.contains("openrouter.ai") {
+                if let Some(p) = out.providers.iter_mut().find(|p| p.id == "openrouter") {
+                    if p.api_key.is_empty() && !legacy_key.is_empty() {
+                        p.api_key = legacy_key.clone();
+                    }
+                    if !legacy_model.is_empty() {
+                        p.model = legacy_model.clone();
+                    }
+                    p.enabled = true;
+                }
+            } else if lower.contains("generativelanguage.googleapis.com") {
+                if let Some(p) = out.providers.iter_mut().find(|p| p.id == "gemini") {
+                    if p.api_key.is_empty() && !legacy_key.is_empty() {
+                        p.api_key = legacy_key.clone();
+                    }
+                    if !legacy_model.is_empty() {
+                        p.model = legacy_model.clone();
+                    }
+                    p.enabled = true;
+                }
+            } else if lower.contains("localhost:11434") || lower.contains("127.0.0.1:11434") {
+                if let Some(p) = out.providers.iter_mut().find(|p| p.id == "ollama") {
+                    if !legacy_model.is_empty() {
+                        p.model = legacy_model.clone();
+                    }
+                    if !legacy_key.is_empty() || out.enabled {
+                        p.enabled = true;
+                    }
+                }
+            } else if !lower.contains("pollinations.ai")
+                && !out
+                    .providers
+                    .iter()
+                    .any(|p| p.endpoint_url.eq_ignore_ascii_case(&legacy_url))
+            {
+                out.providers.insert(
+                    0,
+                    AiProviderConfig {
+                        id: "legacy-custom".to_string(),
+                        name: "OpenAI-Compatible".to_string(),
+                        kind: AiProviderKind::OpenAiCompatible,
+                        enabled: true,
+                        endpoint_url: legacy_url,
+                        model: if legacy_model.is_empty() {
+                            "gpt-4o-mini".to_string()
+                        } else {
+                            legacy_model
+                        },
+                        api_key: legacy_key,
+                        builtin: false,
+                    },
+                );
+            }
+            out.endpoint_url.clear();
+            out.api_key.clear();
+            out.model.clear();
+        }
+        out
+    }
+
+    /// Appends a new custom OpenAI-compatible provider slot and returns its generated ID.
+    pub fn add_custom_openai_provider(&mut self) -> String {
+        let mut n = 1usize;
+        let id = loop {
+            let candidate = format!("custom-openai-{n}");
+            if !self.providers.iter().any(|p| p.id == candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        self.providers.push(AiProviderConfig {
+            id: id.clone(),
+            name: format!("OpenAI-Compatible #{n}"),
+            kind: AiProviderKind::OpenAiCompatible,
+            enabled: true,
+            endpoint_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            api_key: String::new(),
+            builtin: false,
+        });
+        id
+    }
+
+    /// Ordered list of providers that are both enabled AND configured (ready for failover).
+    pub fn active_chain(&self) -> Vec<AiProviderConfig> {
+        self.normalized()
+            .providers
+            .into_iter()
+            .filter(|p| p.enabled && p.is_configured())
+            .collect()
+    }
 }
 
-pub const LLM_PRESETS: &[LlmPreset] = &[
-    LlmPreset {
-        label: "OpenRouter (Gratis)",
-        endpoint_url: "https://openrouter.ai/api/v1/chat/completions",
-        default_model: "openrouter/free",
-        requires_api_key: true,
-    },
-    LlmPreset {
-        label: "Gemini AI Studio",
-        endpoint_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        default_model: "gemini-2.5-flash",
-        requires_api_key: true,
-    },
-    LlmPreset {
-        label: "Ollama (local)",
-        endpoint_url: "http://localhost:11434/v1/chat/completions",
-        default_model: "llama3.2",
-        requires_api_key: false,
-    },
-    LlmPreset {
-        label: "LM Studio (local)",
-        endpoint_url: "http://localhost:1234/v1/chat/completions",
-        default_model: "local-model",
-        requires_api_key: false,
-    },
-    LlmPreset {
-        label: "OpenAI",
-        endpoint_url: "https://api.openai.com/v1/chat/completions",
-        default_model: "gpt-4o-mini",
-        requires_api_key: true,
-    },
-];
-
-/// Validates and normalizes an OpenAI-compatible chat completions URL.
-/// Permits `http://` ONLY for loopback (`localhost`, `127.0.0.1`, `[::1]`) and requires
-/// safe `https://` for all remote hosts. Automatically appends `/chat/completions` if the
-/// user pasted a `/v1` or `/openai` base URL.
-pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
+/// Validates and normalizes an HTTP(S) base URL (loopback-only for `http://`, strict HTTPS remote).
+fn validate_base_url(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(tr("Ingresa la URL del modelo IA"));
@@ -118,7 +337,6 @@ pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(tr("URL de API no válida"));
     }
-
     let normalized = if let Some(rest) = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("HTTP://"))
@@ -143,9 +361,15 @@ pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
     } else {
         validate_safe_https_url(trimmed)?
     };
+    Ok(normalized.trim_end_matches('/').to_string())
+}
 
-    let no_trail = normalized.trim_end_matches('/');
-    if no_trail.ends_with("/v1") || no_trail.ends_with("/openai") {
+/// Validates and normalizes an OpenAI-compatible chat completions URL.
+pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
+    let no_trail = validate_base_url(raw)?;
+    if no_trail.ends_with("/chat/completions") {
+        Ok(no_trail)
+    } else if no_trail.ends_with("/v1") || no_trail.ends_with("/openai") {
         Ok(format!("{no_trail}/chat/completions"))
     } else if !no_trail
         .strip_prefix("http://")
@@ -155,60 +379,76 @@ pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
     {
         Ok(format!("{no_trail}/v1/chat/completions"))
     } else {
-        Ok(no_trail.to_string())
+        Ok(format!("{no_trail}/chat/completions"))
     }
 }
 
-/// Derives the OpenAI-compatible `/models` discovery URL from a chat completions endpoint.
+/// Derives the models discovery URL for any OpenAI-compatible endpoint.
+/// Special-cases Pollinations (`https://text.pollinations.ai/models`) because Pollinations
+/// treats `/v1/models` as a prompt instead of listing models (matching AchievementHelper).
 pub fn models_endpoint_from_chat_url(raw: &str) -> Result<String, &'static str> {
     let chat = validate_llm_endpoint(raw)?;
-    if let Some(base) = chat.strip_suffix("/chat/completions") {
-        Ok(format!("{base}/models"))
-    } else if let Some(base) = chat.strip_suffix("/completions") {
-        Ok(format!("{base}/models"))
-    } else {
-        Ok(format!("{}/models", chat.trim_end_matches('/')))
+    let base = chat
+        .strip_suffix("/chat/completions")
+        .or_else(|| chat.strip_suffix("/completions"))
+        .unwrap_or(chat.trim_end_matches('/'));
+    if base.eq_ignore_ascii_case(DEFAULT_POLLINATIONS_ENDPOINT) {
+        return Ok("https://text.pollinations.ai/models".to_string());
     }
+    Ok(format!("{base}/models"))
 }
 
-/// Parses model identifiers from OpenAI/OpenRouter/Gemini (`data[].id`) or Ollama (`models[].name`).
+/// Parses model identifiers from OpenAI/OpenRouter (`{ data: [{ id }] }`),
+/// Gemini/Ollama (`{ models: [{ name }] }`), or plain JSON array (`[{ name | id }]`, e.g. Pollinations).
+/// Filters Gemini non-chat models (`supportedGenerationMethods`) and sorts free models first.
 pub fn parse_models_list_json(raw: &str) -> Vec<String> {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
         return Vec::new();
     };
+    let arr = val
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.get("models").and_then(|v| v.as_array()))
+        .or_else(|| val.as_array());
+    let Some(items) = arr else {
+        return Vec::new();
+    };
     let mut ids = Vec::new();
-    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                let clean = id.trim().strip_prefix("models/").unwrap_or(id.trim());
-                if !clean.is_empty() && !ids.iter().any(|x| x == clean) {
-                    ids.push(clean.to_string());
-                }
+    for item in items {
+        if let Some(methods) = item
+            .get("supportedGenerationMethods")
+            .and_then(|v| v.as_array())
+        {
+            let supports_gen = methods
+                .iter()
+                .any(|m| m.as_str() == Some("generateContent"));
+            if !supports_gen {
+                continue;
             }
         }
-    }
-    if ids.is_empty() {
-        if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
-            for item in arr {
-                let maybe = item
-                    .get("name")
-                    .or_else(|| item.get("id"))
-                    .and_then(|v| v.as_str());
-                if let Some(id) = maybe {
-                    let clean = id.trim().strip_prefix("models/").unwrap_or(id.trim());
-                    if !clean.is_empty() && !ids.iter().any(|x| x == clean) {
-                        ids.push(clean.to_string());
-                    }
-                }
+        let maybe = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| item.as_str());
+        if let Some(id) = maybe {
+            let clean = id.trim().strip_prefix("models/").unwrap_or(id.trim());
+            if !clean.is_empty() && !ids.iter().any(|x| x == clean) {
+                ids.push(clean.to_string());
             }
         }
     }
     ids.sort_by(|a, b| {
-        let a_free = a == "openrouter/free";
-        let b_free = b == "openrouter/free";
-        b_free.cmp(&a_free).then_with(|| a.cmp(b))
+        let a_or_free = a == DEFAULT_OPENROUTER_MODEL;
+        let b_or_free = b == DEFAULT_OPENROUTER_MODEL;
+        let a_free_suffix = a.ends_with(":free");
+        let b_free_suffix = b.ends_with(":free");
+        b_or_free
+            .cmp(&a_or_free)
+            .then_with(|| b_free_suffix.cmp(&a_free_suffix))
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
     });
-    ids.truncate(150);
+    ids.truncate(200);
     ids
 }
 
@@ -227,18 +467,48 @@ pub fn extract_api_error_message(status: u16, body: &str) -> String {
                 .map(|s| clean_line(s, 140))
         })
         .filter(|s| !s.is_empty());
-    match detail {
-        Some(msg) => format!("HTTP {status}: {msg}"),
-        None => trf("El servidor respondió {0}", &[&status]),
+    match (status, detail) {
+        (401 | 403, Some(msg)) => format!("HTTP {status}: {msg}"),
+        (401 | 403, None) => tr("La API rechazó la API Key. Revísala en Ajustes → IA.").to_string(),
+        (402 | 429, Some(msg)) => format!("HTTP {status} (límite/cuota): {msg}"),
+        (402 | 429, None) => {
+            tr("Proveedor sin créditos o en límite gratuito (402/429); se usará el siguiente proveedor disponible.").to_string()
+        }
+        (_, Some(msg)) => format!("HTTP {status}: {msg}"),
+        (_, None) => trf("El servidor respondió {0}", &[&status]),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderProbeState {
+    Connected,
+    Unconfigured,
+    Error,
 }
 
 #[derive(Debug, Clone)]
 pub struct LlmProbeResult {
-    pub connected: bool,
+    pub provider_id: String,
+    pub state: ProviderProbeState,
     pub status_text: String,
     pub models: Vec<String>,
     pub models_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallFailure {
+    Unconfigured,
+    QuotaOrRateLimit(String),
+    Other(String),
+}
+
+impl CallFailure {
+    pub fn message(&self) -> String {
+        match self {
+            CallFailure::Unconfigured => tr("Sin configurar").to_string(),
+            CallFailure::QuotaOrRateLimit(m) | CallFailure::Other(m) => m.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -297,11 +567,7 @@ impl UserMemory {
         if fact.len() < 4 {
             return;
         }
-        if self
-            .facts
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case(&fact))
-        {
+        if self.facts.iter().any(|f| f.eq_ignore_ascii_case(&fact)) {
             return;
         }
         self.facts.push(fact);
@@ -318,11 +584,11 @@ pub struct LlmReply {
 }
 
 #[derive(Serialize)]
-struct ChatRequest<'a> {
+struct OpenAiChatRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage>,
-    max_tokens: u32,
-    temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -433,135 +699,325 @@ fn build_system_prompt(
     prompt
 }
 
-fn call_chat_api(
-    cfg: &LlmConfig,
-    system_prompt: String,
-    history: &[MemoryTurn],
-    user_prompt: String,
-) -> Result<String, String> {
-    let endpoint = validate_llm_endpoint(&cfg.endpoint_url)?;
-    let model = cfg.model.trim();
-    if model.is_empty() {
-        return Err(tr("Indica el nombre del modelo IA").to_string());
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
-    let mut messages = Vec::with_capacity(2 + history.len() * 2);
-    messages.push(ChatMessage {
-        role: "system",
-        content: system_prompt,
-    });
-    for turn in history {
-        messages.push(ChatMessage {
-            role: "user",
-            content: turn.user.clone(),
-        });
-        messages.push(ChatMessage {
-            role: "assistant",
-            content: turn.chibi.clone(),
-        });
-    }
-    messages.push(ChatMessage {
-        role: "user",
-        content: user_prompt,
-    });
-
-    let req = ChatRequest {
-        model,
-        messages,
-        max_tokens: 90,
-        temperature: 0.85,
-    };
-    let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    let (status, raw) = post_json(
-        &endpoint,
-        (!cfg.api_key.trim().is_empty()).then_some(cfg.api_key.as_str()),
-        USER_AGENT,
-        &body,
-        MAX_RESPONSE_BYTES,
-        TIMEOUT_MS,
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(extract_api_error_message(status, &raw));
-    }
-    let parsed: ChatResponse =
-        serde_json::from_str(&raw).map_err(|_| tr("Respuesta JSON no reconocida del modelo IA").to_string())?;
-    let content = parsed
-        .choices
-        .into_iter()
-        .find_map(|c| c.message.and_then(|m| m.content))
-        .unwrap_or_default();
-    if content.trim().is_empty() {
-        return Err(tr("El modelo IA devolvió una respuesta vacía").to_string());
-    }
-    Ok(content)
+    out
 }
 
-/// Fetches the provider's available models from `/models` (OpenAI, OpenRouter, Gemini,
-/// LM Studio, Ollama `/v1/models`).
-pub fn fetch_available_models(cfg: &LlmConfig) -> Result<Vec<String>, String> {
-    let url = models_endpoint_from_chat_url(&cfg.endpoint_url)?;
-    let (status, raw) = get_json_with_auth(
-        &url,
-        (!cfg.api_key.trim().is_empty()).then_some(cfg.api_key.as_str()),
-        USER_AGENT,
-        MAX_RESPONSE_BYTES,
-        TIMEOUT_MS,
-    )?;
+fn parse_gemini_response_text(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let parts = val
+        .get("candidates")?
+        .as_array()?
+        .first()?
+        .get("content")?
+        .get("parts")?
+        .as_array()?;
+    let mut joined = String::new();
+    for part in parts {
+        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                if !joined.is_empty() {
+                    joined.push(' ');
+                }
+                joined.push_str(trimmed);
+            }
+        }
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn parse_ollama_response_text(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let text = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("response").and_then(|v| v.as_str()))?
+        .trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn classify_http_error(status: u16, body: &str) -> CallFailure {
+    let msg = extract_api_error_message(status, body);
+    if matches!(status, 402 | 429) {
+        CallFailure::QuotaOrRateLimit(msg)
+    } else {
+        CallFailure::Other(msg)
+    }
+}
+
+fn call_provider_chat(
+    provider: &AiProviderConfig,
+    system_prompt: &str,
+    history: &[MemoryTurn],
+    user_prompt: &str,
+) -> Result<String, CallFailure> {
+    if !provider.is_configured() {
+        return Err(CallFailure::Unconfigured);
+    }
+    let model = provider.effective_model();
+
+    match provider.kind {
+        AiProviderKind::Gemini => {
+            let key = provider.api_key.trim();
+            let base = if provider.endpoint_url.trim().is_empty() {
+                DEFAULT_GEMINI_ENDPOINT.to_string()
+            } else {
+                validate_base_url(&provider.endpoint_url).map_err(|e| CallFailure::Other(e.to_string()))?
+            };
+            let url = format!(
+                "{base}/models/{}:generateContent?key={}",
+                url_encode_component(&model),
+                url_encode_component(key)
+            );
+            let mut contents = Vec::new();
+            for turn in history {
+                contents.push(serde_json::json!({
+                    "role": "user",
+                    "parts": [{ "text": turn.user }]
+                }));
+                contents.push(serde_json::json!({
+                    "role": "model",
+                    "parts": [{ "text": turn.chibi }]
+                }));
+            }
+            contents.push(serde_json::json!({
+                "role": "user",
+                "parts": [{ "text": user_prompt }]
+            }));
+            let body = serde_json::json!({
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": contents,
+                "generationConfig": { "temperature": 0.8, "maxOutputTokens": 140 }
+            })
+            .to_string();
+            let (status, raw) =
+                post_json(&url, None, USER_AGENT, &body, MAX_RESPONSE_BYTES, TIMEOUT_MS)
+                    .map_err(CallFailure::Other)?;
+            if !(200..300).contains(&status) {
+                return Err(classify_http_error(status, &raw));
+            }
+            parse_gemini_response_text(&raw)
+                .ok_or_else(|| CallFailure::Other(tr("El modelo IA devolvió una respuesta vacía").to_string()))
+        }
+        AiProviderKind::Ollama => {
+            let base = validate_base_url(if provider.endpoint_url.trim().is_empty() {
+                DEFAULT_OLLAMA_ENDPOINT
+            } else {
+                &provider.endpoint_url
+            })
+            .map_err(|e| CallFailure::Other(e.to_string()))?;
+            let base = base.strip_suffix("/v1/chat/completions").unwrap_or(&base);
+            let base = base.strip_suffix("/v1").unwrap_or(base);
+            let url = format!("{base}/api/chat");
+            let mut messages = Vec::with_capacity(2 + history.len() * 2);
+            messages.push(ChatMessage {
+                role: "system",
+                content: system_prompt.to_string(),
+            });
+            for turn in history {
+                messages.push(ChatMessage {
+                    role: "user",
+                    content: turn.user.clone(),
+                });
+                messages.push(ChatMessage {
+                    role: "assistant",
+                    content: turn.chibi.clone(),
+                });
+            }
+            messages.push(ChatMessage {
+                role: "user",
+                content: user_prompt.to_string(),
+            });
+            let body = serde_json::json!({
+                "model": model,
+                "messages": messages,
+                "stream": false
+            })
+            .to_string();
+            let (status, raw) =
+                post_json(&url, None, USER_AGENT, &body, MAX_RESPONSE_BYTES, TIMEOUT_MS)
+                    .map_err(CallFailure::Other)?;
+            if !(200..300).contains(&status) {
+                return Err(classify_http_error(status, &raw));
+            }
+            parse_ollama_response_text(&raw)
+                .ok_or_else(|| CallFailure::Other(tr("El modelo IA devolvió una respuesta vacía").to_string()))
+        }
+        AiProviderKind::OpenRouter | AiProviderKind::OpenAiCompatible => {
+            let raw_url = if provider.kind == AiProviderKind::OpenRouter
+                && provider.endpoint_url.trim().is_empty()
+            {
+                DEFAULT_OPENROUTER_ENDPOINT
+            } else {
+                &provider.endpoint_url
+            };
+            let endpoint =
+                validate_llm_endpoint(raw_url).map_err(|e| CallFailure::Other(e.to_string()))?;
+            let mut messages = Vec::with_capacity(2 + history.len() * 2);
+            messages.push(ChatMessage {
+                role: "system",
+                content: system_prompt.to_string(),
+            });
+            for turn in history {
+                messages.push(ChatMessage {
+                    role: "user",
+                    content: turn.user.clone(),
+                });
+                messages.push(ChatMessage {
+                    role: "assistant",
+                    content: turn.chibi.clone(),
+                });
+            }
+            messages.push(ChatMessage {
+                role: "user",
+                content: user_prompt.to_string(),
+            });
+            // Keep OpenAI-compatible payload minimal (some services like Pollinations reject
+            // optional params; OpenRouter reasoning models benefit from a higher cap).
+            let max_tokens = if provider.kind == AiProviderKind::OpenRouter {
+                Some(1200)
+            } else {
+                None
+            };
+            let req = OpenAiChatRequest {
+                model: &model,
+                messages,
+                max_tokens,
+            };
+            let body = serde_json::to_string(&req).map_err(|e| CallFailure::Other(e.to_string()))?;
+            let (status, raw) = post_json(
+                &endpoint,
+                (!provider.api_key.trim().is_empty()).then_some(provider.api_key.as_str()),
+                USER_AGENT,
+                &body,
+                MAX_RESPONSE_BYTES,
+                TIMEOUT_MS,
+            )
+            .map_err(CallFailure::Other)?;
+            if !(200..300).contains(&status) {
+                return Err(classify_http_error(status, &raw));
+            }
+            let parsed: ChatResponse = serde_json::from_str(&raw).map_err(|_| {
+                CallFailure::Other(tr("Respuesta JSON no reconocida del modelo IA").to_string())
+            })?;
+            let content = parsed
+                .choices
+                .into_iter()
+                .find_map(|c| c.message.and_then(|m| m.content))
+                .unwrap_or_default();
+            if content.trim().is_empty() {
+                return Err(CallFailure::Other(
+                    tr("El modelo IA devolvió una respuesta vacía").to_string(),
+                ));
+            }
+            Ok(content)
+        }
+    }
+}
+
+/// Fetches the available models list for one specific provider entry.
+pub fn fetch_provider_models(provider: &AiProviderConfig) -> Result<Vec<String>, String> {
+    let (url, auth): (String, Option<&str>) = match provider.kind {
+        AiProviderKind::Gemini => {
+            let key = provider.api_key.trim();
+            if key.is_empty() {
+                return Ok(Vec::new());
+            }
+            let base = if provider.endpoint_url.trim().is_empty() {
+                DEFAULT_GEMINI_ENDPOINT.to_string()
+            } else {
+                validate_base_url(&provider.endpoint_url)?
+            };
+            (
+                format!("{base}/models?pageSize=1000&key={}", url_encode_component(key)),
+                None,
+            )
+        }
+        AiProviderKind::OpenRouter => ("https://openrouter.ai/api/v1/models".to_string(), None),
+        AiProviderKind::Ollama => {
+            let base = validate_base_url(if provider.endpoint_url.trim().is_empty() {
+                DEFAULT_OLLAMA_ENDPOINT
+            } else {
+                &provider.endpoint_url
+            })?;
+            let base = base.strip_suffix("/v1/chat/completions").unwrap_or(&base);
+            let base = base.strip_suffix("/v1").unwrap_or(base);
+            (format!("{base}/api/tags"), None)
+        }
+        AiProviderKind::OpenAiCompatible => (
+            models_endpoint_from_chat_url(&provider.endpoint_url)?,
+            (!provider.api_key.trim().is_empty()).then_some(provider.api_key.as_str()),
+        ),
+    };
+
+    let (status, raw) =
+        get_json_with_auth(&url, auth, USER_AGENT, MAX_RESPONSE_BYTES, TIMEOUT_MS)?;
     if !(200..300).contains(&status) {
         return Err(extract_api_error_message(status, &raw));
     }
     let mut models = parse_models_list_json(&raw);
-    if url.contains("openrouter.ai") && !models.iter().any(|m| m == "openrouter/free") {
-        models.insert(0, "openrouter/free".to_string());
+    if provider.kind == AiProviderKind::OpenRouter
+        && !models.iter().any(|m| m == DEFAULT_OPENROUTER_MODEL)
+    {
+        models.insert(0, DEFAULT_OPENROUTER_MODEL.to_string());
     }
     Ok(models)
 }
 
-/// Synchronous connection check used by the "Probar conexión" button in Chibi Studio.
-pub fn test_connection(cfg: &LlmConfig) -> Result<String, String> {
-    let dummy = CharacterManifest {
-        name: "Chibi".to_string(),
-        ..Default::default()
-    };
-    let sys = build_system_prompt(cfg, &dummy, "Disponible", &UserMemory::default(), false);
-    let raw = call_chat_api(
-        cfg,
-        sys,
-        &[],
-        "Say a tiny cheerful 5-word hello confirming the connection works.".to_string(),
-    )?;
-    let (reply, _) = split_reply_and_memory(&raw);
-    Ok(reply)
-}
-
-/// Combined provider probe: fetches the available models list AND verifies live chat connectivity,
-/// returning a clear connected/error status plus whatever models were discovered.
-pub fn probe_provider(cfg: &LlmConfig) -> LlmProbeResult {
-    let (models, models_error) = match fetch_available_models(cfg) {
+/// Probes one provider entry: calmly reports `Unconfigured` (never an error!) when an optional
+/// API key hasn't been added yet, fetches available models when reachable, and runs a quick
+/// live chat ping when configured.
+pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
+    let (models, models_error) = match fetch_provider_models(provider) {
         Ok(m) => (m, None),
         Err(e) => (Vec::new(), Some(e)),
     };
-    let preset_needs_key = LLM_PRESETS
-        .iter()
-        .find(|p| p.endpoint_url.eq_ignore_ascii_case(cfg.endpoint_url.trim()))
-        .map(|p| p.requires_api_key)
-        .unwrap_or(false);
-    if preset_needs_key && cfg.api_key.trim().is_empty() {
+    if !provider.is_configured() {
         return LlmProbeResult {
-            connected: false,
-            status_text: tr("Falta ingresar tu API Key para conectar con este proveedor").to_string(),
+            provider_id: provider.id.clone(),
+            state: ProviderProbeState::Unconfigured,
+            status_text: tr("Sin configurar (opcional): añade tu API Key cuando quieras usarlo.")
+                .to_string(),
             models,
             models_error,
         };
     }
-    // If the current model is blank or placeholder on local server, try the first discovered model
-    let mut test_cfg = cfg.clone();
-    if (test_cfg.model.trim().is_empty() || test_cfg.model.trim() == "local-model")
+    let mut test_p = provider.clone();
+    if (test_p.model.trim().is_empty() || test_p.model.trim() == "local-model")
         && !models.is_empty()
     {
-        test_cfg.model = models[0].clone();
+        test_p.model = models[0].clone();
     }
-    match test_connection(&test_cfg) {
-        Ok(reply) => {
+    let dummy_cfg = LlmConfig::default();
+    let dummy_manifest = CharacterManifest {
+        name: "Chibi".to_string(),
+        ..Default::default()
+    };
+    let sys = build_system_prompt(
+        &dummy_cfg,
+        &dummy_manifest,
+        "Disponible",
+        &UserMemory::default(),
+        false,
+    );
+    match call_provider_chat(
+        &test_p,
+        &sys,
+        &[],
+        "Say a tiny cheerful 5-word hello confirming the connection works.",
+    ) {
+        Ok(raw) => {
+            let (reply, _) = split_reply_and_memory(&raw);
             let status_text = if models.is_empty() {
                 trf("Conectado correctamente: «{0}»", &[&reply])
             } else {
@@ -571,26 +1027,88 @@ pub fn probe_provider(cfg: &LlmConfig) -> LlmProbeResult {
                 )
             };
             LlmProbeResult {
-                connected: true,
+                provider_id: provider.id.clone(),
+                state: ProviderProbeState::Connected,
                 status_text,
                 models,
                 models_error,
             }
         }
         Err(err) => LlmProbeResult {
-            connected: false,
-            status_text: err,
+            provider_id: provider.id.clone(),
+            state: ProviderProbeState::Error,
+            status_text: err.message(),
             models,
             models_error,
         },
     }
 }
 
-/// Non-blocking companion-side LLM bridge. Spawns a short-lived worker only when requested
-/// (never allocates background threads when `enabled == false`).
+/// Executes a chat request across an ordered chain of providers using `invoke`, skipping
+/// unconfigured providers and providers on cooldown, and automatically falling back on quota
+/// exhaustion or errors.
+fn run_with_fallback<F>(
+    providers: &[AiProviderConfig],
+    cooldowns: &mut HashMap<String, Instant>,
+    mut invoke: F,
+) -> Result<(String, String), String>
+where
+    F: FnMut(&AiProviderConfig) -> Result<String, CallFailure>,
+{
+    let now = Instant::now();
+    cooldowns.retain(|_, until| *until > now);
+
+    let candidates: Vec<&AiProviderConfig> = providers
+        .iter()
+        .filter(|p| p.enabled && p.is_configured())
+        .collect();
+    if candidates.is_empty() {
+        return Err(tr("No hay proveedores de IA configurados y activos.").to_string());
+    }
+
+    // Try ready (non-cooled) providers first; if all are in cooldown, still attempt them in order.
+    let mut ordered: Vec<&AiProviderConfig> = candidates
+        .iter()
+        .copied()
+        .filter(|p| !cooldowns.contains_key(&p.id))
+        .collect();
+    for p in candidates {
+        if !ordered.iter().any(|x| x.id == p.id) {
+            ordered.push(p);
+        }
+    }
+
+    let mut last_err = tr("No se pudo conectar con ningún proveedor IA.").to_string();
+    for provider in ordered {
+        match invoke(provider) {
+            Ok(text) if !text.trim().is_empty() => {
+                cooldowns.remove(&provider.id);
+                return Ok((text, provider.id.clone()));
+            }
+            Ok(_) => {
+                cooldowns.insert(provider.id.clone(), now + TRANSIENT_COOLDOWN);
+                last_err = tr("El modelo IA devolvió una respuesta vacía").to_string();
+            }
+            Err(CallFailure::Unconfigured) => {}
+            Err(CallFailure::QuotaOrRateLimit(msg)) => {
+                cooldowns.insert(provider.id.clone(), now + QUOTA_COOLDOWN);
+                last_err = msg;
+            }
+            Err(CallFailure::Other(msg)) => {
+                cooldowns.insert(provider.id.clone(), now + TRANSIENT_COOLDOWN);
+                last_err = msg;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Non-blocking companion-side multi-provider LLM bridge with automatic failover & cooldowns.
+/// Spawns ZERO background threads when `enabled == false`.
 pub struct LlmCompanionClient {
     inbox: Arc<Mutex<VecDeque<LlmReply>>>,
     in_flight: Arc<Mutex<bool>>,
+    cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     last_auto_request: Option<Instant>,
 }
 
@@ -605,6 +1123,7 @@ impl LlmCompanionClient {
         Self {
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             in_flight: Arc::new(Mutex::new(false)),
+            cooldowns: Arc::new(Mutex::new(HashMap::new())),
             last_auto_request: None,
         }
     }
@@ -613,9 +1132,6 @@ impl LlmCompanionClient {
         self.inbox.lock().ok()?.pop_front()
     }
 
-    /// Requests a short dynamic bubble for an interaction (`event_hint` like "user petted you",
-    /// "user clicked you", "starting a work/study break"). Silently no-ops if disabled, busy,
-    /// or inside the cooldown window.
     pub fn request_reactive_bubble(
         &mut self,
         cfg: &LlmConfig,
@@ -636,7 +1152,7 @@ impl LlmCompanionClient {
         }
         self.last_auto_request = Some(Instant::now());
         self.spawn_request(
-            cfg.clone(),
+            cfg.normalized(),
             manifest.clone(),
             activity_label.to_string(),
             format!("React naturally in character to this moment: {event_hint}."),
@@ -644,7 +1160,6 @@ impl LlmCompanionClient {
         );
     }
 
-    /// Sends a direct message typed by the user to the chibi, using & updating local memory.
     pub fn send_user_chat(
         &mut self,
         cfg: &LlmConfig,
@@ -660,7 +1175,7 @@ impl LlmCompanionClient {
             return false;
         }
         self.spawn_request(
-            cfg.clone(),
+            cfg.normalized(),
             manifest.clone(),
             activity_label.to_string(),
             clean,
@@ -690,6 +1205,7 @@ impl LlmCompanionClient {
     ) {
         let inbox = Arc::clone(&self.inbox);
         let in_flight = Arc::clone(&self.in_flight);
+        let cooldowns = Arc::clone(&self.cooldowns);
         let _ = std::thread::Builder::new()
             .name("chibi-llm".to_string())
             .spawn(move || {
@@ -710,7 +1226,14 @@ impl LlmCompanionClient {
                     &memory,
                     is_user_chat,
                 );
-                if let Ok(raw) = call_chat_api(&cfg, sys, &history, user_prompt.clone()) {
+                let mut cd_snapshot = cooldowns.lock().map(|g| g.clone()).unwrap_or_default();
+                let outcome = run_with_fallback(&cfg.providers, &mut cd_snapshot, |p| {
+                    call_provider_chat(p, &sys, &history, &user_prompt)
+                });
+                if let Ok(mut g) = cooldowns.lock() {
+                    *g = cd_snapshot;
+                }
+                if let Ok((raw, _used_id)) = outcome {
                     let (reply, maybe_fact) = split_reply_and_memory(&raw);
                     if !reply.is_empty() {
                         if is_user_chat && cfg.learn_from_user {
@@ -752,20 +1275,12 @@ mod tests {
             "http://localhost:11434/v1/chat/completions"
         );
         assert_eq!(
-            validate_llm_endpoint("http://127.0.0.1:1234/v1/chat/completions").unwrap(),
-            "http://127.0.0.1:1234/v1/chat/completions"
+            validate_llm_endpoint("https://text.pollinations.ai/v1").unwrap(),
+            "https://text.pollinations.ai/v1/chat/completions"
         );
         assert_eq!(
             validate_llm_endpoint("https://openrouter.ai/api/v1").unwrap(),
             "https://openrouter.ai/api/v1/chat/completions"
-        );
-        assert_eq!(
-            validate_llm_endpoint("https://generativelanguage.googleapis.com/v1beta/openai").unwrap(),
-            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-        );
-        assert_eq!(
-            validate_llm_endpoint("https://api.openai.com/v1").unwrap(),
-            "https://api.openai.com/v1/chat/completions"
         );
         assert!(validate_llm_endpoint("http://example.com/v1/chat/completions").is_err());
         assert!(validate_llm_endpoint("http://169.254.169.254/latest/meta-data").is_err());
@@ -774,8 +1289,9 @@ mod tests {
 
     #[test]
     fn extracts_optional_memory_tag_cleanly() {
-        let (reply, mem) =
-            split_reply_and_memory("¡Genial, Juan! Me encanta Warhammer también~ [MEM: Se llama Juan y le gusta Warhammer]");
+        let (reply, mem) = split_reply_and_memory(
+            "¡Genial, Juan! Me encanta Warhammer también~ [MEM: Se llama Juan y le gusta Warhammer]",
+        );
         assert_eq!(reply, "¡Genial, Juan! Me encanta Warhammer también~");
         assert_eq!(mem.as_deref(), Some("Se llama Juan y le gusta Warhammer"));
 
@@ -793,56 +1309,125 @@ mod tests {
         }
         assert_eq!(mem.facts.len(), MAX_MEMORY_FACTS);
         assert_eq!(mem.recent.len(), MAX_HISTORY_TURNS);
-        // Duplicate fact ignored
         let before = mem.facts.clone();
         mem.add_fact("hecho importante #19");
         assert_eq!(mem.facts, before);
     }
 
     #[test]
-    fn derives_models_endpoint_from_chat_completions_url() {
+    fn derives_models_endpoint_including_pollinations_special_case() {
+        assert_eq!(
+            models_endpoint_from_chat_url("https://text.pollinations.ai/v1").unwrap(),
+            "https://text.pollinations.ai/models"
+        );
         assert_eq!(
             models_endpoint_from_chat_url("https://openrouter.ai/api/v1/chat/completions").unwrap(),
             "https://openrouter.ai/api/v1/models"
         );
         assert_eq!(
-            models_endpoint_from_chat_url(
-                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            )
-            .unwrap(),
-            "https://generativelanguage.googleapis.com/v1beta/openai/models"
-        );
-        assert_eq!(
-            models_endpoint_from_chat_url("http://localhost:11434/v1").unwrap(),
-            "http://localhost:11434/v1/models"
-        );
-        assert_eq!(
-            models_endpoint_from_chat_url("http://127.0.0.1:1234/v1/chat/completions").unwrap(),
-            "http://127.0.0.1:1234/v1/models"
+            models_endpoint_from_chat_url("http://localhost:1234/v1").unwrap(),
+            "http://localhost:1234/v1/models"
         );
     }
 
     #[test]
-    fn parses_openai_gemini_and_ollama_model_lists() {
-        let openai = r#"{"data":[{"id":"models/gemini-2.5-flash"},{"id":"openrouter/free"},{"id":"gpt-4o-mini"},{"id":"gpt-4o-mini"}]}"#;
-        let list = parse_models_list_json(openai);
-        assert_eq!(list[0], "openrouter/free");
-        assert!(list.contains(&"gemini-2.5-flash".to_string()));
-        assert!(list.contains(&"gpt-4o-mini".to_string()));
-        assert_eq!(list.len(), 3);
+    fn parses_openai_gemini_ollama_and_pollinations_model_lists() {
+        let openai = r#"{"data":[{"id":"z-model"},{"id":"openrouter/free"},{"id":"alpha:free"},{"id":"a-model"}]}"#;
+        assert_eq!(
+            parse_models_list_json(openai),
+            vec!["openrouter/free", "alpha:free", "a-model", "z-model"]
+        );
 
-        let ollama = r#"{"models":[{"name":"llama3.2:latest"},{"name":"qwen2.5:7b"}]}"#;
-        let olist = parse_models_list_json(ollama);
-        assert_eq!(olist, vec!["llama3.2:latest", "qwen2.5:7b"]);
+        let gemini = r#"{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},{"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]}]}"#;
+        assert_eq!(parse_models_list_json(gemini), vec!["gemini-2.5-flash"]);
+
+        let pollinations = r#"[{"name":"openai-fast"},{"name":"mistral"}]"#;
+        assert_eq!(
+            parse_models_list_json(pollinations),
+            vec!["mistral", "openai-fast"]
+        );
+    }
+
+    #[test]
+    fn default_providers_start_with_pollinations_and_unconfigured_keyed_providers_are_skipped() {
+        let cfg = LlmConfig::default();
+        assert_eq!(cfg.providers[0].id, "pollinations");
+        assert_eq!(cfg.providers[0].endpoint_url, DEFAULT_POLLINATIONS_ENDPOINT);
+        assert!(cfg.providers[0].is_configured());
+        assert!(!cfg.providers.iter().find(|p| p.id == "gemini").unwrap().is_configured());
+        assert!(!cfg.providers.iter().find(|p| p.id == "openrouter").unwrap().is_configured());
+
+        // Active chain includes Pollinations without failing because Gemini/OpenRouter lack keys
+        let active = cfg.active_chain();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "pollinations");
+    }
+
+    #[test]
+    fn fallback_skips_unconfigured_and_fails_over_on_quota_exhaustion() {
+        let mut cfg = LlmConfig::default();
+        // Configure OpenRouter + a custom OpenAI provider; leave Gemini unconfigured!
+        cfg.providers
+            .iter_mut()
+            .find(|p| p.id == "openrouter")
+            .unwrap()
+            .api_key = "or-key".into();
+        let custom_id = cfg.add_custom_openai_provider();
+        assert!(cfg.providers.iter().any(|p| p.id == custom_id));
+
+        let mut cooldowns = HashMap::new();
+        let mut tried = Vec::new();
+        let (reply, used) = run_with_fallback(&cfg.providers, &mut cooldowns, |p| {
+            tried.push(p.id.clone());
+            if p.id == "pollinations" {
+                Err(CallFailure::QuotaOrRateLimit("429 rate limited".into()))
+            } else {
+                Ok(format!("hello from {}", p.id))
+            }
+        })
+        .unwrap();
+
+        assert_eq!(tried, vec!["pollinations", "openrouter"]);
+        assert_eq!(used, "openrouter");
+        assert_eq!(reply, "hello from openrouter");
+        assert!(cooldowns.contains_key("pollinations"));
+
+        // Second request goes straight to openrouter because pollinations is on cooldown
+        tried.clear();
+        let (_, used2) = run_with_fallback(&cfg.providers, &mut cooldowns, |p| {
+            tried.push(p.id.clone());
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(tried, vec!["openrouter"]);
+        assert_eq!(used2, "openrouter");
+    }
+
+    #[test]
+    fn migrates_legacy_single_provider_config_preserving_api_key() {
+        let legacy = LlmConfig {
+            enabled: true,
+            providers: Vec::new(),
+            endpoint_url: "https://openrouter.ai/api/v1/chat/completions".into(),
+            model: "meta-llama/llama-3.3-70b-instruct:free".into(),
+            api_key: "sk-or-test".into(),
+            ..Default::default()
+        };
+        let norm = legacy.normalized();
+        let or = norm.providers.iter().find(|p| p.id == "openrouter").unwrap();
+        assert_eq!(or.api_key, "sk-or-test");
+        assert_eq!(or.model, "meta-llama/llama-3.3-70b-instruct:free");
+        assert!(or.is_configured());
     }
 
     #[test]
     fn extracts_readable_provider_error_details() {
-        let json = r#"{"error":{"message":"Invalid API key provided","type":"invalid_request_error"}}"#;
-        let msg = extract_api_error_message(401, json);
-        assert!(msg.contains("401") && msg.contains("Invalid API key provided"));
-
-        let plain = extract_api_error_message(503, "");
-        assert!(plain.contains("503"));
+        let body = r#"{"error":{"message":"Invalid API key provided"}}"#;
+        assert_eq!(
+            extract_api_error_message(401, body),
+            "HTTP 401: Invalid API key provided"
+        );
+        let rate = r#"{"error":{"message":"Quota exceeded"}}"#;
+        assert!(extract_api_error_message(429, rate).contains("Quota exceeded"));
     }
 }

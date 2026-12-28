@@ -197,6 +197,9 @@ pub struct CompanionModel {
     pub manual_peeking_mode: bool,
     pub manual_study_pose: bool,
     pub manual_gaming_mode: bool,
+    /// Specific game name currently detected (e.g. Steam `RunningAppID` / `steamapps/common`),
+    /// empty when not gaming or when generic.
+    pub active_game_name: String,
 
     pub study_mode: StudyTimerMode,
     pub study_running: bool,
@@ -288,6 +291,7 @@ impl CompanionModel {
             manual_peeking_mode: false,
             manual_study_pose: false,
             manual_gaming_mode: false,
+            active_game_name: String::new(),
             study_mode: StudyTimerMode::Off,
             study_running: false,
             study_secs: 0.0,
@@ -513,9 +517,19 @@ impl CompanionModel {
         }
     }
 
+    /// Activity label shared over Chibi Link and LLM context: includes the specific detected
+    /// game name (e.g. `"Jugando: Mewgenics"`) when playing a Steam or recognized PC game.
+    pub fn current_link_activity_label(&self) -> String {
+        if self.state == CompanionState::Gaming && !self.active_game_name.trim().is_empty() {
+            return format!("Jugando: {}", self.active_game_name.trim());
+        }
+        self.current_activity_label().to_string()
+    }
+
     /// Compact state pose key shared over Chibi Link so the friend's peer chibi mirrors our pose.
     pub fn link_state_key(&self) -> &'static str {
         match self.state {
+            CompanionState::Drag => "drag",
             CompanionState::Gaming => "gaming",
             CompanionState::Music => "music",
             CompanionState::Watching => "watching",
@@ -527,7 +541,8 @@ impl CompanionModel {
             CompanionState::Relax => "relax",
             CompanionState::Curious => "curious",
             CompanionState::SittingIdle => "sitting_idle",
-            CompanionState::Happy | CompanionState::Dance => "happy",
+            CompanionState::Dance => "dance",
+            CompanionState::Happy => "happy",
             CompanionState::Jump => "jump",
             CompanionState::Wave | CompanionState::IntroWave | CompanionState::OutroWave => "wave",
             CompanionState::Wink => "wink",
@@ -536,7 +551,14 @@ impl CompanionModel {
             CompanionState::Angry => "angry",
             CompanionState::Surprised => "surprised",
             CompanionState::Cry => "cry",
-            _ => "idle",
+            CompanionState::Walk => "walk",
+            CompanionState::Run => "run",
+            CompanionState::Fall => "fall",
+            CompanionState::HardLand => "hard_land",
+            _ => match self.study_mode {
+                StudyTimerMode::PomodoroFocus | StudyTimerMode::Stopwatch => "studying",
+                _ => "idle",
+            },
         }
     }
 
@@ -1315,6 +1337,12 @@ impl CompanionModel {
             || self.manual_study_pose
             || self.manual_gaming_mode;
 
+        if activity.kind == ActivityKind::Gaming && !activity.game_name.trim().is_empty() {
+            self.active_game_name = activity.game_name.trim().to_string();
+        } else if self.state != CompanionState::Gaming && !self.manual_gaming_mode {
+            self.active_game_name.clear();
+        }
+
         if !manual_locked
             && !matches!(
                 self.state,
@@ -1366,7 +1394,16 @@ impl CompanionModel {
                     self.enter_state(desired, 9999.0, area);
                     match desired {
                         CompanionState::Gaming => {
-                            self.bubble_timer = 0.0;
+                            if self.settings.show_bubbles
+                                && !self.active_game_name.is_empty()
+                                && !self.should_dnd()
+                            {
+                                let msg = trf("¡A jugar {0}! 🎮", &[&self.active_game_name]);
+                                self.bubble_text = msg;
+                                self.bubble_timer = 4.2;
+                            } else {
+                                self.bubble_timer = 0.0;
+                            }
                             self.trigger_squash(0.92, 1.10);
                             self.spawn_burst(ParticleKind::Sparkle, 4);
                         }

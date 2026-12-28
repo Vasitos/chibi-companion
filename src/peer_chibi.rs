@@ -36,6 +36,34 @@ pub fn local_companion_char_id(sid: &str) -> Option<&str> {
     sid.strip_prefix(LOCAL_COMPANION_PREFIX)
 }
 
+/// Canonical mapping from any Chibi Link `state_key` (including activity aliases like
+/// `"watching"`, `"studying"`, `"peeking"`) to the corresponding [`SpriteKey`].
+/// Shared by peer sprite rendering, preview requests, and sender-side preview streaming so
+/// both PCs ALWAYS agree on action poses!
+pub fn state_key_to_sprite_key(state_key: &str) -> Option<SpriteKey> {
+    let clean = state_key.trim().to_ascii_lowercase();
+    match clean.as_str() {
+        "watching" | "popcorn" => Some(SpriteKey::Popcorn),
+        "studying" | "study" => Some(SpriteKey::Study),
+        "peeking" | "peek" => Some(SpriteKey::Peek),
+        "music_hype" => Some(SpriteKey::MusicHype),
+        "dance" => Some(SpriteKey::Dance),
+        "climb" => Some(SpriteKey::Climb),
+        "hard_land" => Some(SpriteKey::HardLand),
+        "drag" => Some(SpriteKey::Drag),
+        other => SpriteKey::from_name(other),
+    }
+}
+
+/// Canonical wire stem for a [`SpriteKey`] (e.g. `SpriteKey::Popcorn` -> `"popcorn"`).
+pub fn canonical_pose_name(key: SpriteKey) -> &'static str {
+    SpriteKey::ALL
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, stem)| *stem)
+        .unwrap_or("idle")
+}
+
 /// Merges online Chibi Link friends with local Multi-Chibi extra characters into one unified
 /// lightweight slot list. Online friends keep real `PeerStatus`; local extras get synthetic
 /// `"local:<char_id>"` slots so they work identically offline or online.
@@ -64,17 +92,25 @@ pub fn merge_local_and_online_peers(
     merged
 }
 
-/// Pill-sized version of the labels from `CompanionModel::current_activity_label`.
-fn short_activity(label: &str) -> Option<&str> {
+/// Pill-sized version of the labels from `CompanionModel::current_link_activity_label`.
+fn short_activity(label: &str) -> Option<String> {
+    if let Some(game) = label.trim().strip_prefix("Jugando: ") {
+        let g = game.trim();
+        if !g.is_empty() {
+            return Some(trf("Jugando: {0}", &[&g]));
+        }
+    }
     match label {
         "" | "Disponible" => None,
-        "Escuchando música" => Some(tr("Música")),
-        "Estudiando / Trabajando" | "Estudiando con cronómetro" => Some(tr("Estudiando")),
-        "En Pomodoro (No molestar)" => Some("Pomodoro"),
-        "En descanso de Pomodoro" => Some(tr("Descanso")),
-        "Con temporizador activo" => Some(tr("Temporizador")),
-        "Tomando una siestita" => Some(tr("Siesta")),
-        other => Some(tr(other)),
+        "Escuchando música" => Some(tr("Música").to_string()),
+        "Estudiando / Trabajando" | "Estudiando con cronómetro" => {
+            Some(tr("Estudiando").to_string())
+        }
+        "En Pomodoro (No molestar)" => Some("Pomodoro".to_string()),
+        "En descanso de Pomodoro" => Some(tr("Descanso").to_string()),
+        "Con temporizador activo" => Some(tr("Temporizador").to_string()),
+        "Tomando una siestita" => Some(tr("Siesta").to_string()),
+        other => Some(tr(other).to_string()),
     }
 }
 
@@ -405,9 +441,10 @@ impl<V: Default> PeerGroup<V> {
             }
             let pose = slot.model.state_key.trim().to_lowercase();
             if !pose.is_empty() && pose != "idle" {
-                if let Some(key) = SpriteKey::from_name(&pose) {
+                if let Some(key) = state_key_to_sprite_key(&pose) {
                     if !has_pose(key) {
-                        let pose_k = (slot.model.sid.clone(), lower, pose.clone());
+                        let canon = canonical_pose_name(key).to_string();
+                        let pose_k = (slot.model.sid.clone(), lower, canon.clone());
                         let due = self
                             .requested_previews
                             .get(&pose_k)
@@ -415,7 +452,7 @@ impl<V: Default> PeerGroup<V> {
                             .unwrap_or(true);
                         if due {
                             self.requested_previews.insert(pose_k, Instant::now());
-                            reqs.push((cid.to_string(), pose));
+                            reqs.push((cid.to_string(), canon));
                         }
                     }
                 }
@@ -434,7 +471,7 @@ impl<V: Default> PeerGroup<V> {
         png_bytes: &[u8],
         settings: &Settings,
     ) {
-        let Some(key) = SpriteKey::from_name(pose_key) else {
+        let Some(key) = state_key_to_sprite_key(pose_key) else {
             return;
         };
         let Some(slot) = self.slots.iter_mut().find(|s| s.model.sid == sender_sid) else {
@@ -543,8 +580,8 @@ impl PeerChibiModel {
             initialized_pos: false,
             size,
             pad_x: 76,
-            pad_top: 84,
-            pad_bottom: 34, // Space below feet for the cute online nameplate badge
+            pad_top: 112,    // Matches CompanionModel so nameplate + bubbles sit above head cleanly
+            pad_bottom: 16,  // Matches CompanionModel so EVERY chibi stands flush on the same floor line!
             sid: String::new(),
             name: String::new(),
             char_id: String::new(),
@@ -592,7 +629,7 @@ impl PeerChibiModel {
     }
 
     pub fn floor_y(&self, area: WorkArea) -> f32 {
-        (area.bottom - self.window_height() + 8) as f32
+        (area.bottom - self.window_height() + self.pad_bottom + 6) as f32
     }
 
     pub fn set_size(&mut self, new_size: i32, area: WorkArea) {
@@ -679,7 +716,7 @@ impl PeerChibiModel {
         self.vel_y = 0.0;
     }
 
-    /// Text of the pill below the feet: `Lenis · Jugando`, or just `Lenis` when idle.
+    /// Text of the pill above the head: `Lenis · Jugando: Mewgenics`, or just `Lenis` when idle.
     pub fn nameplate(&self) -> String {
         match short_activity(&self.activity_label) {
             Some(activity) => format!("{} · {activity}", self.name),
@@ -1080,37 +1117,15 @@ impl PeerChibiModel {
         if self.wave_boost_timer > 0.0 {
             return (SpriteKey::Wave, false);
         }
-        let key = match self.state_key.as_str() {
-            "music" => SpriteKey::Music,
-            "gaming" => SpriteKey::Gaming,
-            "watching" => SpriteKey::Popcorn,
-            "studying" => SpriteKey::Study,
-            "peeking" => SpriteKey::Peek,
-            "sleep" => SpriteKey::Sleep,
-            "happy" => SpriteKey::Happy,
-            "jump" => SpriteKey::Jump,
-            "wave" => SpriteKey::Wave,
-            "wink" => SpriteKey::Wink,
-            "shy" => SpriteKey::Shy,
-            "pout" => SpriteKey::Pout,
-            "angry" => SpriteKey::Angry,
-            "surprised" => SpriteKey::Surprised,
-            "cry" => SpriteKey::Cry,
-            "drinking" => SpriteKey::Drinking,
-            "snack" => SpriteKey::Snack,
-            "relax" => SpriteKey::Relax,
-            "curious" => SpriteKey::Curious,
-            "sitting_idle" => SpriteKey::SittingIdle,
-            "walk" => SpriteKey::Walk,
-            "run" => SpriteKey::Run,
-            "fall" => SpriteKey::Fall,
-            _ => {
+        let key = match state_key_to_sprite_key(&self.state_key) {
+            Some(SpriteKey::Idle) | None => {
                 if self.is_blinking {
                     SpriteKey::Blink
                 } else {
                     SpriteKey::Idle
                 }
             }
+            Some(k) => k,
         };
         (key, false)
     }
@@ -1449,5 +1464,27 @@ mod tests {
 
         m.sync_peer_status(false, &status("Jugando", "gaming"), 1500.0, 342, AREA);
         assert!(!m.visible);
+    }
+
+    #[test]
+    fn action_state_keys_map_canonically_and_feet_align_with_main_companion() {
+        // Activity aliases MUST map to their canonical SpriteKey so private previews & peers match
+        assert_eq!(state_key_to_sprite_key("watching"), Some(SpriteKey::Popcorn));
+        assert_eq!(state_key_to_sprite_key("studying"), Some(SpriteKey::Study));
+        assert_eq!(state_key_to_sprite_key("peeking"), Some(SpriteKey::Peek));
+        assert_eq!(state_key_to_sprite_key("dance"), Some(SpriteKey::Dance));
+        assert_eq!(canonical_pose_name(SpriteKey::Popcorn), "popcorn");
+        assert_eq!(canonical_pose_name(SpriteKey::Study), "study");
+        assert_eq!(canonical_pose_name(SpriteKey::Peek), "peek");
+
+        // Feet baseline of PeerChibiModel MUST match CompanionModel pixel-for-pixel!
+        let me = CompanionModel::new(Settings::default(), AREA, &Default::default());
+        let p = PeerChibiModel::new(me.settings.size);
+        let my_feet_y = me.floor_y(AREA) + me.pad_top as f32 + me.settings.size as f32;
+        let peer_feet_y = p.floor_y(AREA) + p.pad_top as f32 + p.size as f32;
+        assert!(
+            (my_feet_y - peer_feet_y).abs() < 0.01,
+            "peer feet ({peer_feet_y}) must align with main companion feet ({my_feet_y})"
+        );
     }
 }

@@ -1,12 +1,14 @@
 //! Language, theme, resource limits, behaviour, alarm sound and update settings.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use chibi_companion::calendar::{validate_safe_https_url, CustomImportantDate};
 use chibi_companion::character::LoadedCharacter;
 use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
-use chibi_companion::llm::{self, LlmConfig, UserMemory, LLM_PRESETS};
+use chibi_companion::llm::{
+    self, AiProviderKind, LlmConfig, ProviderProbeState, UserMemory, AI_WEB_GUIDE_URL,
+};
 use chibi_companion::process::usage::{Monitor, Usage};
 use chibi_companion::sound::{play_event_sound, AlarmSoundPreset, SoundEvent};
 use chibi_companion::theme::ThemeId;
@@ -16,6 +18,15 @@ use eframe::egui::{self, RichText, Slider, Ui};
 use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, chip, muted, primary, section, text_field, title};
 use crate::studio::{Cx, Event, Purpose};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Ai,
+    Sound,
+}
 
 const PRESETS: &[(PerformancePreset, &str, &str)] = &[
     (
@@ -56,51 +67,54 @@ pub struct Performance {
     volume: Option<u8>,
     monitor: Monitor,
     paused: bool,
-    /// Inline calendar form drafts (moved cleanly from right-click menu into Studio).
-    cal_url_input: String,
-    cal_date_name: String,
-    cal_date_day: String,
-    /// Optional LLM configuration draft.
+    settings_section: SettingsSection,
+    /// Optional multi-provider LLM configuration draft.
     llm_draft: LlmConfig,
-    llm_show_key: bool,
-    llm_status: Option<(bool, String)>,
-    llm_models: Vec<String>,
-    llm_model_filter: String,
+    llm_show_keys: HashSet<String>,
+    llm_expanded: HashSet<String>,
+    llm_statuses: HashMap<String, (ProviderProbeState, String)>,
+    llm_models: HashMap<String, Vec<String>>,
+    llm_model_filters: HashMap<String, String>,
 }
 
 impl Performance {
     pub fn new(settings: &Settings) -> Self {
+        let llm_draft = settings.llm.normalized();
+        let mut llm_expanded = HashSet::new();
+        if let Some(first) = llm_draft.providers.first() {
+            llm_expanded.insert(first.id.clone());
+        }
         Self {
             draft: settings.performance.clone(),
             volume: None,
             monitor: Monitor::default(),
             paused: false,
-            cal_url_input: String::new(),
-            cal_date_name: String::new(),
-            cal_date_day: String::new(),
-            llm_draft: settings.llm.clone(),
-            llm_show_key: false,
-            llm_status: None,
-            llm_models: Vec::new(),
-            llm_model_filter: String::new(),
+            settings_section: SettingsSection::General,
+            llm_draft,
+            llm_show_keys: HashSet::new(),
+            llm_expanded,
+            llm_statuses: HashMap::new(),
+            llm_models: HashMap::new(),
+            llm_model_filters: HashMap::new(),
         }
     }
 
     pub fn apply_llm_probe(&mut self, res: llm::LlmProbeResult, cx: &mut Cx) {
+        let pid = res.provider_id.clone();
         if !res.models.is_empty() {
-            if (self.llm_draft.model.trim().is_empty()
-                || self.llm_draft.model.trim() == "local-model")
-                && !res.models.is_empty()
-            {
-                self.llm_draft.model = res.models[0].clone();
+            if let Some(p) = self.llm_draft.providers.iter_mut().find(|p| p.id == pid) {
+                if p.model.trim().is_empty() || p.model.trim() == "local-model" {
+                    p.model = res.models[0].clone();
+                }
             }
-            self.llm_models = res.models;
+            self.llm_models.insert(pid.clone(), res.models);
         }
-        self.llm_status = Some((res.connected, res.status_text.clone()));
-        if res.connected {
-            cx.toast(res.status_text);
-        } else {
-            cx.error(res.status_text);
+        self.llm_statuses
+            .insert(pid, (res.state, res.status_text.clone()));
+        match res.state {
+            ProviderProbeState::Connected => cx.toast(res.status_text),
+            ProviderProbeState::Unconfigured => cx.toast(res.status_text),
+            ProviderProbeState::Error => cx.error(res.status_text),
         }
     }
 
@@ -296,29 +310,61 @@ impl Performance {
 
     pub fn settings_ui(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
         let p = cx.palette();
-        title(
-            ui,
-            &p,
-            tr("Ajustes"),
-            tr("Los cambios se aplican también al chibi en ejecución"),
-        );
+        ui.horizontal_wrapped(|ui| {
+            title(
+                ui,
+                &p,
+                tr("Ajustes"),
+                tr("Organizado por secciones; los cambios se aplican al chibi en ejecución"),
+            );
+        });
         let open = ui.link(tr("Ver consumo y modos de rendimiento")).clicked();
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            let sections = [
+                (SettingsSection::General, tr("General"), false),
+                (SettingsSection::Appearance, tr("Apariencia"), false),
+                (SettingsSection::Ai, tr("IA y Proveedores"), cx.settings.llm.enabled),
+                (SettingsSection::Sound, tr("Sonido y alarmas"), false),
+            ];
+            for (sec, label, marked) in sections {
+                if chip(ui, &p, label, self.settings_section == sec, marked).clicked() {
+                    self.settings_section = sec;
+                }
+            }
+        });
         ui.add_space(10.0);
+
         egui::ScrollArea::vertical()
             .id_salt("settings_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
-                card(&p).show(ui, |ui| language(ui, cx));
-                card(&p).show(ui, |ui| autostart_card(ui, cx));
-                card(&p).show(ui, |ui| behavior_and_window_card(ui, cx));
-                card(&p).show(ui, |ui| theme_picker(ui, cx));
-                card(&p).show(ui, |ui| action_pace(ui, cx));
-                card(&p).show(ui, |ui| self.llm_card(ui, cx));
-                card(&p).show(ui, |ui| self.calendar_card(ui, cx));
-                card(&p).show(ui, |ui| shortcuts_card(ui, cx));
-                card(&p).show(ui, |ui| self.alarm(ui, cx));
-                card(&p).show(ui, |ui| updates(ui, cx));
+                match self.settings_section {
+                    SettingsSection::General => {
+                        card(&p).show(ui, |ui| language(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| autostart_card(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| shortcuts_card(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| updates(ui, cx));
+                    }
+                    SettingsSection::Appearance => {
+                        card(&p).show(ui, |ui| behavior_and_window_card(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| theme_picker(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| action_pace(ui, cx));
+                    }
+                    SettingsSection::Ai => {
+                        card(&p).show(ui, |ui| self.llm_card(ui, cx));
+                    }
+                    SettingsSection::Sound => {
+                        card(&p).show(ui, |ui| self.alarm(ui, cx));
+                    }
+                }
             });
         open
     }
@@ -407,13 +453,22 @@ impl Performance {
     fn llm_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, tr("IA y diálogos dinámicos (LLM opcional)"));
+        if self.llm_draft.providers.is_empty() {
+            self.llm_draft = self.llm_draft.normalized();
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            section(ui, tr("IA y diálogos dinámicos (Multi-proveedor)"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.hyperlink_to(tr("Guía interactiva de API keys →"), AI_WEB_GUIDE_URL);
+            });
+        });
         muted(
             ui,
             &p,
-            tr("Conecta un modelo local (Ollama, LM Studio) o una API externa para diálogos naturales y personalizados. Si está apagado, usa solo las frases clásicas sin tráfico de red."),
+            tr("Pollinations viene listo por defecto gratis y sin API key. Si un proveedor no está configurado se omite sin fallar, y si uno se agota pasa automáticamente al siguiente en orden de prioridad."),
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
         let mut enabled = cx.settings.llm.enabled;
         if ui
@@ -421,115 +476,277 @@ impl Performance {
             .changed()
         {
             self.llm_draft.enabled = enabled;
-            cx.update_settings(|s| s.llm.enabled = enabled);
+            let to_save = self.llm_draft.normalized();
+            cx.update_settings(|s| s.llm = to_save);
         }
 
         ui.add_enabled_ui(enabled, |ui| {
-            ui.add_space(4.0);
-            muted(ui, &p, tr("Plantillas rápidas:"));
-            let mut trigger_probe = false;
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                for preset in LLM_PRESETS {
-                    let selected = self.llm_draft.endpoint_url.trim() == preset.endpoint_url;
-                    if chip(ui, &p, preset.label, selected, false).clicked() {
-                        self.llm_draft.endpoint_url = preset.endpoint_url.to_string();
-                        self.llm_draft.model = preset.default_model.to_string();
-                        self.llm_models.clear();
-                        self.llm_model_filter.clear();
-                        self.llm_status = None;
-                        trigger_probe = true;
-                    }
-                }
-            });
-
-            if let Some((ok, msg)) = &self.llm_status {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if *ok {
-                        badge(ui, tr("Conectado"), success(&p));
+                let active_count = self.llm_draft.active_chain().len();
+                badge(
+                    ui,
+                    &trf("{0} proveedores listos", &[&active_count]),
+                    if active_count > 0 {
+                        success(&p)
                     } else {
-                        badge(ui, tr("Error de conexión"), warning(&p));
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(msg)
-                                .small()
-                                .color(if *ok { success(&p) } else { warning(&p) }),
-                        )
-                        .wrap(),
-                    );
-                });
-            }
-
-            ui.add_space(4.0);
-            text_field(
-                ui,
-                &p,
-                tr("URL de API (OpenAI-compatible, local o HTTPS)"),
-                &mut self.llm_draft.endpoint_url,
-            );
-            text_field(
-                ui,
-                &p,
-                tr("Modelo (puedes escribir uno o elegir de la lista)"),
-                &mut self.llm_draft.model,
-            );
-
-            ui.horizontal_wrapped(|ui| {
-                if !self.llm_models.is_empty() {
-                    let combo_label = trf("Modelos disponibles ({0})", &[&self.llm_models.len()]);
-                    egui::ComboBox::from_id_salt("llm_model_picker")
-                        .selected_text(&combo_label)
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            if self.llm_models.len() > 12 {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.llm_model_filter)
-                                        .hint_text(tr("Filtrar modelo…")),
-                                );
-                            }
-                            let needle = self.llm_model_filter.trim().to_lowercase();
-                            for m in &self.llm_models {
-                                if !needle.is_empty() && !m.to_lowercase().contains(&needle) {
-                                    continue;
-                                }
-                                let is_sel = self.llm_draft.model.trim() == m;
-                                if ui.selectable_label(is_sel, m).clicked() {
-                                    self.llm_draft.model = m.clone();
-                                }
-                            }
-                        });
-                }
-                if ui
-                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Cargar modelos")))
-                    .clicked()
-                {
-                    trigger_probe = true;
-                }
-            });
-
-            ui.label(tr("API Key (opcional — déjala vacía en modelos locales)"));
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.llm_draft.api_key)
-                        .password(!self.llm_show_key)
-                        .desired_width((ui.available_width() - 96.0).max(160.0)),
+                        color(p.text_muted)
+                    },
                 );
                 if ui
-                    .button(if self.llm_show_key {
-                        tr("Ocultar")
-                    } else {
-                        tr("Mostrar")
-                    })
+                    .button(tr("+ Agregar proveedor compatible con OpenAI"))
                     .clicked()
                 {
-                    self.llm_show_key = !self.llm_show_key;
+                    let new_id = self.llm_draft.add_custom_openai_provider();
+                    self.llm_expanded.insert(new_id);
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.hyperlink_to(tr("API Key gratis (OpenRouter)"), "https://openrouter.ai/keys");
-                ui.hyperlink_to(tr("API Key (Gemini AI Studio)"), "https://aistudio.google.com/apikey");
-            });
+            ui.add_space(8.0);
+
+            let mut move_up: Option<usize> = None;
+            let mut move_down: Option<usize> = None;
+            let mut remove_idx: Option<usize> = None;
+            let mut probe_provider: Option<llm::AiProviderConfig> = None;
+            let total = self.llm_draft.providers.len();
+
+            for idx in 0..total {
+                let pid = self.llm_draft.providers[idx].id.clone();
+                let is_expanded = self.llm_expanded.contains(&pid);
+                let is_configured = self.llm_draft.providers[idx].is_configured();
+                let is_builtin = self.llm_draft.providers[idx].builtin;
+                let kind = self.llm_draft.providers[idx].kind;
+                let probe_info = self.llm_statuses.get(&pid).cloned();
+                let models_for_p = self.llm_models.get(&pid).cloned().unwrap_or_default();
+
+                egui::Frame::new()
+                    .fill(color(p.bg))
+                    .stroke(egui::Stroke::new(1.0_f32, color(p.border)))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.llm_draft.providers[idx].enabled, "");
+                            muted(ui, &p, format!("#{}", idx + 1));
+                            let header_btn = ui.button(if is_expanded { "▾" } else { "▸" });
+                            if header_btn.clicked() {
+                                if is_expanded {
+                                    self.llm_expanded.remove(&pid);
+                                } else {
+                                    self.llm_expanded.insert(pid.clone());
+                                }
+                            }
+                            ui.label(
+                                RichText::new(&self.llm_draft.providers[idx].name)
+                                    .strong()
+                                    .color(color(p.text)),
+                            );
+                            muted(ui, &p, format!("· {}", kind.label()));
+
+                            if let Some((st, _)) = &probe_info {
+                                match st {
+                                    ProviderProbeState::Connected => {
+                                        badge(ui, tr("Conectado"), success(&p));
+                                    }
+                                    ProviderProbeState::Unconfigured => {
+                                        badge(ui, tr("Sin configurar"), color(p.text_muted));
+                                    }
+                                    ProviderProbeState::Error => {
+                                        badge(ui, tr("Error de conexión"), warning(&p));
+                                    }
+                                }
+                            } else if !is_configured {
+                                badge(ui, tr("Sin configurar"), color(p.text_muted));
+                            } else if self.llm_draft.providers[idx].enabled {
+                                badge(ui, tr("Listo"), color(p.accent));
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if !is_builtin && ui.small_button(tr("Quitar")).clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            idx + 1 < total,
+                                            egui::Button::new("↓").small(),
+                                        )
+                                        .on_hover_text(tr("Bajar prioridad de respaldo"))
+                                        .clicked()
+                                    {
+                                        move_down = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                        .on_hover_text(tr("Subir prioridad"))
+                                        .clicked()
+                                    {
+                                        move_up = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !cx.is_busy(),
+                                            egui::Button::new(tr("Probar")).small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.llm_expanded.insert(pid.clone());
+                                        probe_provider =
+                                            Some(self.llm_draft.providers[idx].clone());
+                                    }
+                                },
+                            );
+                        });
+
+                        if is_expanded {
+                            ui.add_space(6.0);
+                            if !is_builtin {
+                                text_field(
+                                    ui,
+                                    &p,
+                                    tr("Nombre del proveedor"),
+                                    &mut self.llm_draft.providers[idx].name,
+                                );
+                            }
+                            if matches!(
+                                kind,
+                                AiProviderKind::OpenAiCompatible | AiProviderKind::Ollama
+                            ) {
+                                text_field(
+                                    ui,
+                                    &p,
+                                    tr("URL de API (OpenAI-compatible, local o HTTPS)"),
+                                    &mut self.llm_draft.providers[idx].endpoint_url,
+                                );
+                            }
+
+                            text_field(
+                                ui,
+                                &p,
+                                tr("Modelo (puedes escribir uno o elegir de la lista)"),
+                                &mut self.llm_draft.providers[idx].model,
+                            );
+
+                            ui.horizontal_wrapped(|ui| {
+                                if !models_for_p.is_empty() {
+                                    let combo_label = trf(
+                                        "Modelos disponibles ({0})",
+                                        &[&models_for_p.len()],
+                                    );
+                                    let filter = self
+                                        .llm_model_filters
+                                        .entry(pid.clone())
+                                        .or_default();
+                                    egui::ComboBox::from_id_salt(format!("llm_models_{pid}"))
+                                        .selected_text(&combo_label)
+                                        .width(260.0)
+                                        .show_ui(ui, |ui| {
+                                            if models_for_p.len() > 10 {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(filter)
+                                                        .hint_text(tr("Filtrar modelo…")),
+                                                );
+                                            }
+                                            let needle = filter.trim().to_lowercase();
+                                            for m in &models_for_p {
+                                                if !needle.is_empty()
+                                                    && !m.to_lowercase().contains(&needle)
+                                                {
+                                                    continue;
+                                                }
+                                                let is_sel =
+                                                    self.llm_draft.providers[idx].model.trim()
+                                                        == m;
+                                                if ui.selectable_label(is_sel, m).clicked() {
+                                                    self.llm_draft.providers[idx].model =
+                                                        m.clone();
+                                                }
+                                            }
+                                        });
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !cx.is_busy(),
+                                        egui::Button::new(tr("Cargar modelos")),
+                                    )
+                                    .clicked()
+                                {
+                                    probe_provider = Some(self.llm_draft.providers[idx].clone());
+                                }
+                            });
+
+                            if kind != AiProviderKind::Ollama {
+                                let key_label = if self.llm_draft.providers[idx].requires_api_key()
+                                {
+                                    tr("API Key (si queda vacía este proveedor se omite sin fallar)")
+                                } else {
+                                    tr("API Key (opcional — déjala vacía para Pollinations o modelos locales)")
+                                };
+                                ui.label(key_label);
+                                let show_k = self.llm_show_keys.contains(&pid);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.llm_draft.providers[idx].api_key,
+                                        )
+                                        .password(!show_k)
+                                        .desired_width((ui.available_width() - 96.0).max(160.0)),
+                                    );
+                                    if ui
+                                        .button(if show_k {
+                                            tr("Ocultar")
+                                        } else {
+                                            tr("Mostrar")
+                                        })
+                                        .clicked()
+                                    {
+                                        if show_k {
+                                            self.llm_show_keys.remove(&pid);
+                                        } else {
+                                            self.llm_show_keys.insert(pid.clone());
+                                        }
+                                    }
+                                });
+                            }
+
+                            if let Some((st, msg)) = &probe_info {
+                                ui.add_space(4.0);
+                                let tint = match st {
+                                    ProviderProbeState::Connected => success(&p),
+                                    ProviderProbeState::Unconfigured => color(p.text_muted),
+                                    ProviderProbeState::Error => warning(&p),
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(msg).small().color(tint))
+                                        .wrap(),
+                                );
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+
+            if let Some(i) = move_up {
+                if i > 0 {
+                    self.llm_draft.providers.swap(i, i - 1);
+                }
+            }
+            if let Some(i) = move_down {
+                if i + 1 < self.llm_draft.providers.len() {
+                    self.llm_draft.providers.swap(i, i + 1);
+                }
+            }
+            if let Some(i) = remove_idx {
+                if i < self.llm_draft.providers.len() && !self.llm_draft.providers[i].builtin {
+                    let removed = self.llm_draft.providers.remove(i);
+                    self.llm_expanded.remove(&removed.id);
+                    self.llm_statuses.remove(&removed.id);
+                    self.llm_models.remove(&removed.id);
+                }
+            }
+
+            ui.separator();
             ui.add_space(4.0);
             text_field(
                 ui,
@@ -547,168 +764,47 @@ impl Performance {
             );
             ui.add_space(6.0);
 
-            let dirty = self.llm_draft != cx.settings.llm;
+            let normalized_saved = cx.settings.llm.normalized();
+            let dirty = self.llm_draft != normalized_saved;
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled_ui(dirty, |ui| primary(ui, &p, tr("Guardar IA")))
                     .inner
                     .clicked()
                 {
-                    match llm::validate_llm_endpoint(&self.llm_draft.endpoint_url) {
-                        Ok(norm) => {
-                            self.llm_draft.endpoint_url = norm;
-                            let saved_cfg = self.llm_draft.clone();
-                            if cx.update_settings(|s| s.llm = saved_cfg) {
-                                cx.toast(tr("Configuración de IA guardada"));
-                                trigger_probe = true;
+                    let mut invalid: Option<&'static str> = None;
+                    for prov in &self.llm_draft.providers {
+                        if prov.enabled
+                            && prov.is_configured()
+                            && prov.kind == AiProviderKind::OpenAiCompatible
+                        {
+                            if let Err(e) = llm::validate_llm_endpoint(&prov.endpoint_url) {
+                                invalid = Some(e);
+                                break;
                             }
                         }
-                        Err(e) => {
-                            self.llm_status = Some((false, e.to_string()));
-                            cx.error(e);
+                    }
+                    if let Some(err) = invalid {
+                        cx.error(err);
+                    } else {
+                        let saved_cfg = self.llm_draft.normalized();
+                        if cx.update_settings(|s| s.llm = saved_cfg.clone()) {
+                            self.llm_draft = saved_cfg;
+                            cx.toast(tr("Configuración de IA guardada"));
                         }
                     }
-                }
-                if ui
-                    .add_enabled(!cx.is_busy(), egui::Button::new(tr("Probar conexión")))
-                    .clicked()
-                {
-                    trigger_probe = true;
                 }
                 if ui.button(tr("Borrar memoria local")).clicked() {
                     UserMemory::clear_file();
                     cx.toast(tr("Memoria local de IA borrada"));
                 }
             });
-            if trigger_probe && !cx.is_busy() {
-                let cfg = self.llm_draft.clone();
-                cx.background(tr("Comprobando conexión y modelos IA…"), move || {
-                    Event::LlmProbed(llm::probe_provider(&cfg))
-                });
-            }
-        });
-    }
 
-    fn calendar_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let p = cx.palette();
-        ui.set_width(ui.available_width());
-        section(ui, tr("Calendario y fechas importantes"));
-        let mut enabled = cx.settings.calendar_enabled;
-        if ui
-            .checkbox(&mut enabled, tr("Recordatorios activos"))
-            .changed()
-        {
-            cx.update_settings(|s| s.calendar_enabled = enabled);
-        }
-        muted(
-            ui,
-            &p,
-            tr("Vincula enlaces .ics de Google Calendar, Outlook o iCloud, o agrega fechas personales."),
-        );
-        ui.add_space(4.0);
-
-        // Existing .ics URLs
-        let mut remove_url_idx: Option<usize> = None;
-        for (i, url) in cx.settings.calendar_ics_urls.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let short: String = url.chars().take(52).collect();
-                muted(ui, &p, format!("• {short}…"));
-                if ui.small_button(tr("Quitar")).clicked() {
-                    remove_url_idx = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove_url_idx {
-            cx.update_settings(|s| {
-                if i < s.calendar_ics_urls.len() {
-                    s.calendar_ics_urls.remove(i);
-                }
-            });
-        }
-
-        text_field(ui, &p, tr("Enlace .ics (HTTPS)"), &mut self.cal_url_input);
-        ui.horizontal_wrapped(|ui| {
-            let can_add = !self.cal_url_input.trim().is_empty();
-            if ui
-                .add_enabled(can_add, egui::Button::new(tr("Agregar calendario")))
-                .clicked()
-            {
-                match validate_safe_https_url(&self.cal_url_input) {
-                    Ok(url) => {
-                        self.cal_url_input.clear();
-                        cx.update_settings(|s| {
-                            if !s.calendar_ics_urls.contains(&url) {
-                                s.calendar_ics_urls.push(url);
-                            }
-                            s.calendar_enabled = true;
-                        });
-                        cx.toast(tr("Calendario vinculado"));
-                    }
-                    Err(e) => cx.error(e),
-                }
-            }
-            ui.hyperlink_to(
-                tr("Abrir Google Calendar"),
-                "https://calendar.google.com/calendar/u/0/r/settings",
-            );
-        });
-
-        ui.add_space(6.0);
-        let mut remove_date_idx: Option<usize> = None;
-        for (i, d) in cx.settings.calendar_custom_dates.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(format!("{} · {}", d.date, d.title));
-                if ui.small_button(tr("Quitar")).clicked() {
-                    remove_date_idx = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove_date_idx {
-            cx.update_settings(|s| {
-                if i < s.calendar_custom_dates.len() {
-                    s.calendar_custom_dates.remove(i);
-                }
-            });
-        }
-
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cal_date_name)
-                    .hint_text(tr("Evento (ej. Cumpleaños)"))
-                    .desired_width(180.0),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cal_date_day)
-                    .hint_text("DD/MM")
-                    .desired_width(72.0),
-            );
-            if ui.button(tr("Agregar fecha")).clicked() {
-                let name = self.cal_date_name.trim().to_string();
-                let parts: Vec<u32> = self
-                    .cal_date_day
-                    .trim()
-                    .split(['/', '-'])
-                    .filter_map(|s| s.trim().parse::<u32>().ok())
-                    .collect();
-                if !name.is_empty()
-                    && parts.len() == 2
-                    && (1..=31).contains(&parts[0])
-                    && (1..=12).contains(&parts[1])
-                {
-                    let (day, month) = (parts[0], parts[1]);
-                    self.cal_date_name.clear();
-                    self.cal_date_day.clear();
-                    cx.update_settings(|s| {
-                        s.calendar_custom_dates.push(CustomImportantDate {
-                            date: format!("{month:02}-{day:02}"),
-                            title: name,
-                            yearly: true,
-                        });
-                        s.calendar_enabled = true;
+            if let Some(prov) = probe_provider {
+                if !cx.is_busy() {
+                    cx.background(tr("Comprobando conexión y modelos IA…"), move || {
+                        Event::LlmProbed(llm::probe_provider_entry(&prov))
                     });
-                    cx.toast(tr("Fecha importante guardada"));
-                } else {
-                    cx.error(tr("Usa un nombre y fecha válida en formato DD/MM"));
                 }
             }
         });
@@ -1340,14 +1436,13 @@ mod tests {
             volume: None,
             monitor: Monitor::default(),
             paused: false,
-            cal_url_input: String::new(),
-            cal_date_name: String::new(),
-            cal_date_day: String::new(),
+            settings_section: SettingsSection::General,
             llm_draft: LlmConfig::default(),
-            llm_show_key: false,
-            llm_status: None,
-            llm_models: Vec::new(),
-            llm_model_filter: String::new(),
+            llm_show_keys: HashSet::new(),
+            llm_expanded: HashSet::new(),
+            llm_statuses: HashMap::new(),
+            llm_models: HashMap::new(),
+            llm_model_filters: HashMap::new(),
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);
