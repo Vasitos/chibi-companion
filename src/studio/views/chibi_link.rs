@@ -257,9 +257,11 @@ impl ChibiLink {
                 {
                     let msg = self.chat_input.trim().to_string();
                     let char_id = cx.settings.active_character.clone();
-                    self.chat_input.clear();
                     match publish_one_shot(&link, "msg", &msg, &char_id) {
-                        Ok(()) => cx.toast(tr("Mensaje enviado")),
+                        Ok(()) => {
+                            self.chat_input.clear();
+                            cx.toast(tr("Mensaje enviado"));
+                        }
                         Err(e) => cx.error(e),
                     }
                 }

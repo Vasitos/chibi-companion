@@ -7,6 +7,7 @@ title = "Novedades en esta versión"
 highlights = [
   "Nueva IA multi-proveedor inspirada en AchievementHelper: Pollinations listo por defecto gratis y sin API key, respaldo automático si un proveedor se agota, soporte para agregar N proveedores OpenAI-compatible y enlace a guías interactivas web.",
   "Detección automática de juegos de Steam (y juegos en ventana/sin bordes) mostrando exactamente qué juego estás jugando en tu chibi y en Chibi Link.",
+  "Corrección definitiva del envío de mensajes en Chibi Link: reduce en >90% el tráfico de fondo hacia el servidor de retransmisión para evitar bloqueos temporales (HTTP 429), comprime vistas previas privadas a menos paquetes, mantiene tu borrador si falla el envío y muestra el tiempo de espera exacto si ocurre un límite temporal.",
   "Correcciones en Chibi Link: conexiones bidireccionales fiables, sincronización correcta de poses de acción (ver videos, estudiar, espiar), chibis privados compartidos por defecto en RAM, botón único Activar/Desactivar y todos los chibis alineados a ras de suelo con el nombre arriba.",
   "Nuevo menú independiente «Calidad de vida» (agua, descansos, estiramientos, clima, calendario y juguetes) separado de Extensiones, y Ajustes organizados por secciones (General, Apariencia, IA, Sonido)."
 ]
@@ -16,6 +17,7 @@ title = "What's New in this release"
 highlights = [
   "New multi-provider AI inspired by AchievementHelper: Pollinations ready out of the box (free, no API key), automatic fallback when a provider runs out of quota, unlimited custom OpenAI-compatible providers, and interactive web setup guides.",
   "Automatic Steam game detection (including windowed/borderless games) showing the exact game you are playing on your chibi and across Chibi Link.",
+  "Fixed Chibi Link message delivery failures: cuts background relay traffic by >90% to avoid temporary rate limits (HTTP 429), shrinks RAM-only private previews into fewer packets, keeps your typed message draft on send error, and shows exact cooldown feedback when rate-limited.",
   "Chibi Link fixes: reliable two-way connections, accurate action pose sync (watching, studying, peeking), private chibis shared in RAM by default, clean Enable/Disable toggle button, and all chibis aligned flush on the same floor line with nameplates above their heads.",
   "New dedicated “Quality of Life” menu (water, breaks, stretches, weather, calendar, and toys) moved outside Extensions, plus neatly sectioned Settings (General, Appearance, AI, Sound)."
 ]
@@ -25,6 +27,7 @@ title = "このバージョンの新機能"
 highlights = [
   "AchievementHelper に着想を得た複数プロバイダーAI：APIキー不要で無料利用可能な Pollinations を標準搭載し、上限時の自動フォールバック、OpenAI互換プロバイダーの自由追加、Web設定ガイド連携に対応しました。",
   "Steamゲームの自動検出に対応（ウィンドウ／ボーダーレス含む）。プレイ中の正確なゲーム名をちびや Chibi Link 上に表示します。",
+  "Chibi Link のメッセージ送信失敗を修正：中継サーバーへの背景通信を90%以上削減して一時制限（HTTP 429）を防ぎ、非公開プレビューのパケット数を削減。送信失敗時に入力文を保持し、制限時は待機時間を明確に表示します。",
   "Chibi Link の修正：双方向接続の安定化、アクションポーズ（視聴・勉強・覗き見）の同期修正、非公開ちびのRAM共有を標準ON、ワンボタン切替、全員の足元を同じ高さに揃えた頭上ネームプレートに変更しました。",
   "水分補給・休憩・ストレッチ・天気・カレンダー・おもちゃを拡張機能から独立させた「生活サポート」メニューを新設し、設定画面もセクション別（一般・外観・AI・サウンド）に整理しました。"
 ]
