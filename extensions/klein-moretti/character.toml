@@ -1,6 +1,7 @@
 name = "Klein Moretti"
 author = "Community Pack"
 version = "1.0.0"
+extension_group = "unofficial"
 description = "Klein Moretti en versión chibi victoriana con sombrero de copa y bastón (Lord of the Mysteries): 28 poses completas, frases fieles a Backlund y tema Gray Fog."
 default_size = 195
 music_silent = true

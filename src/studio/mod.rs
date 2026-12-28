@@ -63,7 +63,7 @@ pub enum Event {
         result: Result<String, String>,
     },
     DraftReady(Result<(), String>),
-    LlmTested(Result<String, String>),
+    LlmProbed(chibi_companion::llm::LlmProbeResult),
 }
 
 /// What an open file dialog is for.
@@ -367,7 +367,7 @@ impl Cx {
     /// Makes a character the active one and puts it on screen right away.
     pub fn activate(&mut self, id: &str, name: &str) {
         let (id, name) = (id.to_string(), name.to_string());
-        if self.update_settings(|s| s.active_character = id.clone()) {
+        if self.update_settings(|s| s.set_primary_character(&id)) {
             self.background(LAUNCHING, move || {
                 let shown = process::replace_companion(&id);
                 Event::Companion(shown.map(|_| trf("{0} ya está en pantalla", &[&name])))
@@ -672,10 +672,9 @@ impl StudioApp {
                 Err(e) => cx.error(e),
             },
             Event::DraftReady(result) => self.creator.draft_ready(cx, result),
-            Event::LlmTested(Ok(reply)) => {
-                cx.toast(trf("Conexión IA correcta: «{0}»", &[&reply]));
+            Event::LlmProbed(res) => {
+                self.performance.apply_llm_probe(res, cx);
             }
-            Event::LlmTested(Err(e)) => cx.error(e),
         }
     }
 

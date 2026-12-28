@@ -50,10 +50,12 @@ const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
 const AAD_TAG: &[u8] = b"chibi-link-e2ee-v1";
 const WIRE_PREFIX: &str = "v1:";
 const REPLAY_WINDOW_SECS: i64 = 900; // ±15 min (clock-skew resilient; seen-nonce cache blocks all replays)
-const PRESENCE_COOLDOWN: Duration = Duration::from_secs(12);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(8 * 60);
-const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(45);
+const PRESENCE_COOLDOWN: Duration = Duration::from_secs(10);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(90);
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(210);
+const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(12);
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
+const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(160);
 const MAX_SEEN_NONCES: usize = 2048;
 const IDENTITY_FILE: &str = "chibi_link_device";
 const DEVICE_SID_PREFIX: &str = "d-";
@@ -147,7 +149,7 @@ impl PeerStatus {
     #[allow(dead_code)]
     pub fn is_online(&self) -> bool {
         self.last_seen
-            .map(|t| t.elapsed() < Duration::from_secs(15 * 60))
+            .map(|t| t.elapsed() < ONLINE_TIMEOUT)
             .unwrap_or(false)
     }
 }
@@ -425,6 +427,7 @@ struct NtfyEnvelope {
 struct TxJob {
     wire: String,
     is_chat: bool,
+    pace_ms: u64,
 }
 
 struct SeenNonceCache {
@@ -637,6 +640,7 @@ fn is_device_sid(sid: &str) -> bool {
 /// before we connected.
 fn receive(
     peers: &mut BTreeMap<String, PeerStatus>,
+    departed: &mut BTreeMap<String, i64>,
     payload: &WirePayload,
     my_sid: &str,
     my_name: &str,
@@ -646,6 +650,16 @@ fn receive(
     let mut sid = sanitize_short(&payload.sid, 32);
     let mut name = sanitize_short(&payload.name, 24);
     let text = sanitize_short(&payload.text, 160);
+    if payload.kind == "bye" {
+        if sid != my_sid && !sid.is_empty() {
+            let entry = departed.entry(sid.clone()).or_insert(payload.ts);
+            if payload.ts > *entry {
+                *entry = payload.ts;
+            }
+            peers.remove(&sid);
+        }
+        return (None, false);
+    }
     let is_chat = payload.kind == "msg" && !text.is_empty();
     let is_reaction = payload.kind == "react" && !text.is_empty();
     let mut event = IncomingLinkEvent {
@@ -661,6 +675,13 @@ fn receive(
     };
     if event.outgoing {
         return ((is_chat && !cached).then_some(event), false);
+    }
+    // Ignore stale cached packets from a peer whose `"bye"` has a >= timestamp.
+    if let Some(&bye_ts) = departed.get(&sid) {
+        if payload.ts <= bye_ts {
+            return (None, false);
+        }
+        departed.remove(&sid);
     }
     if !is_device_sid(&sid) {
         if cached && name == my_name {
@@ -721,6 +742,7 @@ pub struct ChibiLinkClient {
     stream_ready: Arc<AtomicBool>,
     stream_just_opened: Arc<AtomicBool>,
     peer_needs_reply: Arc<AtomicBool>,
+    peer_just_joined: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     cancel_handle: Arc<StreamCancelHandle>,
     tx_sender: Option<Sender<TxJob>>,
@@ -755,6 +777,7 @@ impl ChibiLinkClient {
             stream_ready: Arc::new(AtomicBool::new(false)),
             stream_just_opened: Arc::new(AtomicBool::new(false)),
             peer_needs_reply: Arc::new(AtomicBool::new(false)),
+            peer_just_joined: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
             cancel_handle: Arc::new(StreamCancelHandle::new()),
             tx_sender: None,
@@ -773,6 +796,20 @@ impl ChibiLinkClient {
 
     pub fn is_connected(&self) -> bool {
         self.cfg.enabled && self.topic.is_some() && self.key.is_some()
+    }
+
+    pub fn share_private_preview_enabled(&self) -> bool {
+        self.cfg.share_private_preview
+    }
+
+    /// Updates private-preview opt-in live without dropping the active WebSocket connection.
+    pub fn set_share_private_preview(&mut self, enabled: bool) {
+        self.cfg.share_private_preview = enabled;
+    }
+
+    /// Returns true once whenever a new friend joins or reconnects so we can push private previews.
+    pub fn take_peer_just_joined(&self) -> bool {
+        self.peer_just_joined.swap(false, Ordering::Relaxed)
     }
 
     #[allow(dead_code)]
@@ -848,7 +885,12 @@ impl ChibiLinkClient {
         let Some(wire) = encrypt_payload(&key, &payload) else {
             return false;
         };
-        tx.send(TxJob { wire, is_chat: false }).is_ok()
+        tx.send(TxJob {
+            wire,
+            is_chat: false,
+            pace_ms: 0,
+        })
+        .is_ok()
     }
 
     /// Streams an E2EE compact PNG pose preview in small chunks for view-only RAM rendering.
@@ -893,7 +935,19 @@ impl ChibiLinkClient {
             let Some(wire) = encrypt_payload(&key, &payload) else {
                 return false;
             };
-            if tx.send(TxJob { wire, is_chat: false }).is_err() {
+            let pace_ms = if idx + 1 < total as usize {
+                PREVIEW_CHUNK_PACE.as_millis() as u64
+            } else {
+                0
+            };
+            if tx
+                .send(TxJob {
+                    wire,
+                    is_chat: false,
+                    pace_ms,
+                })
+                .is_err()
+            {
                 return false;
             }
         }
@@ -906,6 +960,7 @@ impl ChibiLinkClient {
     }
 
     pub fn reconfigure(&mut self, cfg: LinkConfig) {
+        self.send_bye_now();
         self.stop_worker();
         self.cfg = cfg;
         self.topic = None;
@@ -918,6 +973,7 @@ impl ChibiLinkClient {
         self.stream_ready.store(false, Ordering::Relaxed);
         self.stream_just_opened.store(false, Ordering::Relaxed);
         self.peer_needs_reply.store(false, Ordering::Relaxed);
+        self.peer_just_joined.store(false, Ordering::Relaxed);
         if let Ok(mut p) = self.peers.lock() {
             p.clear();
         }
@@ -973,6 +1029,9 @@ impl ChibiLinkClient {
                         .as_mut()
                         .map(|p| p.post(&tx_path, &job.wire))
                         .unwrap_or(false);
+                    if job.pace_ms > 0 && !tx_stop.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(job.pace_ms));
+                    }
                     if job.is_chat {
                         if let Ok(mut q) = tx_fb.lock() {
                             if q.len() < 8 {
@@ -998,6 +1057,7 @@ impl ChibiLinkClient {
         let ready_bg = Arc::clone(&self.stream_ready);
         let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
+        let joined_bg = Arc::clone(&self.peer_just_joined);
         let my_sid = self.session_id.clone();
         let my_name = sanitize_short(&self.cfg.nickname, 24);
         let max_peers_cap = self.cfg.effective_max_peers();
@@ -1013,6 +1073,7 @@ impl ChibiLinkClient {
             .spawn(move || {
                 let mut seen_nonces = SeenNonceCache::new();
                 let mut preview_asm = PreviewAssembler::new();
+                let mut departed: BTreeMap<String, i64> = BTreeMap::new();
                 let mut last_msg_id: Option<String> = None;
                 let mut opened_at = 0i64;
                 let mut backoff_ms = 1200u64;
@@ -1020,7 +1081,7 @@ impl ChibiLinkClient {
                 while !stop_bg.load(Ordering::Relaxed) {
                     let since_param = match &last_msg_id {
                         Some(id) => format!("since={id}"),
-                        None => "since=2m".to_string(),
+                        None => "since=10m".to_string(),
                     };
                     let ws_url = format!("{relay_ws}/{topic}/ws?{since_param}");
                     let https_url = format!("{relay_https}/{topic}/json?{since_param}");
@@ -1095,6 +1156,7 @@ impl ChibiLinkClient {
                             };
                             let (event, reply) = receive(
                                 &mut peers,
+                                &mut departed,
                                 &payload,
                                 &my_sid,
                                 &my_name,
@@ -1105,6 +1167,7 @@ impl ChibiLinkClient {
                             // Schedule a quick presence reply so they see us immediately too!
                             if reply {
                                 reply_bg.store(true, Ordering::Relaxed);
+                                joined_bg.store(true, Ordering::Relaxed);
                             }
                             if let (Some(event), Ok(mut q)) = (event, inbox_bg.lock()) {
                                 if q.len() < 32 {
@@ -1145,12 +1208,14 @@ impl ChibiLinkClient {
         if !self.is_connected() {
             return;
         }
+        let stream_ready = self.stream_ready.load(Ordering::Relaxed);
         let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
         let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
-        let initial_hello = !self.sent_initial_hello;
+        // Only send the initial hello once the WebSocket/stream is actually open so we never miss the reply!
+        let initial_hello = !self.sent_initial_hello && stream_ready;
         let peer_is_online = self.peer_status().is_online();
         let due_search_hello = !peer_is_online
-            && self.stream_ready.load(Ordering::Relaxed)
+            && stream_ready
             && self
                 .last_presence_sent
                 .map(|t| t.elapsed() >= SEARCH_HELLO_INTERVAL)
@@ -1272,7 +1337,44 @@ impl ChibiLinkClient {
         let Some(wire) = encrypt_payload(&key, &payload) else {
             return false;
         };
-        tx.send(TxJob { wire, is_chat }).is_ok()
+        tx.send(TxJob {
+            wire,
+            is_chat,
+            pace_ms: 0,
+        })
+        .is_ok()
+    }
+
+    /// Best-effort synchronous `"bye"` notification on disconnect or exit so friends
+    /// remove our chibi from their screen immediately instead of waiting for timeout.
+    fn send_bye_now(&self) {
+        if !self.is_connected() {
+            return;
+        }
+        let (Some(topic), Some(key)) = (self.topic.as_deref(), self.key) else {
+            return;
+        };
+        let payload = WirePayload {
+            v: 1,
+            sid: self.session_id.clone(),
+            name: sanitize_short(&self.cfg.nickname, 24),
+            kind: "bye".to_string(),
+            act: String::new(),
+            text: String::new(),
+            ts: unix_now(),
+            char_id: String::new(),
+            state: String::new(),
+            pk: String::new(),
+            pi: 0,
+            pt: 0,
+            pd: String::new(),
+        };
+        let Some(wire) = encrypt_payload(&key, &payload) else {
+            return;
+        };
+        if let Some(mut poster) = PersistentPoster::new(&self.relay_base, USER_AGENT, 1_500) {
+            let _ = poster.post(&format!("/{topic}"), &wire);
+        }
     }
 
     fn stop_worker(&mut self) {
@@ -1286,6 +1388,7 @@ impl ChibiLinkClient {
 
 impl Drop for ChibiLinkClient {
     fn drop(&mut self) {
+        self.send_bye_now();
         self.stop_worker();
     }
 }
@@ -1370,7 +1473,9 @@ mod tests {
         assert_ne!(me, device_sid("my install", &[8u8; 32]));
 
         let mut peers = BTreeMap::new();
-        let mut get = |p: &WirePayload, cached| receive(&mut peers, p, &me, "Dave", cached, 4).0;
+        let mut departed = BTreeMap::new();
+        let mut get =
+            |p: &WirePayload, cached| receive(&mut peers, &mut departed, p, &me, "Dave", cached, 4).0;
         assert!(get(&packet(&me, "Dave", "hello", "", "Jugando"), false).is_none());
         assert!(get(&packet(&me, "Dave", "msg", "vieja", ""), true).is_none());
         let echo = get(&packet(&me, "Dave", "msg", "hola", ""), false).unwrap();
@@ -1379,7 +1484,15 @@ mod tests {
         assert!(get(&packet("old-random1", "Dave", "hello", "", "Jugando"), true).is_none());
         assert!(peers.is_empty());
         // A friend with an old app can share our nickname.
-        receive(&mut peers, &packet("old-random2", "Dave", "hello", "", "Jugando"), &me, "Dave", false, 4);
+        receive(
+            &mut peers,
+            &mut departed,
+            &packet("old-random2", "Dave", "hello", "", "Jugando"),
+            &me,
+            "Dave",
+            false,
+            4,
+        );
         assert_eq!(peers.len(), 1);
     }
 
@@ -1388,7 +1501,9 @@ mod tests {
         let key = [7u8; 32];
         let (a, b) = (device_sid("a", &key), device_sid("b", &key));
         let mut peers = BTreeMap::new();
-        let mut get = |p: &WirePayload| receive(&mut peers, p, "me", "Dave", false, 3).0;
+        let mut departed = BTreeMap::new();
+        let mut get =
+            |p: &WirePayload| receive(&mut peers, &mut departed, p, "me", "Dave", false, 3).0;
         get(&packet(&a, "Mi Chibi", "hello", "", "Jugando"));
         get(&packet(&b, "Mi Chibi", "hello", "", "Escuchando música"));
         assert_eq!(get(&packet(&b, "Mi Chibi", "msg", "hola", "")).unwrap().sender_sid, b);
@@ -1438,6 +1553,53 @@ mod tests {
         assert_eq!(img.char_id, "lenis");
         assert_eq!(img.pose_key, "idle");
         assert_eq!(img.png_bytes, fake_png);
+    }
+
+    #[test]
+    fn bye_packet_removes_peer_immediately_and_blocks_older_cached_presence() {
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let now = unix_now();
+
+        let mut hello = packet("d-friend01", "Aina", "hello", "", "Disponible");
+        hello.ts = now - 20;
+        receive(&mut peers, &mut departed, &hello, "d-me000001", "Lenis", false, 4);
+        assert!(peers.contains_key("d-friend01"));
+
+        // Friend disconnects and sends "bye" -> removed immediately
+        let mut bye = packet("d-friend01", "Aina", "bye", "", "");
+        bye.ts = now - 5;
+        let (ev, reply) = receive(&mut peers, &mut departed, &bye, "d-me000001", "Lenis", false, 4);
+        assert!(!peers.contains_key("d-friend01"), "peer must disappear immediately on bye");
+        assert!(ev.is_none() && !reply, "bye must not trigger presence reply");
+
+        // Older cached presence with ts <= bye.ts must NOT resurrect the peer
+        let mut stale = packet("d-friend01", "Aina", "presence", "", "Jugando");
+        stale.ts = now - 10;
+        receive(&mut peers, &mut departed, &stale, "d-me000001", "Lenis", true, 4);
+        assert!(!peers.contains_key("d-friend01"), "stale presence must not resurrect departed peer");
+
+        // A genuinely newer reconnect hello (ts > bye.ts) MUST bring them back
+        let mut reconnect = packet("d-friend01", "Aina", "hello", "", "Disponible");
+        reconnect.ts = now;
+        receive(&mut peers, &mut departed, &reconnect, "d-me000001", "Lenis", false, 4);
+        assert!(peers.contains_key("d-friend01"), "fresh reconnect must appear again");
+    }
+
+    #[test]
+    fn toggling_share_private_preview_updates_client_live_without_reconnect() {
+        let mut cfg = LinkConfig {
+            enabled: false,
+            pairing_code: generate_pairing_code(),
+            share_private_preview: false,
+            ..Default::default()
+        };
+        let mut client = ChibiLinkClient::with_identity(cfg.clone(), "test-id".into());
+        assert!(!client.share_private_preview_enabled());
+
+        cfg.share_private_preview = true;
+        client.set_share_private_preview(cfg.share_private_preview);
+        assert!(client.share_private_preview_enabled());
     }
 
     #[test]

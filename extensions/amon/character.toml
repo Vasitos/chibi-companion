@@ -1,6 +1,7 @@
 name = "Amon"
 author = "Community Pack"
-version = "1.0.0"
+version = "1.1.0"
+extension_group = "unofficial"
 description = "Amon en versión chibi con su icónico monóculo de cristal y sombrero puntiagudo (Lord of the Mysteries): 28 poses completas, frases traviesas y tema Error Teal."
 default_size = 195
 music_silent = true

@@ -5,26 +5,29 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Chibi Link ahora permite mostrar tus chibis privados a tus amigos cifrados E2EE y solo en memoria RAM (sin guardarse en disco ni poderse copiar).",
-  "Nuevo menú de clic derecho más compacto y rápido: las opciones de configuración (temas, alarmas, calendario, tamaño y detecciones) ahora viven ordenadas en Chibi Studio.",
-  "Nueva integración opcional con modelos de IA (OpenRouter gratis, Gemini AI Studio, Ollama/LM Studio o cualquier API compatible con OpenAI) para diálogos dinámicos, chat directo y memoria local opcional.",
-  "Sprites completos (28/28) para Reizon y nuevos personajes en el catálogo de extensiones: Raiden Mei, Klein Moretti y Amon."
+  "Nuevo modo Multi-Chibi en Chibi Studio: mantén varios personajes en pantalla al mismo tiempo y elige un Chibi Principal para tu conexión online de Chibi Link.",
+  "IA (LLM) mejorada con verificación automática al elegir proveedor, estado claro de conexión/errores y selector de modelos disponibles con búsqueda más entrada manual.",
+  "Correcciones en Chibi Link online: los chibis privados ahora cargan de forma fiable en memoria RAM, los amigos aparecen al instante al conectarse y desaparecen inmediatamente al desconectarte.",
+  "Catálogo de Extensiones organizado en Default Companions (Mochi Cat, Sunny Star), Oficiales (Kiku) y No oficiales (Aina, Reizon, Rias, Klein Moretti, Amon y Raiden Mei).",
+  "Mejoras visuales en sprites: cola de Aina corregida, monóculo en el ojo derecho en todos los sprites de Amon y diseño pulido de Raiden Mei."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "Chibi Link can now display your private custom chibis to friends via E2EE in RAM only (view-only, never saved to disk or exportable).",
-  "Streamlined right-click menu for faster daily actions, with themes, alarms, calendar, size, and detection toggles neatly organized inside Chibi Studio.",
-  "New optional AI (LLM) integration supporting OpenRouter free models, Gemini AI Studio, local Ollama/LM Studio, and any OpenAI-compatible API (with or without API key) for dynamic dialogue and local memory.",
-  "Complete 28-sprite set for Reizon plus new Raiden Mei, Klein Moretti, and Amon packs in the Extensions catalog."
+  "New Multi-Chibi mode in Chibi Studio: keep multiple characters on screen at once while designating a Primary Chibi for your Chibi Link online presence.",
+  "Upgraded AI (LLM) setup with automatic provider probe, clear Connected/Error status details, and a searchable available-models dropdown alongside manual model input.",
+  "Chibi Link online fixes: private custom chibis now reliably appear in RAM-only preview, friends spawn right away on connect, and disconnecting removes your chibi immediately.",
+  "Extensions catalog organized into Default Companions (Mochi Cat, Sunny Star), Official (Kiku), and Unofficial (Aina, Reizon, Rias, Klein Moretti, Amon, and Raiden Mei).",
+  "Sprite quality updates: fixed Aina's relax tail placement, added Amon's right-eye monocle across all sprites, and polished Raiden Mei's full sprite set."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "Chibi Link で非公開のカスタムちびをE2EE暗号化し、友達の画面にRAM上のみの閲覧専用として表示できるようになりました（ディスク保存や持ち帰り不可）。",
-  "右クリックメニューを日常操作中心にスリム化し、テーマ・アラーム・カレンダー・サイズ・自動検出設定を Chibi Studio に整理しました。",
-  "OpenRouter無料モデル・Gemini AI Studio・ローカルモデル（Ollama / LM Studio）や任意のOpenAI互換APIに対応したAI（LLM）連携を追加し、自然な会話とローカル記憶が利用できます。",
-  "Reizon の28種フルスプライトを完成させ、拡張カタログに Raiden Mei・Klein Moretti・Amon を追加しました。"
+  "Chibi Studio にマルチちび機能を追加：複数のキャラクターを同時に画面表示しつつ、Chibi Link オンライン用のメインちびを指定できます。",
+  "AI（LLM）設定を強化：プロバイダー選択時の自動接続チェック、接続状態・エラー詳細の表示、検索可能なモデル一覧と手入力に対応しました。",
+  "Chibi Link オンライン修正：非公開ちびのRAM限定プレビュー表示、接続直後のフレンド表示、切断時の即時退場を改善しました。",
+  "拡張カタログを Default Companions（Mochi Cat・Sunny Star）、公式（Kiku）、非公式（Aina・Reizon・Rias・Klein Moretti・Amon・Raiden Mei）に整理しました。",
+  "スプライト修正：Aina の relax ポーズの尻尾位置、Amon 全スプライトの右目モノクル、Raiden Mei の細部をブラッシュアップしました。"
 ]

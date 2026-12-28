@@ -308,14 +308,15 @@ mod imp {
         }
     }
 
-    pub fn post_json(
+    pub fn request_json_raw(
+        method: &str,
         url: &str,
         bearer_token: Option<&str>,
         user_agent: &str,
-        body: &str,
+        body: Option<&str>,
         max_bytes: usize,
         timeout_ms: i32,
-    ) -> Result<String, String> {
+    ) -> Result<(u16, String), String> {
         let (host, port, path, secure) = parse_url_parts_with_scheme(url)
             .ok_or_else(|| tr("URL de API no válida").to_string())?;
         unsafe {
@@ -344,7 +345,7 @@ mod imp {
                 return Err(tr("No se pudo conectar con el servidor").to_string());
             }
 
-            let verb_w = to_wide("POST");
+            let verb_w = to_wide(method);
             let path_w = to_wide(&path);
             let flags = if secure {
                 WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH
@@ -365,8 +366,11 @@ mod imp {
             }
 
             let mut hdr_str = String::from(
-                "Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\nX-Title: Chibi Companion\r\nHTTP-Referer: https://vasitos.github.io/chibi-companion/\r\n",
+                "Accept: application/json\r\nX-Title: Chibi Companion\r\nHTTP-Referer: https://vasitos.github.io/chibi-companion/\r\n",
             );
+            if body.is_some() {
+                hdr_str.push_str("Content-Type: application/json; charset=utf-8\r\n");
+            }
             if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
                 hdr_str.push_str("Authorization: Bearer ");
                 hdr_str.push_str(tok);
@@ -374,25 +378,19 @@ mod imp {
             }
             let hdrs = to_wide(&hdr_str);
             let hdr_slice = &hdrs[..hdrs.len() - 1];
-            let bytes = body.as_bytes();
+            let (opt_ptr, len) = match body {
+                Some(b) => (Some(b.as_bytes().as_ptr() as *const c_void), b.len() as u32),
+                None => (None, 0u32),
+            };
 
-            if WinHttpSendRequest(
-                h_req.0,
-                Some(hdr_slice),
-                Some(bytes.as_ptr() as *const c_void),
-                bytes.len() as u32,
-                bytes.len() as u32,
-                0,
-            )
-            .is_err()
-            {
+            if WinHttpSendRequest(h_req.0, Some(hdr_slice), opt_ptr, len, len, 0).is_err() {
                 return Err(tr("No se pudo enviar la petición al modelo IA").to_string());
             }
             if WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).is_err() {
                 return Err(tr("Sin respuesta del modelo IA").to_string());
             }
 
-            let status = query_status_code(h_req.0).unwrap_or(0);
+            let status = query_status_code(h_req.0).unwrap_or(0) as u16;
             let mut out = Vec::new();
             let mut chunk = [0u8; 8192];
             while out.len() < max_bytes {
@@ -415,12 +413,45 @@ mod imp {
                 }
                 out.extend_from_slice(&chunk[..read as usize]);
             }
-            let text = String::from_utf8_lossy(&out).to_string();
-            if !(200..300).contains(&status) {
-                return Err(trf("El servidor respondió {0}", &[&status]));
-            }
-            Ok(text)
+            Ok((status, String::from_utf8_lossy(&out).to_string()))
         }
+    }
+
+    pub fn post_json(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        body: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<(u16, String), String> {
+        request_json_raw(
+            "POST",
+            url,
+            bearer_token,
+            user_agent,
+            Some(body),
+            max_bytes,
+            timeout_ms,
+        )
+    }
+
+    pub fn get_json_with_auth(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<(u16, String), String> {
+        request_json_raw(
+            "GET",
+            url,
+            bearer_token,
+            user_agent,
+            None,
+            max_bytes,
+            timeout_ms,
+        )
     }
 
     pub fn get_text(
@@ -972,14 +1003,15 @@ mod imp {
         }
     }
 
-    pub fn post_json(
+    pub fn request_json_raw(
+        method: &str,
         url: &str,
         bearer_token: Option<&str>,
         user_agent: &str,
-        body: &str,
+        body: Option<&str>,
         max_bytes: usize,
         timeout_ms: i32,
-    ) -> Result<String, String> {
+    ) -> Result<(u16, String), String> {
         let t = Duration::from_millis(timeout_ms.max(1500) as u64);
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(t)
@@ -988,24 +1020,70 @@ mod imp {
             .user_agent(user_agent)
             .build();
         let mut req = agent
-            .post(url)
-            .set("Content-Type", "application/json; charset=utf-8")
+            .request(method, url)
             .set("Accept", "application/json")
             .set("X-Title", "Chibi Companion")
             .set("HTTP-Referer", "https://vasitos.github.io/chibi-companion/");
+        if body.is_some() {
+            req = req.set("Content-Type", "application/json; charset=utf-8");
+        }
         if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
             req = req.set("Authorization", &format!("Bearer {tok}"));
         }
-        let resp = req.send_string(body).map_err(|e| match e {
-            ureq::Error::Status(code, _) => trf("El servidor respondió {0}", &[&code]),
-            ureq::Error::Transport(tr_e) => trf("Error de red: {0}", &[&tr_e.kind()]),
-        })?;
+        let outcome = match body {
+            Some(b) => req.send_string(b),
+            None => req.call(),
+        };
+        let (status, resp) = match outcome {
+            Ok(r) => (r.status(), r),
+            Err(ureq::Error::Status(code, r)) => (code, r),
+            Err(ureq::Error::Transport(tr_e)) => {
+                return Err(trf("Error de red: {0}", &[&tr_e.kind()]));
+            }
+        };
         let mut buf = Vec::new();
-        resp.into_reader()
+        let _ = resp
+            .into_reader()
             .take(max_bytes as u64)
-            .read_to_end(&mut buf)
-            .map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&buf).to_string())
+            .read_to_end(&mut buf);
+        Ok((status, String::from_utf8_lossy(&buf).to_string()))
+    }
+
+    pub fn post_json(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        body: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<(u16, String), String> {
+        request_json_raw(
+            "POST",
+            url,
+            bearer_token,
+            user_agent,
+            Some(body),
+            max_bytes,
+            timeout_ms,
+        )
+    }
+
+    pub fn get_json_with_auth(
+        url: &str,
+        bearer_token: Option<&str>,
+        user_agent: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> Result<(u16, String), String> {
+        request_json_raw(
+            "GET",
+            url,
+            bearer_token,
+            user_agent,
+            None,
+            max_bytes,
+            timeout_ms,
+        )
     }
 
     pub fn get_text(
@@ -1112,8 +1190,18 @@ pub fn post_json(
     body: &str,
     max_bytes: usize,
     timeout_ms: i32,
-) -> Result<String, String> {
+) -> Result<(u16, String), String> {
     imp::post_json(url, bearer_token, user_agent, body, max_bytes, timeout_ms)
+}
+
+pub fn get_json_with_auth(
+    url: &str,
+    bearer_token: Option<&str>,
+    user_agent: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+) -> Result<(u16, String), String> {
+    imp::get_json_with_auth(url, bearer_token, user_agent, max_bytes, timeout_ms)
 }
 
 pub fn get_text(url: &str, user_agent: &str, max_bytes: usize, timeout_ms: i32) -> Option<String> {

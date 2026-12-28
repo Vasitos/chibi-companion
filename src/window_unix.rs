@@ -568,6 +568,12 @@ impl UnixApp {
         );
         if self.model.adopt_studio_settings(&fresh) {
             self.link.reconfigure(self.model.settings.chibi_link.clone());
+        } else {
+            let share_priv = self.model.settings.chibi_link.share_private_preview;
+            if share_priv != self.link.share_private_preview_enabled() {
+                self.link.set_share_private_preview(share_priv);
+                self.shared_preview_poses.clear();
+            }
         }
         if self.model.settings.size != prev_size {
             let area = self.current_work_area();
@@ -1367,15 +1373,19 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 .maybe_publish_presence(act_label, &self.character.id, state_key);
 
             if self.link.is_connected() && self.model.settings.chibi_link.share_private_preview {
+                self.link.set_share_private_preview(true);
                 if self.shared_preview_char.as_deref() != Some(self.character.id.as_str()) {
                     self.shared_preview_char = None;
+                    self.shared_preview_poses.clear();
+                }
+                if self.link.take_peer_just_joined() {
                     self.shared_preview_poses.clear();
                 }
                 while let Some(req) = self.link.pop_preview_request() {
                     if req.char_id.eq_ignore_ascii_case(&self.character.id) {
                         self.shared_preview_char = Some(self.character.id.clone());
                         if let Some(key) = SpriteKey::from_name(&req.pose_key) {
-                            if let Some(png) = self.character.encode_pose_preview_png(key, 144) {
+                            if let Some(png) = self.character.encode_pose_preview_png(key, 128) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     &req.pose_key,
@@ -1389,7 +1399,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 if self.shared_preview_char.as_deref() == Some(self.character.id.as_str()) {
                     if let Some(cur_key) = SpriteKey::from_name(state_key) {
                         if self.shared_preview_poses.insert(cur_key) {
-                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 144) {
+                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 128) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     state_key,
@@ -1400,6 +1410,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                 }
             } else {
+                self.link.set_share_private_preview(false);
                 while self.link.pop_preview_request().is_some() {}
             }
 
@@ -1420,9 +1431,14 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
                 self.model.settings.save();
             }
+            let merged_peers = crate::peer_chibi::merge_local_and_online_peers(
+                &self.model.settings,
+                &self.available_characters,
+                &active_peers,
+            );
             self.peers.sync(
                 self.link.is_connected(),
-                &active_peers,
+                &merged_peers,
                 self.model.settings.size,
                 self.model.pos_x,
                 self.model.window_width(),

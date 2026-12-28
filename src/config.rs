@@ -249,10 +249,16 @@ impl ShortcutConfig {
     }
 }
 
+/// Maximum simultaneous extra local chibis on screen alongside the Primary Chibi.
+pub const MAX_EXTRA_CHIBIS: usize = 4;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub active_character: String,
+    /// Additional local characters shown on screen simultaneously (Multi-Chibi).
+    /// `active_character` always remains the Primary Chibi (used for Chibi Link online).
+    pub extra_characters: Vec<String>,
     pub theme: ThemeId,
     /// When enabled, uses the active character's specialized `[theme]` palette if declared.
     pub use_character_theme: bool,
@@ -332,6 +338,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             active_character: "mochi-cat".to_string(),
+            extra_characters: Vec::new(),
             theme: ThemeId::Dark,
             use_character_theme: true,
             size: 190,
@@ -412,6 +419,57 @@ impl Settings {
         None
     }
 
+    /// Returns up to `MAX_EXTRA_CHIBIS` deduplicated extra character IDs excluding `active_character`.
+    pub fn effective_extra_characters(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in &self.extra_characters {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&self.active_character) {
+                continue;
+            }
+            if out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                continue;
+            }
+            out.push(trimmed.to_string());
+            if out.len() >= MAX_EXTRA_CHIBIS {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Sets `id` as the Primary Chibi (synced to Chibi Link online) and removes it from extras.
+    pub fn set_primary_character(&mut self, id: &str) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.active_character = trimmed.to_string();
+        self.extra_characters
+            .retain(|x| !x.eq_ignore_ascii_case(trimmed));
+    }
+
+    /// Toggles `id` as an extra on-screen chibi. Returns `Ok(true)` if added, `Ok(false)` if removed.
+    pub fn toggle_extra_character(&mut self, id: &str) -> Result<bool, &'static str> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&self.active_character) {
+            return Ok(false);
+        }
+        if let Some(pos) = self
+            .extra_characters
+            .iter()
+            .position(|x| x.eq_ignore_ascii_case(trimmed))
+        {
+            self.extra_characters.remove(pos);
+            return Ok(false);
+        }
+        if self.effective_extra_characters().len() >= MAX_EXTRA_CHIBIS {
+            return Err(tr("Puedes tener hasta 4 chibis extra a la vez además del principal"));
+        }
+        self.extra_characters.push(trimmed.to_string());
+        Ok(true)
+    }
+
     pub fn settings_path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(path) = Self::settings_path_for_exe(&exe) {
@@ -461,6 +519,7 @@ impl Settings {
     /// Copies every field Chibi Studio owns, except the active character, which the
     /// companion has to load first.
     pub fn adopt_studio_fields(&mut self, fresh: &Settings) {
+        self.extra_characters = fresh.extra_characters.clone();
         self.performance = fresh.performance.clone();
         self.release_studio_on_minimize = fresh.release_studio_on_minimize;
         self.theme = fresh.theme;
@@ -645,6 +704,31 @@ mod tests {
             ..cfg
         });
         assert!(saved.unwrap().contains(r#""language":"ja""#));
+    }
+
+    #[test]
+    fn extra_characters_excludes_primary_dedups_and_caps_at_four() {
+        let mut s = Settings {
+            active_character: "rias".to_string(),
+            extra_characters: vec![
+                "rias".to_string(),
+                "reizon".to_string(),
+                "REIZON".to_string(),
+                "amon".to_string(),
+                "klein-moretti".to_string(),
+                "raiden-mei".to_string(),
+                "aina".to_string(),
+            ],
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.effective_extra_characters(),
+            vec!["reizon", "amon", "klein-moretti", "raiden-mei"]
+        );
+        // Switching primary removes the new primary from extras cleanly
+        s.set_primary_character("amon");
+        assert_eq!(s.active_character, "amon");
+        assert!(!s.extra_characters.iter().any(|id| id.eq_ignore_ascii_case("amon")));
     }
 
     #[test]

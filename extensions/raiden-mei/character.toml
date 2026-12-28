@@ -1,6 +1,7 @@
 name = "Raiden Mei"
 author = "Community Pack"
-version = "1.0.0"
+version = "1.1.0"
+extension_group = "unofficial"
 description = "Raiden Mei en versión chibi (traje APHO blanco y violeta), serena, elegante y atenta: 28 poses completas, frases fieles a su personalidad y tema Herrscher Violet."
 default_size = 195
 music_silent = true

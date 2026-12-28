@@ -788,7 +788,7 @@ jobs:
               if not char_dir.is_dir():
                   continue
               cid = char_dir.name
-              if cid.startswith("_") or cid.startswith(".") or cid in ("mochi-cat", "sunny-star"):
+              if cid.startswith("_") or cid.startswith(".") or cid in ("lenis", "aura"):
                   continue
               pack_dirs.append(char_dir)
           ext_root = pathlib.Path("extensions")
@@ -861,8 +861,10 @@ jobs:
               skins = [s.get("name", s.get("id", "")) for s in manifest.get("skins", []) if isinstance(s, dict)]
               theme_cfg = manifest.get("theme") if isinstance(manifest.get("theme"), dict) else {}
               license_cfg = manifest.get("license") if isinstance(manifest.get("license"), dict) else {}
+              default_group = "default" if cid in ("mochi-cat", "sunny-star") else ("official" if cid == "kiku" else "unofficial")
               catalog_entries.append({
                   "id": cid,
+                  "group": str(manifest.get("extension_group", default_group)),
                   "name": meta["name"],
                   "author": meta["author"],
                   "version": meta["version"],

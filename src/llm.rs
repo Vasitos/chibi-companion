@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 use crate::calendar::validate_safe_https_url;
 use crate::character::CharacterManifest;
 use crate::config::{data_dir, write_atomic};
-use crate::http_client::post_json;
-use crate::i18n::{current as current_lang, tr, Lang};
+use crate::http_client::{get_json_with_auth, post_json};
+use crate::i18n::{current as current_lang, tr, trf, Lang};
 
 const USER_AGENT: &str = "ChibiCompanion/3.22 (Optional-LLM)";
-const MAX_RESPONSE_BYTES: usize = 128 * 1024;
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const TIMEOUT_MS: i32 = 12_000;
 const AUTO_COOLDOWN: Duration = Duration::from_secs(28);
 const MAX_MEMORY_FACTS: usize = 12;
@@ -70,6 +70,7 @@ pub struct LlmPreset {
     pub label: &'static str,
     pub endpoint_url: &'static str,
     pub default_model: &'static str,
+    pub requires_api_key: bool,
 }
 
 pub const LLM_PRESETS: &[LlmPreset] = &[
@@ -77,26 +78,31 @@ pub const LLM_PRESETS: &[LlmPreset] = &[
         label: "OpenRouter (Gratis)",
         endpoint_url: "https://openrouter.ai/api/v1/chat/completions",
         default_model: "openrouter/free",
+        requires_api_key: true,
     },
     LlmPreset {
         label: "Gemini AI Studio",
         endpoint_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         default_model: "gemini-2.5-flash",
+        requires_api_key: true,
     },
     LlmPreset {
         label: "Ollama (local)",
         endpoint_url: "http://localhost:11434/v1/chat/completions",
         default_model: "llama3.2",
+        requires_api_key: false,
     },
     LlmPreset {
         label: "LM Studio (local)",
         endpoint_url: "http://localhost:1234/v1/chat/completions",
         default_model: "local-model",
+        requires_api_key: false,
     },
     LlmPreset {
         label: "OpenAI",
         endpoint_url: "https://api.openai.com/v1/chat/completions",
         default_model: "gpt-4o-mini",
+        requires_api_key: true,
     },
 ];
 
@@ -151,6 +157,88 @@ pub fn validate_llm_endpoint(raw: &str) -> Result<String, &'static str> {
     } else {
         Ok(no_trail.to_string())
     }
+}
+
+/// Derives the OpenAI-compatible `/models` discovery URL from a chat completions endpoint.
+pub fn models_endpoint_from_chat_url(raw: &str) -> Result<String, &'static str> {
+    let chat = validate_llm_endpoint(raw)?;
+    if let Some(base) = chat.strip_suffix("/chat/completions") {
+        Ok(format!("{base}/models"))
+    } else if let Some(base) = chat.strip_suffix("/completions") {
+        Ok(format!("{base}/models"))
+    } else {
+        Ok(format!("{}/models", chat.trim_end_matches('/')))
+    }
+}
+
+/// Parses model identifiers from OpenAI/OpenRouter/Gemini (`data[].id`) or Ollama (`models[].name`).
+pub fn parse_models_list_json(raw: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                let clean = id.trim().strip_prefix("models/").unwrap_or(id.trim());
+                if !clean.is_empty() && !ids.iter().any(|x| x == clean) {
+                    ids.push(clean.to_string());
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+            for item in arr {
+                let maybe = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str());
+                if let Some(id) = maybe {
+                    let clean = id.trim().strip_prefix("models/").unwrap_or(id.trim());
+                    if !clean.is_empty() && !ids.iter().any(|x| x == clean) {
+                        ids.push(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids.sort_by(|a, b| {
+        let a_free = a == "openrouter/free";
+        let b_free = b == "openrouter/free";
+        b_free.cmp(&a_free).then_with(|| a.cmp(b))
+    });
+    ids.truncate(150);
+    ids
+}
+
+/// Extracts a concise, user-readable error message from a non-2xx API response body.
+pub fn extract_api_error_message(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| {
+                    e.get("message")
+                        .and_then(|m| m.as_str())
+                        .or_else(|| e.as_str())
+                })
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+                .map(|s| clean_line(s, 140))
+        })
+        .filter(|s| !s.is_empty());
+    match detail {
+        Some(msg) => format!("HTTP {status}: {msg}"),
+        None => trf("El servidor respondió {0}", &[&status]),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmProbeResult {
+    pub connected: bool,
+    pub status_text: String,
+    pub models: Vec<String>,
+    pub models_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -383,7 +471,7 @@ fn call_chat_api(
         temperature: 0.85,
     };
     let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    let raw = post_json(
+    let (status, raw) = post_json(
         &endpoint,
         (!cfg.api_key.trim().is_empty()).then_some(cfg.api_key.as_str()),
         USER_AGENT,
@@ -391,6 +479,9 @@ fn call_chat_api(
         MAX_RESPONSE_BYTES,
         TIMEOUT_MS,
     )?;
+    if !(200..300).contains(&status) {
+        return Err(extract_api_error_message(status, &raw));
+    }
     let parsed: ChatResponse =
         serde_json::from_str(&raw).map_err(|_| tr("Respuesta JSON no reconocida del modelo IA").to_string())?;
     let content = parsed
@@ -402,6 +493,27 @@ fn call_chat_api(
         return Err(tr("El modelo IA devolvió una respuesta vacía").to_string());
     }
     Ok(content)
+}
+
+/// Fetches the provider's available models from `/models` (OpenAI, OpenRouter, Gemini,
+/// LM Studio, Ollama `/v1/models`).
+pub fn fetch_available_models(cfg: &LlmConfig) -> Result<Vec<String>, String> {
+    let url = models_endpoint_from_chat_url(&cfg.endpoint_url)?;
+    let (status, raw) = get_json_with_auth(
+        &url,
+        (!cfg.api_key.trim().is_empty()).then_some(cfg.api_key.as_str()),
+        USER_AGENT,
+        MAX_RESPONSE_BYTES,
+        TIMEOUT_MS,
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(extract_api_error_message(status, &raw));
+    }
+    let mut models = parse_models_list_json(&raw);
+    if url.contains("openrouter.ai") && !models.iter().any(|m| m == "openrouter/free") {
+        models.insert(0, "openrouter/free".to_string());
+    }
+    Ok(models)
 }
 
 /// Synchronous connection check used by the "Probar conexión" button in Chibi Studio.
@@ -419,6 +531,59 @@ pub fn test_connection(cfg: &LlmConfig) -> Result<String, String> {
     )?;
     let (reply, _) = split_reply_and_memory(&raw);
     Ok(reply)
+}
+
+/// Combined provider probe: fetches the available models list AND verifies live chat connectivity,
+/// returning a clear connected/error status plus whatever models were discovered.
+pub fn probe_provider(cfg: &LlmConfig) -> LlmProbeResult {
+    let (models, models_error) = match fetch_available_models(cfg) {
+        Ok(m) => (m, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let preset_needs_key = LLM_PRESETS
+        .iter()
+        .find(|p| p.endpoint_url.eq_ignore_ascii_case(cfg.endpoint_url.trim()))
+        .map(|p| p.requires_api_key)
+        .unwrap_or(false);
+    if preset_needs_key && cfg.api_key.trim().is_empty() {
+        return LlmProbeResult {
+            connected: false,
+            status_text: tr("Falta ingresar tu API Key para conectar con este proveedor").to_string(),
+            models,
+            models_error,
+        };
+    }
+    // If the current model is blank or placeholder on local server, try the first discovered model
+    let mut test_cfg = cfg.clone();
+    if (test_cfg.model.trim().is_empty() || test_cfg.model.trim() == "local-model")
+        && !models.is_empty()
+    {
+        test_cfg.model = models[0].clone();
+    }
+    match test_connection(&test_cfg) {
+        Ok(reply) => {
+            let status_text = if models.is_empty() {
+                trf("Conectado correctamente: «{0}»", &[&reply])
+            } else {
+                trf(
+                    "Conectado correctamente ({0} modelos): «{1}»",
+                    &[&models.len(), &reply],
+                )
+            };
+            LlmProbeResult {
+                connected: true,
+                status_text,
+                models,
+                models_error,
+            }
+        }
+        Err(err) => LlmProbeResult {
+            connected: false,
+            status_text: err,
+            models,
+            models_error,
+        },
+    }
 }
 
 /// Non-blocking companion-side LLM bridge. Spawns a short-lived worker only when requested
@@ -632,5 +797,52 @@ mod tests {
         let before = mem.facts.clone();
         mem.add_fact("hecho importante #19");
         assert_eq!(mem.facts, before);
+    }
+
+    #[test]
+    fn derives_models_endpoint_from_chat_completions_url() {
+        assert_eq!(
+            models_endpoint_from_chat_url("https://openrouter.ai/api/v1/chat/completions").unwrap(),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            models_endpoint_from_chat_url(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            )
+            .unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+        assert_eq!(
+            models_endpoint_from_chat_url("http://localhost:11434/v1").unwrap(),
+            "http://localhost:11434/v1/models"
+        );
+        assert_eq!(
+            models_endpoint_from_chat_url("http://127.0.0.1:1234/v1/chat/completions").unwrap(),
+            "http://127.0.0.1:1234/v1/models"
+        );
+    }
+
+    #[test]
+    fn parses_openai_gemini_and_ollama_model_lists() {
+        let openai = r#"{"data":[{"id":"models/gemini-2.5-flash"},{"id":"openrouter/free"},{"id":"gpt-4o-mini"},{"id":"gpt-4o-mini"}]}"#;
+        let list = parse_models_list_json(openai);
+        assert_eq!(list[0], "openrouter/free");
+        assert!(list.contains(&"gemini-2.5-flash".to_string()));
+        assert!(list.contains(&"gpt-4o-mini".to_string()));
+        assert_eq!(list.len(), 3);
+
+        let ollama = r#"{"models":[{"name":"llama3.2:latest"},{"name":"qwen2.5:7b"}]}"#;
+        let olist = parse_models_list_json(ollama);
+        assert_eq!(olist, vec!["llama3.2:latest", "qwen2.5:7b"]);
+    }
+
+    #[test]
+    fn extracts_readable_provider_error_details() {
+        let json = r#"{"error":{"message":"Invalid API key provided","type":"invalid_request_error"}}"#;
+        let msg = extract_api_error_message(401, json);
+        assert!(msg.contains("401") && msg.contains("Invalid API key provided"));
+
+        let plain = extract_api_error_message(503, "");
+        assert!(plain.contains("503"));
     }
 }

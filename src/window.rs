@@ -137,6 +137,8 @@ const CMD_SOUND_VOL_40: u32 = 612;
 const CMD_SOUND_VOL_75: u32 = 613;
 const CMD_SOUND_VOL_100: u32 = 614;
 const CMD_PEER_COME_HERE: u32 = 620;
+const CMD_LOCAL_MAKE_PRIMARY: u32 = 621;
+const CMD_LOCAL_REMOVE_EXTRA: u32 = 622;
 const CMD_PACE_BASE: u32 = 650;
 const CMD_PLUGIN_BASE: u32 = 700;
 
@@ -605,17 +607,21 @@ unsafe fn on_tick() {
             rt.link
                 .maybe_publish_presence(act_label, &rt.character.id, state_key);
 
-            // Private chibi view-only RAM preview: respond to friend requests & stream new poses once.
+            // Private chibi view-only RAM preview: respond to friend requests & stream new poses.
             if rt.link.is_connected() && rt.model.settings.chibi_link.share_private_preview {
+                rt.link.set_share_private_preview(true);
                 if rt.shared_preview_char.as_deref() != Some(rt.character.id.as_str()) {
                     rt.shared_preview_char = None;
+                    rt.shared_preview_poses.clear();
+                }
+                if rt.link.take_peer_just_joined() {
                     rt.shared_preview_poses.clear();
                 }
                 while let Some(req) = rt.link.pop_preview_request() {
                     if req.char_id.eq_ignore_ascii_case(&rt.character.id) {
                         rt.shared_preview_char = Some(rt.character.id.clone());
                         if let Some(key) = SpriteKey::from_name(&req.pose_key) {
-                            if let Some(png) = rt.character.encode_pose_preview_png(key, 144) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     &req.pose_key,
@@ -629,7 +635,7 @@ unsafe fn on_tick() {
                 if rt.shared_preview_char.as_deref() == Some(rt.character.id.as_str()) {
                     if let Some(cur_key) = SpriteKey::from_name(state_key) {
                         if rt.shared_preview_poses.insert(cur_key) {
-                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 144) {
+                            if let Some(png) = rt.character.encode_pose_preview_png(cur_key, 128) {
                                 rt.link.send_private_pose_preview(
                                     &rt.character.id,
                                     state_key,
@@ -640,6 +646,7 @@ unsafe fn on_tick() {
                     }
                 }
             } else {
+                rt.link.set_share_private_preview(false);
                 while rt.link.pop_preview_request().is_some() {}
             }
             if let Some(fb) = rt.link.pop_tx_feedback() {
@@ -678,9 +685,14 @@ unsafe fn on_tick() {
                 }
                 rt.model.settings.save();
             }
+            let merged_peers = crate::peer_chibi::merge_local_and_online_peers(
+                &rt.model.settings,
+                &rt.available_characters,
+                &active_peers,
+            );
             rt.peers.sync(
                 rt.link.is_connected(),
-                &active_peers,
+                &merged_peers,
                 rt.model.settings.size,
                 rt.model.pos_x,
                 rt.model.window_width(),
@@ -877,6 +889,12 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
     );
     if rt.model.adopt_studio_settings(&fresh) {
         rt.link.reconfigure(rt.model.settings.chibi_link.clone());
+    } else {
+        let share_priv = rt.model.settings.chibi_link.share_private_preview;
+        if share_priv != rt.link.share_private_preview_enabled() {
+            rt.link.set_share_private_preview(share_priv);
+            rt.shared_preview_poses.clear();
+        }
     }
     if rt.model.settings.size != prev_size {
         let area = current_work_area(&rt.model);
@@ -1722,6 +1740,39 @@ unsafe fn handle_menu_command(cmd: u32) {
                 }
                 return;
             }
+            if cmd == CMD_LOCAL_MAKE_PRIMARY {
+                if let Some(cid) = crate::peer_chibi::local_companion_char_id(&rt.peer_menu_sid) {
+                    let cid = cid.to_string();
+                    rt.model.settings.set_primary_character(&cid);
+                    rt.model.settings.save();
+                    if let Some(entry) = rt
+                        .available_characters
+                        .iter()
+                        .find(|c| c.id.eq_ignore_ascii_case(&cid))
+                        .cloned()
+                    {
+                        if let Some(loaded) = load_for_settings(&entry, &rt.model.settings) {
+                            rt.character = loaded;
+                            rt.shared_preview_char = None;
+                            rt.shared_preview_poses.clear();
+                            rt.model.show_important_bubble(
+                                &trf("{0} ahora es tu Chibi Principal ★", &[&rt.character.manifest.name]),
+                                3.5,
+                                ParticleKind::Heart,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
+            if cmd == CMD_LOCAL_REMOVE_EXTRA {
+                if let Some(cid) = crate::peer_chibi::local_companion_char_id(&rt.peer_menu_sid) {
+                    let cid = cid.to_string();
+                    let _ = rt.model.settings.toggle_extra_character(&cid);
+                    rt.model.settings.save();
+                }
+                return;
+            }
 
             let plugin_idx = cmd.wrapping_sub(CMD_PLUGIN_BASE) as usize;
             if let Some(plugin_cmd) = rt.model.plugins.menu_commands().get(plugin_idx).cloned() {
@@ -2342,8 +2393,17 @@ unsafe extern "system" fn peer_wnd_proc(
         }
         WM_LBUTTONDBLCLK => {
             let _ = ReleaseCapture();
-            with_peer(hwnd, |rt, i| rt.peers.slots[i].view.dragging = false);
-            handle_menu_command(CMD_LINK_SEND_MSG);
+            let mut is_local = false;
+            with_peer(hwnd, |rt, i| {
+                rt.peers.slots[i].view.dragging = false;
+                if crate::peer_chibi::is_local_companion_sid(&rt.peers.slots[i].model.sid) {
+                    is_local = true;
+                    rt.peers.slots[i].model.on_click();
+                }
+            });
+            if !is_local {
+                handle_menu_command(CMD_LINK_SEND_MSG);
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -2359,23 +2419,39 @@ unsafe extern "system" fn peer_wnd_proc(
                     ),
                     friend.name.clone(),
                     friend.activity_label.clone(),
+                    crate::peer_chibi::is_local_companion_sid(&friend.sid),
                 ));
             });
-            if let Some((pal, name, act)) = snap {
+            if let Some((pal, name, act, is_local)) = snap {
                 let mb = ThemedMenuBuilder::begin(pal);
                 let menu = mb.create_submenu();
-                let header = format!("{name}: {}", tr(&act));
-                mb.add_header(menu, CMD_LINK_CHECK_PEER, &header, Some([52, 211, 153]));
-                mb.add_separator(menu);
-                mb.add_item(
-                    menu,
-                    CMD_LINK_SEND_MSG,
-                    &trf("Responder a {0}...", &[&name]),
-                    false,
-                );
-                mb.add_item(menu, CMD_PEER_COME_HERE, tr("Traer junto a mi chibi"), false);
-                mb.add_separator(menu);
-                mb.add_item(menu, CMD_LINK_DISCONNECT, tr("Desconectar Chibi Link"), false);
+                if is_local {
+                    let header = trf("{0} (Multi-Chibi)", &[&name]);
+                    mb.add_header(menu, CMD_LINK_CHECK_PEER, &header, Some(pal.accent));
+                    mb.add_separator(menu);
+                    mb.add_item(
+                        menu,
+                        CMD_LOCAL_MAKE_PRIMARY,
+                        tr("Hacer Chibi Principal ★"),
+                        false,
+                    );
+                    mb.add_item(menu, CMD_PEER_COME_HERE, tr("Traer junto a mi chibi"), false);
+                    mb.add_separator(menu);
+                    mb.add_item(menu, CMD_LOCAL_REMOVE_EXTRA, tr("Quitar de pantalla"), false);
+                } else {
+                    let header = format!("{name}: {}", tr(&act));
+                    mb.add_header(menu, CMD_LINK_CHECK_PEER, &header, Some([52, 211, 153]));
+                    mb.add_separator(menu);
+                    mb.add_item(
+                        menu,
+                        CMD_LINK_SEND_MSG,
+                        &trf("Responder a {0}...", &[&name]),
+                        false,
+                    );
+                    mb.add_item(menu, CMD_PEER_COME_HERE, tr("Traer junto a mi chibi"), false);
+                    mb.add_separator(menu);
+                    mb.add_item(menu, CMD_LINK_DISCONNECT, tr("Desconectar Chibi Link"), false);
+                }
 
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);

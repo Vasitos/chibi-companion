@@ -71,6 +71,36 @@ impl Gallery {
         });
         ui.add_space(10.0);
 
+        let extras = cx.settings.effective_extra_characters();
+        if !extras.is_empty() {
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    badge(ui, tr("Multi-Chibi"), color(p.accent));
+                    let primary_name = self
+                        .cards
+                        .iter()
+                        .find(|c| c.entry.id == cx.settings.active_character)
+                        .map(|c| c.manifest.name.as_str())
+                        .unwrap_or(&cx.settings.active_character);
+                    ui.label(
+                        RichText::new(trf(
+                            "Principal (Chibi Link): ★ {0} · +{1} extra en pantalla",
+                            &[&primary_name, &extras.len()],
+                        ))
+                        .small()
+                        .color(color(p.text)),
+                    );
+                    if ui.small_button(tr("Quitar extras")).clicked() {
+                        if cx.update_settings(|s| s.extra_characters.clear()) {
+                            cx.toast(tr("Solo queda el Chibi Principal en pantalla"));
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        }
+
         if self.cards.is_empty() {
             card(&p).show(ui, |ui| {
                 ui.label(tr("Todavía no hay personajes."));
@@ -315,10 +345,19 @@ impl Card {
                     .paint_at(ui, rect);
             }
         });
-        ui.horizontal(|ui| {
+        let is_extra = !active
+            && cx
+                .settings
+                .effective_extra_characters()
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&self.entry.id));
+        ui.horizontal_wrapped(|ui| {
             ui.add(egui::Label::new(RichText::new(&self.manifest.name).size(16.5).strong()).truncate());
             if active {
-                badge(ui, tr("Activo"), success(&p));
+                badge(ui, tr("★ Principal"), success(&p))
+                    .on_hover_text(tr("Chibi principal: representa tu personaje en Chibi Link online"));
+            } else if is_extra {
+                badge(ui, tr("En pantalla"), color(p.accent));
             }
         });
         let author = trf(
@@ -379,9 +418,33 @@ impl Card {
                     cx.launch_companion();
                 }
             } else {
-                let button = ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, tr("Activar")));
+                let button =
+                    ui.add_enabled_ui(!cx.is_busy(), |ui| primary(ui, &p, tr("Principal")));
                 child_hovered |= button.inner.hovered();
                 chosen |= button.inner.clicked();
+
+                let extra_lbl = if is_extra {
+                    tr("✓ En pantalla")
+                } else {
+                    tr("+ En pantalla")
+                };
+                let extra_btn = ui
+                    .add_enabled(!cx.is_busy(), egui::Button::new(extra_lbl))
+                    .on_hover_text(tr("Mostrar u ocultar este personaje junto a tu Chibi Principal"));
+                child_hovered |= extra_btn.hovered();
+                if extra_btn.clicked() {
+                    let id = self.entry.id.clone();
+                    let name = self.manifest.name.clone();
+                    let mut outcome: Result<bool, &'static str> = Ok(false);
+                    cx.update_settings(|s| {
+                        outcome = s.toggle_extra_character(&id);
+                    });
+                    match outcome {
+                        Ok(true) => cx.toast(trf("«{0}» añadido a la pantalla", &[&name])),
+                        Ok(false) => cx.toast(trf("«{0}» quitado de la pantalla", &[&name])),
+                        Err(e) => cx.error(e),
+                    }
+                }
             }
             if chosen {
                 cx.activate(&self.entry.id, &self.manifest.name);
