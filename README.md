@@ -1,215 +1,146 @@
-# Chibi Companion ✨ (Cross-Platform Rust Desktop Companion)
+<div align="center">
 
-Una compañera de escritorio ligera y nativa para **Windows y Linux (Ubuntu, Fedora y Arch Linux)** *(compilable también en macOS)*, escrita **100% en Rust** con **Chibi Studio**, soporte para **personajes personalizados (`.chibipack`)**, transparencia real de 32 bits, animaciones fluidas con FPS adaptativo y detección inteligente de música, juegos y actividad.
+<img src="assets/app-icon.png" width="96" alt="Chibi Companion icon">
 
-🌐 **Página web oficial y descargas directas:** **[vasitos.github.io/chibi-companion](https://vasitos.github.io/chibi-companion/)** *(ES / EN / 日本語)*
+# Chibi Companion
 
-[![Website](https://img.shields.io/badge/web-vasitos.github.io%2Fchibi--companion-ff6b9d)](https://vasitos.github.io/chibi-companion/)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue)](#inicio-rápido-e-instalación)
-[![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](#compilar-desde-código-fuente)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+**A chibi that lives on your desktop and keeps up with what you do.**
 
----
+[![Version](https://img.shields.io/github/v/release/Vasitos/chibi-companion?label=version&color=ef7fb0)](https://github.com/Vasitos/chibi-companion/releases/latest)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-b98cf0)](#download)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-ffc46b)](#build-from-source)
+[![License: MIT](https://img.shields.io/badge/license-MIT-7fd4b4)](LICENSE)
 
-## En acción (renderizado directo del motor)
+**English** · [Español](README.es.md)
 
-| DRX Akali (Elite) — Showcase | Física elástica e interacciones | Modo Estudio y paletas de color |
-| :---: | :---: | :---: |
-| ![DRX Akali Elite Showcase](assets/demos/drx-akali-showcase.gif) | ![Física e interacciones](assets/demos/interactions-physics.gif) | ![Modo Estudio y temas](assets/demos/study-and-themes.gif) |
-| Saludo, parpadeo, alegría, guiño, carrera ninja, pausa de té y siesta | Caminata, arrastre con péndulo, caída con rebote elástico y headpat | Pomodoro, Cronómetro y temas Midnight, Sakura y Océano |
+[Website](https://vasitos.github.io/chibi-companion/) · [Downloads](https://github.com/Vasitos/chibi-companion/releases/latest) · [Report a bug](https://github.com/Vasitos/chibi-companion/issues/new)
 
----
+</div>
 
-## 4 personajes incluidos
+Chibi Companion is a free, native app for Windows and Linux. Your character walks along the taskbar, reacts to your music, games and videos, and keeps you company while you study. It is written in Rust, with no Electron.
 
-Todos los packs se pueden cambiar en caliente desde el menú clic derecho sin reiniciar la app:
+<div align="center">
+<img src="assets/demos/kiku-hero-en.webp" width="960" alt="Kiku runs onto the desktop, waves, studies with a laptop, dances to music, plays with a controller and eats popcorn">
+</div>
 
-| ID | Personaje | Sprites | Descripción |
-| --- | --- | :---: | --- |
-| `rias` | **Rias** | **27 expresivos** | Cobertura casi completa del estándar: timidez, puchero, enfado, té, galletas, carrera, caída, música, estudio, espía y modo gamer |
-| `reizon` | **Reizon** | **9** | Lobo chibi gris plateado con mechón morado, rayas azules y espíritu gamer |
-| `mochi-cat` | **Mochi Cat** | **15** | Gatito chibi suave con sudadera oscura, audífonos, palomitas y cuaderno de estudio |
-| `sunny-star` | **Sunny Star** | **15** | Estrellita chibi alegre con audífonos, palomitas y cuaderno de estudio |
+<table>
+<tr>
+<td width="33%"><img src="assets/demos/kiku-physics.webp" alt="Kiku is lifted with the mouse, falls, lands annoyed and blushes when petted"></td>
+<td width="33%"><img src="assets/demos/kiku-focus-en.webp" alt="Kiku works on a laptop under a focus timer and celebrates when the break starts"></td>
+<td width="33%"><img src="assets/demos/kiku-link.webp" alt="Kiku plays catch with Reizon, the chibi of a linked friend"></td>
+</tr>
+<tr>
+<td align="center"><b>Lift, drop and pet</b><br>She swings, falls, and has opinions about it.</td>
+<td align="center"><b>Study together</b><br>Pomodoro, timer and stopwatch, with Do Not Disturb.</td>
+<td align="center"><b>Play with friends</b><br>Their chibi visits your screen, and yours visits theirs.</td>
+</tr>
+</table>
 
-**DRX Akali (Elite)**, Kiku y Endercito se instalan gratis desde **Extensiones** en Chibi Studio.
+<sub>Kiku's frames come from the app's own engine. The desktop and the windows around her are drawn for the demo, and the Pomodoro is sped up. Her lines are in Spanish, and you can rewrite them in the editor.</sub>
 
----
+## Download
 
-## Chibi Studio
+Get the latest version from [**Releases**](https://github.com/Vasitos/chibi-companion/releases/latest).
 
-Al abrir `ChibiCompanion` aparecen tu chibi y Chibi Studio, la ventana para gestionar tus personajes. Si la cierras, vuelve desde la bandeja o con clic derecho en el chibi (**Abrir Chibi Studio**).
-
-| Comando | Qué abre |
-| --- | --- |
-| `ChibiCompanion` o `--studio` | Chibi Studio, la bandeja y tu chibi |
-| `ChibiCompanion archivo.chibipack` | Lo mismo, e importa ese personaje |
-| `ChibiCompanion --companion` | Solo el chibi, sin interfaz gráfica adicional (es lo que usa el inicio automático) |
-
-Con `--character <id>` eliges el personaje activo en cualquiera de ellos.
-
-- **Galería**: **Activar** pone al personaje en pantalla al momento, en lugar del que hubiera. También edita, importa y exporta.
-- **Editor**: vista previa animada, datos, frases, imágenes por pose y animaciones de varios cuadros (`[animations]`).
-- **Creador**: convierte una carpeta de dibujos (`idle.png`, `wave.png`, `dance_1.png`…) en un personaje, con limpieza opcional de fondos blancos.
-- **Rendimiento** muestra cada dos segundos la RAM residente y la CPU de la mascota, Studio y el total. Compara los seis modos, ajusta los límites y pulsa **Guardar configuración**.
-- **Ajustes** incluye los idiomas, las seis paletas de color, el ritmo de acciones, los sonidos y las actualizaciones.
-- **Bandeja del sistema**. Al cerrar Studio se libera la memoria de su ventana. La mascota conserva la bandeja en escritorios compatibles y permite reabrir Studio desde su menú. Usa **Salir completamente** para cerrar ambos.
-
-### Compartir personajes (`.chibipack`)
-Un `.chibipack` es un ZIP con `pack_meta.json`, `character.toml`, `sprites/` y, opcionalmente, `icon.png` (máximo 192 entradas y 64 MiB). Al importarlo se comprueban las rutas, las imágenes y la firma SHA-256. Nunca reemplaza un personaje existente: si el id ya está en uso, se instala con otro número.
-
-### Perfiles de rendimiento
-
-| Perfil | FPS activo / reposo / siesta | Sprites | Caché | Partículas y animaciones | Actividad |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **Eco** | 30 / 12 / 8 | 256 px | 4 | No | 3 s |
-| **Balanceado** *(por defecto)* | 60 / 20 / 15 | 512 px | 8 | Sí | 1,2 s |
-| **Fluido** | 60 / 30 / 15 | 512 px | 12 | Sí | 0,8 s |
-
-### Actualizaciones
-La app consulta GitHub Releases al iniciar y cada 6 horas (configurable o desactivable). Avisa el chibi si está en pantalla; si no, una notificación del sistema. De fábrica, la nueva versión se descarga y verifica en segundo plano y se usa la próxima vez que abras la app; puedes desactivarlo en **Ajustes → Actualizaciones**. **Actualizar ahora** descarga la versión, verifica su SHA-256 con `SHA256SUMS.txt`, reemplaza el ejecutable y reinicia la app, sin tocar personajes ni ajustes. Las instalaciones con `.deb`, `.rpm` o `pacman` se actualizan con el gestor de paquetes.
-
-Los personajes de Extensiones se revisan en ese mismo momento y se actualizan solos, salvo los que editaste; se apaga en el mismo sitio. En **Extensiones → Otra versión** puedes volver a una versión anterior: el personaje se queda ahí hasta que pulses **Actualizar**.
-
----
-
-## Optimización de recursos (benchmarks reales `--release`)
-
-En Rendimiento, **Optimizado** mantiene las animaciones con sprites de hasta 224 px. **Ultra Eco** limita los sprites a 192 px y conserva hasta tres poses además de la de reposo. Puede perder nitidez con personajes grandes. Consulta [cómo medir la RAM en Windows](docs/WINDOWS_RAM.md).
-
-Chibi Companion está construido directamente sobre Win32 `UpdateLayeredWindow` / `winit` + `softbuffer`, `tiny-skia` y `ab_glyph` — sin Electron ni runtimes externos. Valores medidos con `cargo run --release --example render_demos` frente a la línea base analítica eager (`54 × 512×512 RGBA = 54.00 MiB`; ver metodología completa en [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)):
-
-| Optimización | Antes / Línea base | Después (medido en `--release`) | Impacto |
-| --- | --- | --- | --- |
-| **RAM de sprites al inicio** *(caché LRU lazy + escalado adaptativo)* | `54.00 MiB` *(fórmula eager `54 × 512×512 RGBA`)* | **`0.33 MiB`** (`1` sprite `idle`) | **-99.4%** |
-| **RAM de sprites tras 12 poses** *(tope LRU: `idle` + 8)* | `54.00 MiB` *(fórmula eager)* | **`2.93 MiB`** (`9` sprites máx.) | **-94.6%** |
-| **Latencia de render** *(burbuja + HUD Pomodoro, `347×323`)* | `740.2 µs/frame` (fría) | **`645.0 µs/frame`** *(caché de glyphs)* | **1.15× más rápido** |
-| **FPS adaptativo** *(calma/estudio / siesta / oculta; música/gaming/acción a 60 FPS)* | `60 FPS` constantes (`16 ms`) | **`~20 FPS`** (`50 ms`) / **`~15 FPS`** (`66 ms`) / **`0 FPS`** (`250 ms` lógico) | **-66.7% a -100% redibujos** |
-| **Hilos de fondo** *(`music`, `calendar`, `chibi_link`)* | `thread::sleep(120–400 ms)` | `Condvar::wait_timeout_while` | **0 wakeups en reposo, cierre `< 200 ms`** |
-
----
-
-## Características principales
-
-- **Personajes 100% personalizables**: agrega cualquier personaje en `characters/<nombre>/` con su propio `character.toml`, frases y sprites PNG, y cámbialo en caliente sin reiniciar.
-- **Detección inteligente de actividad**:
-  - **Modo Gamer 🎮**: detecta juegos conocidos y juegos en pantalla completa Direct3D (100% pasivo y seguro con anti-cheats) para ponerse audífonos y control.
-  - **Música 🎧**: detecta apps dedicadas (YouTube Music / `ytm-rs`, Spotify, Apple Music, Tidal, Deezer, etc.) y pestañas musicales en navegador.
-  - **Series, videos y WhatsApp 🍿**: si estás viendo videos, series o estados, se sienta a comer palomitas contigo sin activar el modo música.
-  - **Chats 👀**: en WhatsApp, Discord o Telegram se asoma espiando (`peek.png`); si le haces clic mientras espía, se sobresalta.
-  - **Trabajo y estudio 📖**: al detectar editores de código, documentos o PDFs alterna poses de estudio y curiosidad.
-- **Modo Estudio, Reloj y No Molestar automático (Pomodoro + Temporizador + Cronómetro) 🍅🔕⏳⏱**: activa automáticamente el Modo No Molestar del sistema sin permisos de administrador y restaura tu configuración exacta al terminar, descansar o cerrar la app.
-- **6 paletas de color modernas 🎨**: *Oscuro Midnight, Claro Porcelana, Sakura, Lavanda, Menta Matcha y Océano*, aplicadas a menús contextuales, diálogos nativos con esquinas redondeadas, burbujas y HUD.
-- **Calendario universal (`.ics`) 📅**: asistente para Google Calendar, Outlook, iCloud, Nextcloud y Proton (`https://` / `webcal://`), archivos `.ics` locales y fechas importantes manuales. Solo lectura y con protección anti-SSRF.
-- **Chibi Link — Conexión entre PCs y mensajes privados 🌐🔐**: enlaza PCs gratis, sin cuentas y sin abrir puertos, con cifrado extremo a extremo **`ChaCha20-Poly1305`**, código aleatorio de 160 bits y protección anti-replay.
-- **Física elástica e interactiva**: caminata autónoma sobre la barra de tareas, parpadeo natural, salto feliz al hacer clic, bailecito con doble clic, corazones al acariciar su cabeza y efecto péndulo con gravedad al arrastrarla.
-- **Limpiador de sprites integrado**: convierte dibujos con fondo blanco en sprites `512×512` transparentes y alineados con `--prepare-sprites`.
-
----
-
-## Documentación
-
-| Guía | Contenido |
-| --- | --- |
-| [**Funcionalidades (`docs/FEATURES.md`)**](docs/FEATURES.md) | Detección de actividad, Modo Estudio + No Molestar, 6 temas, Calendario `.ics` y Chibi Link E2EE |
-| [**Rendimiento (`docs/PERFORMANCE.md`)**](docs/PERFORMANCE.md) | Detalle de la caché LRU, volteo por `Transform`, FPS adaptativo, caché de glyphs, `Condvar` y cómo reproducir el benchmark |
-| [**Creación de personajes (`docs/CHARACTER_CREATION.md`)**](docs/CHARACTER_CREATION.md) | Cómo crear packs, configurar `character.toml`, usar `--prepare-sprites` y consejos de consistencia |
-| [**Arquitectura (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) | Mapa de módulos, `CompanionModel`, pipeline `Renderer`, backends Win32 vs `winit`+`softbuffer` e hilos de fondo |
-| [**Estándar de sprites (`SPRITE_STANDARD.md`)**](SPRITE_STANDARD.md) | Referencia oficial de los 28 estados estándar, alias y cadenas de fallback automático |
-
----
-
-## Inicio rápido e instalación
-
-Descarga el paquete correspondiente desde [**Releases**](https://github.com/Vasitos/chibi-companion/releases):
-
-| Plataforma | Archivo de Release | Instalación |
+| System | File | How to install |
 | --- | --- | --- |
-| **Windows (x86_64)** | `ChibiCompanion-Setup-vX.Y.Z-windows-x86_64.exe` | Abrir el instalador (no pide permisos de administrador). También hay un `.exe` suelto y un `.zip` portable |
-| **macOS (Apple Silicon & Intel)** | `ChibiCompanion-vX.Y.Z-macos-universal.dmg` | Arrastrar `ChibiCompanion.app` a Aplicaciones. También hay un `.zip` |
-| **Ubuntu / Debian** | `chibi-companion_X.Y.Z_ubuntu_amd64.deb` | `sudo apt install ./chibi-companion_*_ubuntu_amd64.deb` |
-| **Fedora** | `chibi-companion-X.Y.Z-1.fedora.x86_64.rpm` | `sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm` |
-| **Arch Linux** | `chibi-companion-X.Y.Z-1-arch-x86_64.pkg.tar.zst` | `sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst` |
+| **Windows** | `ChibiCompanion-Setup-…-windows-x86_64.exe` | Open it. It does not ask for administrator rights. |
+| **Windows portable** | `ChibiCompanion-Portable-…-windows-x86_64.exe` | A single file that runs without installing. |
+| **Ubuntu / Debian** | `chibi-companion_…_ubuntu_amd64.deb` | `sudo apt install ./chibi-companion_*_ubuntu_amd64.deb` |
+| **Arch Linux** | `chibi-companion-…-arch-x86_64.pkg.tar.zst` | `sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst` |
 
-> También se publican archivos portables `.tar.gz` para las 3 distros Linux y `SHA256SUMS.txt` para verificación de integridad.
+There are also `.tar.gz` and `.zip` archives, and `SHA256SUMS.txt` to check your download. Fedora and macOS packages are paused for now, but you can [build the app](#build-from-source) there.
 
-### Compilar desde código fuente
-Requiere [Rust](https://rustup.rs/) (en Linux también `pkg-config`, X11/XCB, Wayland y `libxkbcommon`):
+## Make it yours
+
+<div align="center">
+<img src="assets/demos/kiku-studio-en.webp" width="960" alt="In Chibi Studio, Kiku changes to her Casual Tokio outfit and the app switches to the Cozy Café theme">
+</div>
+
+**Chibi Studio** is the window where you manage everything:
+
+- **Gallery:** choose your main chibi, change her outfit and keep up to four more on screen.
+- **Extensions:** install free characters, themes, sound packs and plugins.
+- **Editor:** rewrite phrases, replace poses and add animations.
+- **Create character:** turn a folder of drawings into a character, and clean up white backgrounds.
+- **Performance:** see the RAM and CPU in use and choose between six modes.
+
+### Characters
+
+| Included | Sprites | |
+| --- | :---: | --- |
+| **Rias** | 27 | Shy, pouty, angry, sipping tea or gaming |
+| **Reizon** | 28 | Silver wolf with a purple tuft and a gamer spirit |
+| **Mochi Cat** | 15 | Soft kitten with a dark hoodie |
+| **Sunny Star** | 15 | Cheerful little star |
+
+**Kiku**, the elf in the demos, is a free download in **Extensions**, along with DRX Akali and Endercito.
+
+You can export any character as a `.chibipack` file and send it to a friend. The app checks the images, the paths and the SHA-256 of each pack, and never replaces a character you already have.
+
+## What she does
+
+- **Notices what you are doing.** Headphones for your music, a controller for your games, popcorn for your videos and a laptop when you open documents or code. In your chats, she peeks.
+- **Helps you focus.** Study mode turns on Do Not Disturb and restores your settings when you finish.
+- **Remembers your dates.** Read-only reminders from Google Calendar, Outlook, iCloud, Nextcloud, Proton or any `.ics` file.
+- **Connects PCs with Chibi Link.** Up to four friends, with no accounts and no open ports. Messages use end-to-end encryption (`ChaCha20-Poly1305`). Your chibis play catch, tag, and rock paper scissors.
+- **Talks through AI, if you want.** Connect Ollama, LM Studio or any OpenAI-compatible service. The app works without it.
+- **Stays up to date.** The app downloads and verifies new versions and uses them the next time it starts. You can turn this off. With `.deb` and `pacman`, you update through your package manager.
+
+The app speaks English, Spanish and Japanese.
+
+## Controls
+
+| Action | Result |
+| --- | --- |
+| **Click** | A happy gesture. In study mode, pauses or resumes the clock. |
+| **Double click** | A little dance. In study mode, switches between Pomodoro, timer and stopwatch. |
+| **Pet her head** | Hearts, a shy pose, or waking up from a nap. |
+| **Drag and drop** | She swings, falls and bounces. |
+| **Right click** | The full menu. |
+
+## Light on your PC
+
+The engine loads only the poses it needs and slows down when nothing is moving.
+
+| Mode | FPS active / idle / asleep | Sprites | Poses in memory |
+| --- | :---: | :---: | :---: |
+| **Eco, no particles or animations** | 30 / 12 / 8 | 256 px | 4 |
+| **Balanced (default)** | 60 / 20 / 15 | 512 px | 8 |
+| **Smooth** | 60 / 30 / 15 | 512 px | 12 |
+
+There are lighter modes too. The measurements and how to repeat them are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Spanish).
+
+## Build from source
+
+You need [Rust](https://rustup.rs/). On Linux, also `pkg-config`, X11/XCB, Wayland and `libxkbcommon`.
 
 ```bash
 cargo build --release
+cargo test
 ```
 
-### Releases automáticos con Rollback (GitHub Actions)
-El workflow `.github/workflows/release.yml` genera un tag SemVer + Release multiplataforma (Windows (instalador y portable), macOS Universal2 `.dmg`, Ubuntu `.deb`, Fedora `.rpm` y Arch `.pkg.tar.zst`).
-- Ejecútalo desde **Actions → Release (Windows, macOS & Linux) → Run workflow** indicando la versión (por ejemplo `v3.6.0`), o haciendo `git push origin v3.6.0`.
-- **Soporte de rollback automático**: si cualquiera de los 5 builds, pruebas, verificación de artefactos o publicación falla (o se cancela), el job `rollback` elimina automáticamente el **Draft Release** y el **tag Git** creados para evitar tags o versiones huérfanas. Las releases ya publicadas previamente están protegidas y nunca se modifican ni borran.
-
----
-
-## Controles
-
-| Acción | Resultado |
+| Command | What it opens |
 | --- | --- |
-| **Clic izquierdo** | Gesto alegre con partículas (en modo estudio/reloj: pausa o reanuda el Pomodoro, Temporizador o Cronómetro) |
-| **Doble clic izquierdo** | Bailecito con notas musicales (en modo estudio/reloj: alterna Pomodoro → Temporizador → Cronómetro) |
-| **Acariciar la cabeza** | Lanza corazones / pose tímida / despierta de la siesta |
-| **Arrastrar y soltar** | Efecto péndulo sorprendida y caída con rebote elástico |
-| **Clic derecho** | Menú completo: cambiar personaje, gestos, estudio/reloj, temas, calendario, Chibi Link, tamaño, gravedad y cerrar |
+| `ChibiCompanion` or `--studio` | Chibi Studio, the tray icon and your chibi |
+| `ChibiCompanion file.chibipack` | The same, and imports that character |
+| `ChibiCompanion --companion` | Only the chibi, as when the system starts |
+| `ChibiCompanion --prepare-sprites <in> <out>` | Nothing: cleans and centers a folder of drawings |
 
----
+Add `--character <id>` to choose the character.
 
-## Estructura del repositorio
+## Documentation
 
-```text
-chibi-companion/
-├── .github/workflows/ci.yml           # CI multiplataforma (Windows, macOS, Ubuntu)
-├── .github/workflows/release.yml      # Tag Release multi-OS (Win/Mac/Ubuntu/Fedora/Arch) con rollback
-├── SPRITE_STANDARD.md                 # Guía estándar de los 28 estados y sprites para creadores
-├── assets/
-│   └── demos/                         # GIFs de demostración renderizados desde el motor real
-│       ├── drx-akali-showcase.gif
-│       ├── interactions-physics.gif
-│       └── study-and-themes.gif
-├── docs/
-│   ├── ARCHITECTURE.md                # Arquitectura de módulos, estados, renderizador y backends
-│   ├── CHARACTER_CREATION.md          # Manual para creadores de packs y --prepare-sprites
-│   ├── FEATURES.md                    # Guía detallada de funcionalidades
-│   └── PERFORMANCE.md                 # Optimizaciones y benchmarks reproducibles (--release)
-├── examples/
-│   └── render_demos.rs                # Generador de GIFs de demo + benchmark reproducible
-├── characters/
-│   ├── mochi-cat/                     # Mochi Cat (15 sprites)
-│   ├── reizon/                        # Reizon — lobo chibi (9 sprites)
-│   ├── rias/                          # Rias (27 sprites expresivos)
-│   ├── sunny-star/                    # Sunny Star (15 sprites)
-│   └── _template/                     # Plantilla TOML + sprite_manifest_standard.json
-├── src/
-│   ├── lib.rs                         # Biblioteca central compartida por el binario, tests y ejemplos
-│   ├── main.rs                        # Punto de entrada + comandos CLI (--companion, --studio, --prepare-sprites…)
-│   ├── calendar.rs                    # Monitor universal .ics (Google/Outlook/iCloud) + fechas locales
-│   ├── character.rs                   # Packs dinámicos, caché LRU lazy, escalado adaptativo e ícono de bandeja
-│   ├── studio/                        # Interfaz de Chibi Studio (egui): vistas, tema y bandeja
-│   ├── chibipack.rs                   # Formato .chibipack: exportación e importación validada
-│   ├── process.rs                     # Detección y lanzamiento entre el chibi y Chibi Studio
-│   ├── updater.rs, updater/           # Aviso de versiones nuevas y actualización verificada
-│   ├── chibi_link.rs                  # Conexión entre PCs E2EE (ChaCha20-Poly1305) + mensajes
-│   ├── config.rs                      # Preferencias persistentes multiplataforma (settings.json)
-│   ├── dialogs.rs                     # Diálogos nativos Win32 (Pomodoro, Calendario, Chibi Link)
-│   ├── dnd.rs                         # Modo No Molestar automático y reversible sin admin
-│   ├── http_client.rs                 # Cliente HTTPS (WinHTTP nativo en Windows, rustls en macOS/Linux)
-│   ├── music.rs                       # Detección de música/juegos/actividad (anti-cheat safe)
-│   ├── renderer.rs                    # Renderizado premultiplicado RGBA (tiny-skia + ab_glyph con caché)
-│   ├── sprite_prep.rs                 # Eliminación de fondo blanco y normalización de sprites
-│   ├── startup.rs                     # Autostart nativo (Registry, LaunchAgent, XDG .desktop)
-│   ├── state.rs                       # Máquina de estados, física elástica, Pomodoro/Timer y FPS adaptativo
-│   ├── theme.rs                       # 6 paletas de color unificadas (Dark, Light, Sakura, Lavender, Matcha, Ocean)
-│   ├── themed_menu.rs                 # Menú contextual estilizado (Windows)
-│   ├── window.rs                      # Ventana Win32 transparente, bandeja y menú nativo (Windows)
-│   └── window_unix.rs                 # Ventana transparente winit + softbuffer (macOS & Linux)
-├── Cargo.toml
-├── CONTRIBUTING.md
-└── LICENSE
-```
+These guides are in Spanish.
 
-## Licencia
-Distribuido bajo licencia [MIT](LICENSE). ¡Los Pull Requests y nuevos paquetes de personajes originales son bienvenidos!
+- [Features](docs/FEATURES.md)
+- [Create a character](docs/CHARACTER_CREATION.md) and the [sprite standard](SPRITE_STANDARD.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Performance](docs/PERFORMANCE.md) and [measuring RAM on Windows](docs/WINDOWS_RAM.md)
+- [Contributing](CONTRIBUTING.md)
+
+Extensions live in [Vasitos/chibi-extensions](https://github.com/Vasitos/chibi-extensions).
+
+## License
+
+The code is under the [MIT](LICENSE) license. Characters can have their own: Kiku may only be used inside official Vasitos apps.

@@ -28,6 +28,7 @@
 - `src/updater.rs` + `src/updater/install.rs`: GitHub Releases polling, smart routing (active chibi vs OS notification), and 1-click SHA-256 verified self-updater.
 - `src/extensions.rs`: extension catalogs, verified installs, older versions and character auto-update. It runs on every check of the `UpdateMonitor`, only replaces packs whose `content_hash` was published (never the user's edits) and skips `held_characters`.
 - `docs/web/`: zero-dependency static showcase website (`index.html`, `css/`, `js/{app,chibi,characters,i18n,release,states,toml}.js`, `tests/check.mjs`).
+- `README.md` (English) and `README.es.md`: keep both in step. Their demos are `assets/demos/kiku-*.webp`, with `-en` and `-es` versions when they show app text.
 
 ## Hard Invariants (Do Not Break)
 
