@@ -282,21 +282,49 @@ impl ChibiLink {
             &p,
             tr("Si usas un personaje privado o no publicado, tus amigos podrán verlo en su pantalla cifrado E2EE y solo en memoria RAM: nunca se guarda en disco ni pueden quedárselo."),
         );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            badge(
+                ui,
+                if self.draft.use_custom_relay {
+                    tr("Relay personalizado")
+                } else {
+                    tr("Cloudflare Workers (Por defecto · E2EE)")
+                },
+                if self.draft.use_custom_relay {
+                    color(p.accent)
+                } else {
+                    success(&p)
+                },
+            );
+        });
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
-            text_field(
-                ui,
-                &p,
-                tr("Servidor de retransmisión"),
-                &mut self.draft.relay_url,
+            ui.checkbox(
+                &mut self.draft.use_custom_relay,
+                tr("Usar servidor de retransmisión personalizado (avanzado)"),
             );
-            muted(
-                ui,
-                &p,
-                trf(
-                    "Debe ser el mismo en los dos equipos. Vacío usa {0}",
-                    &[&DEFAULT_RELAY_URL],
-                ),
-            );
+            if self.draft.use_custom_relay {
+                text_field(
+                    ui,
+                    &p,
+                    tr("Servidor de retransmisión"),
+                    &mut self.draft.relay_url,
+                );
+                muted(
+                    ui,
+                    &p,
+                    trf(
+                        "Debe ser el mismo en los dos equipos. Vacío usa {0}",
+                        &[&DEFAULT_RELAY_URL],
+                    ),
+                );
+            } else {
+                muted(
+                    ui,
+                    &p,
+                    tr("Todos los usuarios usan automáticamente el servidor oficial E2EE en Cloudflare Workers (gratis, sin registros ni límites por IP)."),
+                );
+            }
         });
     }
 
@@ -435,6 +463,7 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
         announce_peer_activity: draft.announce_peer_activity,
         mini_games: draft.mini_games,
         share_private_preview: draft.share_private_preview,
+        use_custom_relay: draft.use_custom_relay,
         ..LinkConfig::default()
     };
     let nickname: String = draft.nickname.trim().chars().take(MAX_NICKNAME).collect();
@@ -445,8 +474,10 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
     if enabled || !new.pairing_code.is_empty() {
         derive_topic_and_key(&new.pairing_code)?;
     }
-    if !draft.relay_url.trim().is_empty() {
+    if draft.use_custom_relay && !draft.relay_url.trim().is_empty() {
         new.relay_url = validate_safe_https_url(&draft.relay_url)?;
+    } else {
+        new.relay_url = DEFAULT_RELAY_URL.to_string();
     }
     Ok(new)
 }
@@ -509,6 +540,7 @@ mod tests {
         assert!(cleaned(&link(""), true).is_err());
         assert!(cleaned(&link(""), false).is_ok());
         assert!(cleaned(&link("corto"), false).is_err());
+        draft.use_custom_relay = true;
         draft.relay_url = "http://example.com".into();
         assert!(cleaned(&draft, true).is_err());
     }

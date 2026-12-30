@@ -168,6 +168,7 @@ struct UnixApp {
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
     chess_turns: ChessTurnMonitor,
+    game_reactions: chibi_companion::games::GameReactionWatcher,
     link: ChibiLinkClient,
     llm: LlmCompanionClient,
     shared_preview_char: Option<String>,
@@ -261,6 +262,7 @@ impl UnixApp {
             calendar,
             weather,
             chess_turns,
+            game_reactions: chibi_companion::games::GameReactionWatcher::new(),
             link,
             llm: LlmCompanionClient::new(),
             shared_preview_char: None,
@@ -292,10 +294,7 @@ impl UnixApp {
                 right: 1280,
                 bottom: 720,
             });
-        if matches!(
-            self.model.settings.movement_mode,
-            crate::config::MovementMode::SingleMonitor | crate::config::MovementMode::Stationary
-        ) {
+        if self.model.settings.movement_mode == crate::config::MovementMode::Stationary {
             return cur;
         }
         let all: Vec<(i32, i32, i32, i32)> = self
@@ -313,6 +312,7 @@ impl UnixApp {
         let cx = (self.model.pos_x + self.model.window_width() as f32 * 0.5).round() as i32;
         let (left, top, right, bottom) = crate::config::resolve_movement_bounds(
             self.model.settings.movement_mode,
+            self.model.settings.movement_monitor_index,
             self.model.settings.movement_zone,
             (cur.left, cur.top, cur.right, cur.bottom),
             &all,
@@ -331,7 +331,7 @@ impl UnixApp {
         // next pointer event ends it. The delay skips events queued before they took over.
         const WM_TAKEOVER: Duration = Duration::from_millis(150);
         let fallback_area = self.current_work_area();
-        let gravity = self.model.settings.gravity;
+        let settings_snap = self.model.settings.clone();
         let slot = &mut self.peers.slots[index];
         let wm_drag_over = slot
             .view
@@ -348,12 +348,12 @@ impl UnixApp {
                 }
             }
             WindowEvent::CursorEntered { .. } if wm_drag_over => {
-                end_peer_drag(slot, fallback_area, gravity)
+                end_peer_drag(slot, fallback_area, &settings_snap)
             }
             WindowEvent::CursorMoved { position, .. } => {
                 slot.view.cursor_local = (position.x as f32, position.y as f32);
                 if wm_drag_over {
-                    end_peer_drag(slot, fallback_area, gravity);
+                    end_peer_drag(slot, fallback_area, &settings_snap);
                 } else {
                     drag_peer(slot);
                 }
@@ -365,7 +365,7 @@ impl UnixApp {
             } => match state {
                 ElementState::Pressed => slot.view.press_local = Some(slot.view.cursor_local),
                 ElementState::Released if slot.model.dragging => {
-                    end_peer_drag(slot, fallback_area, gravity)
+                    end_peer_drag(slot, fallback_area, &settings_snap)
                 }
                 ElementState::Released => {
                     if slot.view.press_local.take().is_some() {
@@ -775,13 +775,49 @@ impl UnixApp {
     }
 }
 
-/// A friend's chibi can be on another monitor than ours.
-fn peer_work_area(view: &PeerView, fallback: WorkArea) -> WorkArea {
-    view.window
+/// Applies the user's local monitor/multi-monitor/custom-zone rules to friend chibis too!
+fn peer_work_area(
+    view: &PeerView,
+    peer: &crate::peer_chibi::PeerChibiModel,
+    settings: &Settings,
+    fallback: WorkArea,
+) -> WorkArea {
+    let cur = view
+        .window
         .as_ref()
         .and_then(|win| win.current_monitor())
         .map(|mon| monitor_work_area(&mon))
-        .unwrap_or(fallback)
+        .unwrap_or(fallback);
+    if settings.movement_mode == crate::config::MovementMode::Stationary {
+        return cur;
+    }
+    let all: Vec<(i32, i32, i32, i32)> = view
+        .window
+        .as_ref()
+        .map(|win| {
+            win.available_monitors()
+                .map(|m| {
+                    let a = monitor_work_area(&m);
+                    (a.left, a.top, a.right, a.bottom)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let cx = (peer.pos_x + peer.window_width() as f32 * 0.5).round() as i32;
+    let (left, top, right, bottom) = crate::config::resolve_movement_bounds(
+        settings.movement_mode,
+        settings.movement_monitor_index,
+        settings.movement_zone,
+        (cur.left, cur.top, cur.right, cur.bottom),
+        &all,
+        cx,
+    );
+    WorkArea {
+        left,
+        top,
+        right,
+        bottom,
+    }
 }
 
 fn drag_peer(slot: &mut PeerSlot<PeerView>) {
@@ -816,7 +852,7 @@ fn drag_peer(slot: &mut PeerSlot<PeerView>) {
     }
 }
 
-fn end_peer_drag(slot: &mut PeerSlot<PeerView>, fallback_area: WorkArea, gravity: bool) {
+fn end_peer_drag(slot: &mut PeerSlot<PeerView>, fallback_area: WorkArea, settings: &Settings) {
     let PeerSlot { model, view, .. } = slot;
     view.press_local = None;
     if view.wm_drag_since.take().is_some() {
@@ -827,7 +863,8 @@ fn end_peer_drag(slot: &mut PeerSlot<PeerView>, fallback_area: WorkArea, gravity
             model.pos_y = pos.y as f32;
         }
     }
-    model.on_drag_release(peer_work_area(view, fallback_area), gravity);
+    let area = peer_work_area(view, model, settings, fallback_area);
+    model.on_drag_release(area, settings.gravity);
 }
 
 fn ensure_peer_window(
@@ -1481,7 +1518,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             self.link
                 .maybe_publish_presence(&act_label, &self.character.id, state_key);
 
-            const MAX_PROACTIVE_PREVIEW_POSES: usize = 6;
+            let preview_px: u32 = if self.link.is_duplex_relay() { 256 } else { 160 };
+            let max_proactive_poses: usize = if self.link.is_duplex_relay() { 16 } else { 6 };
             if self.link.is_connected()
                 && self.model.settings.chibi_link.share_private_preview
                 && !self.link.is_rate_limited()
@@ -1499,7 +1537,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         self.shared_preview_char = Some(self.character.id.clone());
                         if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(key);
-                            if let Some(png) = self.character.encode_pose_preview_png(key, 96) {
+                            if let Some(png) = self.character.encode_pose_preview_png(key, preview_px) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     canon,
@@ -1511,12 +1549,12 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                 }
                 if self.shared_preview_char.as_deref() == Some(self.character.id.as_str())
-                    && self.shared_preview_poses.len() < MAX_PROACTIVE_PREVIEW_POSES
+                    && self.shared_preview_poses.len() < max_proactive_poses
                 {
                     if let Some(cur_key) = crate::peer_chibi::state_key_to_sprite_key(state_key) {
                         if self.shared_preview_poses.insert(cur_key) {
                             let canon = crate::peer_chibi::canonical_pose_name(cur_key);
-                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, 96) {
+                            if let Some(png) = self.character.encode_pose_preview_png(cur_key, preview_px) {
                                 self.link.send_private_pose_preview(
                                     &self.character.id,
                                     canon,
@@ -1646,13 +1684,28 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             );
             for slot in &mut self.peers.slots {
                 ensure_peer_window(slot, event_loop, self.model.settings.always_on_top);
-                let peer_area = peer_work_area(&slot.view, area);
+                let peer_area =
+                    peer_work_area(&slot.view, &slot.model, &self.model.settings, area);
                 slot.model.tick(dt, peer_area, self.model.settings.gravity);
                 if let Some(win) = &slot.view.window {
                     win.request_redraw();
                 }
             }
 
+            if let Some(ev) = self.game_reactions.poll() {
+                if !self.model.should_dnd() {
+                    if !ev.pose.is_empty() {
+                        self.model
+                            .apply_llm_pose_hint(&ev.pose, area, &self.character.manifest);
+                    }
+                    let pk = match ev.particles.as_str() {
+                        "heart" => ParticleKind::Heart,
+                        _ => ParticleKind::Sparkle,
+                    };
+                    self.model
+                        .show_important_bubble(&ev.message, ev.duration_secs, pk);
+                }
+            }
             if let Some(turn_game) = self.chess_turns.pop_alert() {
                 if !self.model.should_dnd() {
                     let msg = trf(

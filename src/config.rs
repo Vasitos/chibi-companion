@@ -250,19 +250,392 @@ impl ShortcutConfig {
     }
 }
 
-/// Controls where the chibi is allowed to walk, run, and hop on the desktop.
+/// Controls where the chibi (and local/linked peer chibis) are allowed to walk, run, and hop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementMode {
-    /// Stays within the current monitor's work area (default).
+    /// Walks and hops freely across all connected monitors (default).
     #[default]
-    SingleMonitor,
-    /// Walks and hops freely across all connected monitors.
     MultiMonitor,
+    /// Stays on one specific monitor selected by `movement_monitor_index`.
+    SingleMonitor,
     /// Confined to an invisible user-defined screen rectangle (`movement_zone`).
     CustomZone,
     /// Stays in place without autonomous walking or running.
     Stationary,
+}
+
+/// Snapshot of a connected desktop display's usable work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMonitor {
+    pub index: usize,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub is_primary: bool,
+}
+
+impl DesktopMonitor {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+
+    pub fn tuple(self) -> (i32, i32, i32, i32) {
+        (self.left, self.top, self.right, self.bottom)
+    }
+}
+
+/// Returns true on Windows when the taskbar is set to Auto-Hide (`ABS_AUTOHIDE`).
+#[cfg(target_os = "windows")]
+pub fn is_taskbar_autohide() -> bool {
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
+    let mut abd = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) };
+    (state & (ABS_AUTOHIDE as usize)) != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_taskbar_autohide() -> bool {
+    false
+}
+
+/// Enumerates connected desktop monitors (Primary first, then left-to-right).
+/// Automatically reserves a subtle 6px lift when Windows auto-hide taskbar is enabled so
+/// hovering the screen bottom still summons the taskbar cleanly without hiding the chibi.
+#[cfg(target_os = "windows")]
+pub fn enumerate_desktop_monitors() -> Vec<DesktopMonitor> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+
+    struct RawMon {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        is_primary: bool,
+        auto_hide_lift: bool,
+    }
+
+    unsafe extern "system" fn cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(lparam.0 as *mut Vec<RawMon>);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            let full = mi.rcMonitor;
+            let is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+            out.push(RawMon {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+                is_primary,
+                auto_hide_lift: r.bottom == full.bottom,
+            });
+        }
+        BOOL(1)
+    }
+
+    let autohide = is_taskbar_autohide();
+    let mut raw: Vec<RawMon> = Vec::with_capacity(4);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC(std::ptr::null_mut()),
+            None,
+            Some(cb),
+            LPARAM(&mut raw as *mut Vec<RawMon> as isize),
+        );
+    }
+    raw.sort_by_key(|m| (!m.is_primary, m.left, m.top));
+    raw.into_iter()
+        .enumerate()
+        .map(|(index, m)| DesktopMonitor {
+            index,
+            left: m.left,
+            top: m.top,
+            right: m.right,
+            bottom: if autohide && m.auto_hide_lift {
+                m.bottom - 6
+            } else {
+                m.bottom
+            },
+            is_primary: m.is_primary,
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn enumerate_desktop_monitors() -> Vec<DesktopMonitor> {
+    Vec::new()
+}
+
+/// Opens a lightweight translucent full-desktop overlay across all monitors on Windows so
+/// the user can click and drag with the mouse to pick their chibi's invisible movement zone.
+/// Press `Esc` or right-click to cancel.
+#[cfg(target_os = "windows")]
+pub fn pick_screen_zone_interactive() -> Option<MovementZone> {
+    use std::cell::RefCell;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+        InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE,
+        DT_VCENTER, HBRUSH, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetMessageW, GetSystemMetrics, LoadCursorW, PostQuitMessage, RegisterClassW,
+        SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow, TranslateMessage, IDC_CROSS,
+        LWA_ALPHA, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SW_SHOW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
+    };
+
+    #[derive(Default)]
+    struct OverlayState {
+        vx: i32,
+        vy: i32,
+        dragging: bool,
+        start: POINT,
+        current: POINT,
+        result: Option<MovementZone>,
+    }
+
+    thread_local! {
+        static OVERLAY: RefCell<OverlayState> = RefCell::new(OverlayState::default());
+    }
+
+    unsafe extern "system" fn overlay_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                OVERLAY.with(|s| {
+                    let mut st = s.borrow_mut();
+                    st.dragging = true;
+                    st.start = pt;
+                    st.current = pt;
+                });
+                let _ = SetCapture(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let active = OVERLAY.with(|s| s.borrow().dragging);
+                if active {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    OVERLAY.with(|s| {
+                        s.borrow_mut().current = pt;
+                    });
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let done = OVERLAY.with(|s| {
+                    let mut st = s.borrow_mut();
+                    if !st.dragging {
+                        return false;
+                    }
+                    st.dragging = false;
+                    st.current = pt;
+                    let left = st.start.x.min(st.current.x);
+                    let right = st.start.x.max(st.current.x);
+                    let top = st.start.y.min(st.current.y);
+                    let bottom = st.start.y.max(st.current.y);
+                    if right - left >= 24 && bottom - top >= 24 {
+                        st.result = Some(MovementZone {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        });
+                    }
+                    true
+                });
+                if done {
+                    let _ = DestroyWindow(hwnd);
+                    PostQuitMessage(0);
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let _ = ReleaseCapture();
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                let _ = ReleaseCapture();
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let bg_brush = CreateSolidBrush(COLORREF(0x001E1612));
+                FillRect(hdc, &ps.rcPaint, bg_brush);
+                let _ = DeleteObject(bg_brush);
+
+                let (vx, vy, dragging, start, cur) = OVERLAY.with(|s| {
+                    let st = s.borrow();
+                    (st.vx, st.vy, st.dragging, st.start, st.current)
+                });
+
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                let _ = SetTextColor(hdc, COLORREF(0x00F5F0FF));
+                let mut hint_rc = RECT {
+                    left: 0,
+                    top: 32,
+                    right: ps.rcPaint.right,
+                    bottom: 84,
+                };
+                let hint: Vec<u16> = tr("Arrastra con el mouse para elegir la zona invisible del chibi · Esc o clic derecho para cancelar")
+                    .encode_utf16()
+                    .collect();
+                let mut hint_buf = hint;
+                let _ = DrawTextW(
+                    hdc,
+                    &mut hint_buf,
+                    &mut hint_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+
+                if dragging {
+                    let l = start.x.min(cur.x) - vx;
+                    let r = start.x.max(cur.x) - vx;
+                    let t = start.y.min(cur.y) - vy;
+                    let b = start.y.max(cur.y) - vy;
+                    let sel_rc = RECT {
+                        left: l,
+                        top: t,
+                        right: r,
+                        bottom: b,
+                    };
+                    let fill_brush = CreateSolidBrush(COLORREF(0x00669CE6));
+                    FillRect(hdc, &sel_rc, fill_brush);
+                    let _ = DeleteObject(fill_brush);
+
+                    let border_pen = CreatePen(PS_SOLID, 3, COLORREF(0x006EE6FF));
+                    let old_pen = SelectObject(hdc, border_pen);
+                    let hollow: HBRUSH = HBRUSH(std::ptr::null_mut());
+                    let old_brush = SelectObject(hdc, hollow);
+                    let _ = windows::Win32::Graphics::Gdi::Rectangle(hdc, l, t, r, b);
+                    SelectObject(hdc, old_brush);
+                    SelectObject(hdc, old_pen);
+                    let _ = DeleteObject(border_pen);
+
+                    let mut dim_rc = sel_rc;
+                    let mut dim_text: Vec<u16> = format!("{} × {} px", (r - l).max(0), (b - t).max(0))
+                        .encode_utf16()
+                        .collect();
+                    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut dim_text,
+                        &mut dim_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe {
+        let hinst = GetModuleHandleW(None).ok()?;
+        let class_name: PCWSTR = w!("ChibiZonePickerOverlay");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(overlay_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(640);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(480);
+
+        OVERLAY.with(|s| {
+            *s.borrow_mut() = OverlayState {
+                vx,
+                vy,
+                dragging: false,
+                start: POINT::default(),
+                current: POINT::default(),
+                result: None,
+            };
+        });
+
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            class_name,
+            w!("Chibi Zone Selector"),
+            WS_POPUP,
+            vx,
+            vy,
+            vw,
+            vh,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .ok()?;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 125, LWA_ALPHA);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        OVERLAY.with(|s| s.borrow().result)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_screen_zone_interactive() -> Option<MovementZone> {
+    None
 }
 
 /// Invisible user-defined screen rectangle (in desktop pixels) for `MovementMode::CustomZone`.
@@ -288,16 +661,26 @@ impl Default for MovementZone {
 
 /// Resolves the effective desktop movement bounds `(left, top, right, bottom)` for the active
 /// `MovementMode`. Guarantees a minimum 320x240 box and clamps custom zones inside available
-/// monitors so the chibi can never be trapped off-screen.
+/// monitors so neither your chibi nor linked friend chibis can ever be trapped off-screen.
 pub fn resolve_movement_bounds(
     mode: MovementMode,
+    monitor_index: usize,
     zone: MovementZone,
     current: (i32, i32, i32, i32),
     all_monitors: &[(i32, i32, i32, i32)],
     center_x: i32,
 ) -> (i32, i32, i32, i32) {
     match mode {
-        MovementMode::SingleMonitor | MovementMode::Stationary => current,
+        MovementMode::Stationary => current,
+        MovementMode::SingleMonitor => {
+            if let Some(&picked) = all_monitors.get(monitor_index) {
+                picked
+            } else if let Some(&first) = all_monitors.first() {
+                first
+            } else {
+                current
+            }
+        }
         MovementMode::MultiMonitor => {
             if all_monitors.len() <= 1 {
                 return current;
@@ -357,6 +740,8 @@ pub struct Settings {
     pub size: i32,
     pub auto_move: bool,
     pub movement_mode: MovementMode,
+    /// Selected monitor index (0 = Primary) when `movement_mode == MovementMode::SingleMonitor`.
+    pub movement_monitor_index: usize,
     pub movement_zone: MovementZone,
     pub action_pace: ActionPace,
     pub always_on_top: bool,
@@ -447,7 +832,8 @@ impl Default for Settings {
             use_character_theme: true,
             size: 190,
             auto_move: true,
-            movement_mode: MovementMode::SingleMonitor,
+            movement_mode: MovementMode::MultiMonitor,
+            movement_monitor_index: 0,
             movement_zone: MovementZone::default(),
             action_pace: ActionPace::Normal,
             always_on_top: true,
@@ -672,6 +1058,7 @@ impl Settings {
         self.size = fresh.size;
         self.auto_move = fresh.auto_move;
         self.movement_mode = fresh.movement_mode;
+        self.movement_monitor_index = fresh.movement_monitor_index;
         self.movement_zone = fresh.movement_zone;
         self.always_on_top = fresh.always_on_top;
         self.gravity = fresh.gravity;
@@ -1022,35 +1409,40 @@ mod tests {
 
     #[test]
     fn movement_mode_constrains_single_multi_custom_zone_and_stationary() {
+        assert_eq!(MovementMode::default(), MovementMode::MultiMonitor);
         let mon1 = (0, 0, 1920, 1040);
         let mon2 = (1920, 40, 3840, 1080);
         let all = [mon1, mon2];
 
-        // SingleMonitor keeps the current monitor
+        // SingleMonitor selects the specifically chosen monitor index
         assert_eq!(
-            resolve_movement_bounds(MovementMode::SingleMonitor, MovementZone::default(), mon1, &all, 500),
+            resolve_movement_bounds(MovementMode::SingleMonitor, 0, MovementZone::default(), mon1, &all, 500),
             mon1
+        );
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::SingleMonitor, 1, MovementZone::default(), mon1, &all, 500),
+            mon2
         );
 
         // MultiMonitor spans horizontally across all screens while tracking vertical floor per monitor
         assert_eq!(
-            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 500),
+            resolve_movement_bounds(MovementMode::MultiMonitor, 0, MovementZone::default(), mon1, &all, 500),
             (0, 0, 3840, 1040)
         );
         assert_eq!(
-            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 2400),
+            resolve_movement_bounds(MovementMode::MultiMonitor, 0, MovementZone::default(), mon1, &all, 2400),
             (0, 40, 3840, 1080)
         );
 
         // CustomZone clamps within desktop bounds and enforces a safe minimum 320x240 box
         let tiny_zone = MovementZone { left: 100, top: 200, right: 120, bottom: 210 };
-        let resolved_tiny = resolve_movement_bounds(MovementMode::CustomZone, tiny_zone, mon1, &all, 110);
+        let resolved_tiny = resolve_movement_bounds(MovementMode::CustomZone, 0, tiny_zone, mon1, &all, 110);
         assert!(resolved_tiny.2 - resolved_tiny.0 >= 320);
         assert!(resolved_tiny.3 - resolved_tiny.1 >= 240);
 
         let valid_zone = MovementZone { left: 1200, top: 400, right: 1850, bottom: 1020 };
         assert_eq!(
-            resolve_movement_bounds(MovementMode::CustomZone, valid_zone, mon1, &all, 1500),
+            resolve_movement_bounds(MovementMode::CustomZone, 0, valid_zone, mon1, &all, 1500),
             (1200, 400, 1850, 1020)
         );
 

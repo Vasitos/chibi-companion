@@ -891,8 +891,10 @@ impl LoadedCharacter {
         self.cache.borrow().entries.contains_key(&(key, 0))
     }
 
-    /// Encodes a compact display-only PNG (capped to `max_px`, default 128 px) of `key`
+    /// Encodes a crisp, view-only PNG (up to `max_px`, clamped 80..=288 px) of `key`
     /// in memory for E2EE Chibi Link private preview streaming.
+    /// Uses `Lanczos3` high-quality downscaling and full 8-bit RGBA color first, only
+    /// applying gentle adaptive size fitting if a very complex sprite exceeds the wire cap.
     pub fn encode_pose_preview_png(&self, key: SpriteKey, max_px: u32) -> Option<Vec<u8>> {
         let effective = self.resolve_key(key);
         let path = self
@@ -909,29 +911,47 @@ impl LoadedCharacter {
         limits.max_alloc = Some(128 * 1024 * 1024);
         reader.limits(limits);
         let dyn_img = reader.decode().ok()?;
-        let cap = max_px.clamp(80, 192);
-        let resized = if dyn_img.width() > cap || dyn_img.height() > cap {
-            dyn_img.resize(cap, cap, FilterType::Triangle)
-        } else {
-            dyn_img
-        };
-        // Slight bit-depth posterization reduces PNG size to ~3-6 KB (2-4 E2EE chunks).
-        let mut rgba = resized.into_rgba8();
-        for p in rgba.pixels_mut() {
-            if p[3] < 10 {
-                p.0 = [0, 0, 0, 0];
+        let cap = max_px.clamp(80, 288);
+
+        let encode_at = |target: u32, mask: u8| -> Option<Vec<u8>> {
+            let resized = if dyn_img.width() > target || dyn_img.height() > target {
+                dyn_img.resize(target, target, FilterType::Lanczos3)
             } else {
-                p[0] &= 0xF0;
-                p[1] &= 0xF0;
-                p[2] &= 0xF0;
-                p[3] &= 0xF0;
+                dyn_img.clone()
+            };
+            let mut rgba = resized.into_rgba8();
+            for p in rgba.pixels_mut() {
+                if p[3] < 6 {
+                    p.0 = [0, 0, 0, 0];
+                } else if mask != 0xFF {
+                    p[0] &= mask;
+                    p[1] &= mask;
+                    p[2] &= mask;
+                }
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .ok()?;
+            Some(out.into_inner())
+        };
+
+        // 1. Try full 8-bit color at full requested resolution (crisp & lossless!).
+        const WIRE_CAP: usize = 92 * 1024;
+        if let Some(png) = encode_at(cap, 0xFF) {
+            if png.len() <= WIRE_CAP {
+                return Some(png);
             }
         }
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(rgba)
-            .write_to(&mut out, image::ImageFormat::Png)
-            .ok()?;
-        Some(out.into_inner())
+        // 2. Imperceptible 6-bit RGB rounding (keeps full 8-bit smooth alpha edges!).
+        if let Some(png) = encode_at(cap, 0xFC) {
+            if png.len() <= WIRE_CAP {
+                return Some(png);
+            }
+        }
+        // 3. Gentle step-down if sprite has photographic noise.
+        let fallback_px = (cap * 3 / 4).max(128);
+        encode_at(fallback_px, 0xF8)
     }
 
     /// True once the pack was updated, taken back to another version or edited.

@@ -12,8 +12,8 @@ use chibi_companion::games::chess::{
 use chibi_companion::games::minesweeper::{
     Difficulty as MineDifficulty, HintKind, MineStatus, Minesweeper,
 };
-use chibi_companion::games::shell_game::{ShellGame, ShellPhase};
-use chibi_companion::games::tic_tac_toe::{Cell, Difficulty as TttDifficulty, Outcome, TicTacToe};
+use chibi_companion::games::shell_game::{ShellDifficulty, ShellGame, ShellPhase};
+use chibi_companion::games::{emit_game_reaction, tic_tac_toe::{Cell, Difficulty as TttDifficulty, Outcome, TicTacToe}};
 use chibi_companion::i18n::{tr, trf};
 use chibi_companion::plugin_host;
 use eframe::egui::{
@@ -63,6 +63,9 @@ pub struct GamesView {
     mine: Minesweeper,
     mine_recorded_win: bool,
     last_frame_t: Option<f64>,
+    /// Last live reaction spoken by the desktop chibi during gameplay.
+    chibi_reaction: String,
+    ball_last_combo: u32,
 }
 
 impl Default for GamesView {
@@ -86,11 +89,28 @@ impl Default for GamesView {
             mine: Minesweeper::default(),
             mine_recorded_win: false,
             last_frame_t: None,
+            chibi_reaction: String::new(),
+            ball_last_combo: 0,
         }
     }
 }
 
 impl GamesView {
+    pub fn select_by_key(&mut self, key: &str) {
+        self.tab = match key.trim() {
+            "shell" => ActiveGameTab::ShellGame,
+            "ball" => ActiveGameTab::BallRally,
+            "chess" => ActiveGameTab::Chess,
+            "minesweeper" => ActiveGameTab::Minesweeper,
+            _ => ActiveGameTab::TicTacToe,
+        };
+    }
+
+    fn react(&mut self, pose: &str, msg: impl Into<String>, particles: &str, dur: f32) {
+        let msg = msg.into();
+        self.chibi_reaction = msg.clone();
+        emit_game_reaction(pose, &msg, particles, dur);
+    }
     fn poll_chess_bg(&mut self) {
         let Some(rx) = &self.chess_rx else {
             return;
@@ -210,6 +230,20 @@ impl GamesView {
                 tr("¿Quieres Ajedrez (con avisos de Chess.com) o Buscaminas? Descárgalos desde Extensiones → Juegos."),
             );
         }
+        if !self.chibi_reaction.is_empty() {
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(color(p.surface))
+                .stroke(egui::Stroke::new(1.0_f32, color(p.accent).gamma_multiply(0.55)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        badge(ui, tr("Tu chibi dice"), color(p.accent));
+                        ui.label(RichText::new(&self.chibi_reaction).color(color(p.text)));
+                    });
+                });
+        }
         ui.add_space(10.0);
 
         egui::ScrollArea::vertical()
@@ -328,8 +362,33 @@ impl GamesView {
                     Cell::Empty => {}
                 }
 
-                if resp.clicked() {
-                    self.ttt.play_player(i);
+                if resp.clicked() && self.ttt.play_player(i) {
+                    match self.ttt.outcome {
+                        Outcome::PlayerWin(_) => self.react(
+                            "surprised",
+                            tr("¡Me ganaste en 3 en raya! ¡Qué buena jugada!"),
+                            "sparkle",
+                            4.5,
+                        ),
+                        Outcome::ChibiWin(_) => self.react(
+                            "dance",
+                            tr("¡Gané yo en 3 en raya! ¿Quieres la revancha?"),
+                            "heart",
+                            4.5,
+                        ),
+                        Outcome::Draw => self.react(
+                            "wink",
+                            tr("¡Empate! Estamos muy parejos en 3 en raya~"),
+                            "sparkle",
+                            3.8,
+                        ),
+                        Outcome::InProgress => self.react(
+                            "curious",
+                            tr("Mmm… ¡ahora me toca a mí!"),
+                            "sparkle",
+                            2.4,
+                        ),
+                    }
                 }
             }
 
@@ -366,9 +425,29 @@ impl GamesView {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 section(ui, tr("¿Dónde está la bolita?"));
+                ui.add_space(8.0);
+                for (diff, label) in [
+                    (ShellDifficulty::Relaxed, tr("Relajado (3)")),
+                    (ShellDifficulty::Classic, tr("Clásico (3)")),
+                    (ShellDifficulty::Expert, tr("Experto (4)")),
+                    (ShellDifficulty::Master, tr("Maestro (5)")),
+                ] {
+                    if chip(ui, &p, label, self.shell.difficulty == diff, false).clicked() {
+                        self.shell.set_difficulty(diff);
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary(ui, &p, tr("Mezclar vasos")).clicked() {
                         self.shell.start_round();
+                        self.react(
+                            "wink",
+                            trf(
+                                "¡Nivel {0}! Sigue la bolita dorada sin parpadear~",
+                                &[&self.shell.level],
+                            ),
+                            "sparkle",
+                            3.5,
+                        );
                     }
                 });
             });
@@ -381,114 +460,254 @@ impl GamesView {
                     &trf("Mejor racha: {0}", &[&self.shell.best_streak]),
                     warning(&p),
                 );
+                badge(
+                    ui,
+                    &format!("{:.2}s", self.shell.swap_duration_secs()),
+                    color(p.text_muted),
+                );
             });
             ui.add_space(8.0);
 
             let prompt = match self.shell.phase {
-                ShellPhase::Ready => tr("Pulsa «Mezclar vasos» y sigue con la vista la bolita dorada."),
+                ShellPhase::Ready => tr("Pulsa «Mezclar vasos» y sigue con la vista la bolita dorada. Cada victoria sube la velocidad y añade engaños."),
                 ShellPhase::Showing => tr("¡Mira bien dónde la esconde tu chibi!"),
                 ShellPhase::Shuffling => tr("Mezclando… ¡no la pierdas de vista!"),
                 ShellPhase::Guessing => tr("¿En qué recipiente quedó la bolita? Haz clic para elegir."),
-                ShellPhase::Reveal { won: true, .. } => tr("¡Acertaste! Tu chibi salta sorprendido — subes de nivel."),
-                ShellPhase::Reveal { won: false, .. } => tr("¡Casi! Estaba en el otro vaso. ¡Inténtalo otra vez!"),
+                ShellPhase::Reveal { won: true, .. } => tr("¡Acertaste! Tu chibi salta sorprendido — ¡subes de nivel y va más rápido!"),
+                ShellPhase::Reveal { won: false, .. } => tr("¡Te engañó! Estaba bajo otro vaso. ¡Inténtalo otra vez!"),
             };
             ui.label(RichText::new(prompt).strong().color(color(p.accent)));
             ui.add_space(10.0);
 
-            let stage_w = ui.available_width().min(540.0);
-            let stage_h = 230.0;
+            let stage_w = ui.available_width().min(620.0);
+            let stage_h = 250.0;
             let (stage, _) = ui.allocate_exact_size(Vec2::new(stage_w, stage_h), Sense::hover());
             let painter = ui.painter_at(stage);
 
-            painter.rect_filled(stage, CornerRadius::same(14), color(p.bg));
+            // Velvet casino tabletop with soft overhead spotlight and gold trim
+            let felt_bg = Color32::from_rgb(16, 36, 32);
+            let felt_surface = Color32::from_rgb(22, 54, 46);
+            let gold_trim = Color32::from_rgb(224, 182, 86);
+            painter.rect_filled(stage, CornerRadius::same(16), felt_bg);
+            // Soft overhead spotlight glow
+            painter.circle_filled(
+                Pos2::new(stage.center().x, stage.top() + stage_h * 0.44),
+                stage_w * 0.34,
+                Color32::from_rgba_unmultiplied(245, 210, 115, 16),
+            );
+            // Felt table deck
+            let table_y = stage.top() + stage_h * 0.78;
+            let deck = Rect::from_min_max(
+                Pos2::new(stage.left() + 8.0, table_y - 12.0),
+                Pos2::new(stage.right() - 8.0, stage.bottom() - 8.0),
+            );
+            painter.rect_filled(deck, CornerRadius::same(10), felt_surface);
+            painter.line_segment(
+                [
+                    Pos2::new(stage.left() + 14.0, table_y - 12.0),
+                    Pos2::new(stage.right() - 14.0, table_y - 12.0),
+                ],
+                Stroke::new(2.0_f32, gold_trim.gamma_multiply(0.55)),
+            );
             painter.rect_stroke(
                 stage,
-                CornerRadius::same(14),
-                Stroke::new(1.2_f32, color(p.border)),
+                CornerRadius::same(16),
+                Stroke::new(1.6_f32, gold_trim.gamma_multiply(0.5)),
                 StrokeKind::Inside,
             );
-            let table_y = stage.top() + stage_h * 0.75;
-            painter.line_segment(
-                [Pos2::new(stage.left() + 18.0, table_y), Pos2::new(stage.right() - 18.0, table_y)],
-                Stroke::new(2.0_f32, color(p.border)),
-            );
 
+            // Golden orb with glow halo & specular shine (visible on Showing & Reveal)
             if self.shell.ball_is_visible() {
                 let (bx, by) = self.shell.ball_visual_xy();
                 let bp = Pos2::new(stage.left() + bx * stage_w, stage.top() + by * stage_h);
-                painter.circle_filled(bp, 14.0, Color32::from_rgb(250, 204, 21));
-                painter.circle_stroke(bp, 14.0, Stroke::new(2.0_f32, Color32::from_rgb(180, 120, 10)));
                 painter.circle_filled(
-                    Pos2::new(bp.x - 4.0, bp.y - 4.0),
-                    4.0,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                    Pos2::new(bp.x, table_y + 2.0),
+                    15.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 85),
+                );
+                painter.circle_filled(
+                    bp,
+                    20.0,
+                    Color32::from_rgba_unmultiplied(255, 214, 72, 42),
+                );
+                painter.circle_filled(bp, 13.5, Color32::from_rgb(248, 196, 36));
+                painter.circle_stroke(
+                    bp,
+                    13.5,
+                    Stroke::new(1.8_f32, Color32::from_rgb(168, 110, 12)),
+                );
+                painter.circle_filled(
+                    Pos2::new(bp.x - 4.0, bp.y - 4.5),
+                    4.2,
+                    Color32::from_rgba_unmultiplied(255, 255, 240, 220),
                 );
             }
 
-            let mut order = [0usize, 1, 2];
+            // Depth-sort all identical cups (front cup draws cleanly over back cup!)
+            let n_cups = self.shell.cup_count();
+            let mut order: Vec<usize> = (0..n_cups).collect();
             order.sort_by(|&a, &b| {
                 self.shell
-                    .cup_visual_xy(a)
-                    .1
-                    .partial_cmp(&self.shell.cup_visual_xy(b).1)
+                    .cup_visual_state(a)
+                    .2
+                    .partial_cmp(&self.shell.cup_visual_state(b).2)
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
+
+            let base_half_w = match n_cups {
+                3 => 36.0_f32,
+                4 => 31.0_f32,
+                _ => 27.0_f32,
+            };
+            let base_half_h = 37.0_f32;
+
             for cup_id in order {
-                let (nx, ny) = self.shell.cup_visual_xy(cup_id);
+                let (nx, ny, depth_scale, lift) = self.shell.cup_visual_state(cup_id);
                 let cx_pos = stage.left() + nx * stage_w;
                 let cy_pos = stage.top() + ny * stage_h;
-                let cup_rect = Rect::from_center_size(Pos2::new(cx_pos, cy_pos), Vec2::new(78.0, 82.0));
+                let hw = base_half_w * depth_scale;
+                let hh = base_half_h * depth_scale;
+
+                let cup_rect =
+                    Rect::from_center_size(Pos2::new(cx_pos, cy_pos), Vec2::new(hw * 2.2, hh * 2.3));
                 let resp = ui.interact(
                     cup_rect,
                     ui.id().with(("shell_cup", cup_id)),
                     Sense::click(),
                 );
                 let hovered = resp.hovered() && self.shell.phase == ShellPhase::Guessing;
-                let cup_fill = match self.shell.phase {
+                let hover_lift = if hovered { 6.0 } else { 0.0 };
+                let draw_y = cy_pos - hover_lift;
+
+                // Soft table drop shadow (shrinks when lifted)
+                let sh_factor = (1.0 - lift * 1.8).clamp(0.45, 1.0);
+                let sh_rect = Rect::from_center_size(
+                    Pos2::new(cx_pos, table_y + 2.0),
+                    Vec2::new(hw * 2.05 * sh_factor, 14.0 * sh_factor),
+                );
+                painter.rect_filled(
+                    sh_rect,
+                    CornerRadius::same(7),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, (105.0 * sh_factor) as u8),
+                );
+
+                // Rich 3D-shaded identical crimson/gold cup (ZERO numbers!)
+                let (body_col, hi_col, rim_col) = match self.shell.phase {
                     ShellPhase::Reveal { guessed, won } if cup_id == guessed => {
                         if won {
-                            success(&p)
+                            (
+                                Color32::from_rgb(38, 152, 98),
+                                Color32::from_rgb(94, 214, 152),
+                                gold_trim,
+                            )
                         } else {
-                            Color32::from_rgb(239, 68, 68)
+                            (
+                                Color32::from_rgb(138, 42, 54),
+                                Color32::from_rgb(184, 72, 84),
+                                Color32::from_rgb(176, 120, 126),
+                            )
                         }
                     }
-                    _ if hovered => color(p.accent_hover),
-                    _ => color(p.accent),
+                    _ if hovered => (
+                        Color32::from_rgb(206, 62, 86),
+                        Color32::from_rgb(245, 134, 152),
+                        Color32::from_rgb(255, 224, 128),
+                    ),
+                    _ => (
+                        Color32::from_rgb(176, 44, 68),
+                        Color32::from_rgb(228, 102, 124),
+                        gold_trim,
+                    ),
                 };
 
-                painter.circle_filled(
-                    Pos2::new(cx_pos, table_y + 4.0),
-                    24.0,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 45),
-                );
+                let top_hw = hw * 0.72;
                 let pts = vec![
-                    Pos2::new(cx_pos - 26.0, cy_pos - 34.0),
-                    Pos2::new(cx_pos + 26.0, cy_pos - 34.0),
-                    Pos2::new(cx_pos + 36.0, cy_pos + 34.0),
-                    Pos2::new(cx_pos - 36.0, cy_pos + 34.0),
+                    Pos2::new(cx_pos - top_hw, draw_y - hh),
+                    Pos2::new(cx_pos + top_hw, draw_y - hh),
+                    Pos2::new(cx_pos + hw, draw_y + hh),
+                    Pos2::new(cx_pos - hw, draw_y + hh),
                 ];
                 painter.add(egui::Shape::convex_polygon(
                     pts,
-                    cup_fill,
-                    Stroke::new(2.0_f32, color(p.accent_text).gamma_multiply(0.55)),
+                    body_col,
+                    Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(40, 10, 18, 180)),
                 ));
+
+                // Left specular sheen stripe for cylindrical 3D depth
+                let sheen = vec![
+                    Pos2::new(cx_pos - top_hw * 0.68, draw_y - hh + 4.0),
+                    Pos2::new(cx_pos - top_hw * 0.28, draw_y - hh + 4.0),
+                    Pos2::new(cx_pos - hw * 0.36, draw_y + hh - 5.0),
+                    Pos2::new(cx_pos - hw * 0.72, draw_y + hh - 5.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    sheen,
+                    hi_col.gamma_multiply(0.38),
+                    Stroke::NONE,
+                ));
+
+                // Right subtle shading band
+                let shade = vec![
+                    Pos2::new(cx_pos + top_hw * 0.38, draw_y - hh + 4.0),
+                    Pos2::new(cx_pos + top_hw * 0.92, draw_y - hh + 4.0),
+                    Pos2::new(cx_pos + hw * 0.92, draw_y + hh - 5.0),
+                    Pos2::new(cx_pos + hw * 0.44, draw_y + hh - 5.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    shade,
+                    Color32::from_rgba_unmultiplied(15, 5, 10, 62),
+                    Stroke::NONE,
+                ));
+
+                // Metallic gold top cap & bottom rim (identical on every cup!)
                 painter.line_segment(
                     [
-                        Pos2::new(cx_pos - 38.0, cy_pos + 34.0),
-                        Pos2::new(cx_pos + 38.0, cy_pos + 34.0),
+                        Pos2::new(cx_pos - top_hw, draw_y - hh),
+                        Pos2::new(cx_pos + top_hw, draw_y - hh),
                     ],
-                    Stroke::new(4.0_f32, color(p.text).gamma_multiply(0.35)),
+                    Stroke::new(3.6_f32, rim_col),
                 );
-                painter.text(
-                    Pos2::new(cx_pos, cy_pos + 2.0),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}", cup_id + 1),
-                    egui::FontId::proportional(17.0),
-                    color(p.accent_text),
+                let base_rim = Rect::from_center_size(
+                    Pos2::new(cx_pos, draw_y + hh),
+                    Vec2::new(hw * 2.14, 7.0),
                 );
+                painter.rect_filled(base_rim, CornerRadius::same(3), rim_col);
+
+                // Identical decorative golden diamond emblem on every cup (zero giveaway!)
+                let dm = 6.5 * depth_scale;
+                let diamond = vec![
+                    Pos2::new(cx_pos, draw_y - dm),
+                    Pos2::new(cx_pos + dm * 0.85, draw_y),
+                    Pos2::new(cx_pos, draw_y + dm),
+                    Pos2::new(cx_pos - dm * 0.85, draw_y),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    diamond,
+                    rim_col.gamma_multiply(0.88),
+                    Stroke::NONE,
+                ));
 
                 if resp.clicked() && self.shell.phase == ShellPhase::Guessing {
-                    self.shell.guess_cup(cup_id);
+                    if let Some(won) = self.shell.guess_cup(cup_id) {
+                        if won {
+                            self.react(
+                                "jump",
+                                trf(
+                                    "¡Ojo de halcón! Racha de {0} — ahora va más rápido~",
+                                    &[&self.shell.streak],
+                                ),
+                                "sparkle",
+                                4.5,
+                            );
+                        } else {
+                            self.react(
+                                "wink",
+                                tr("¡Jeje, te despisté! Estaba en el otro vaso~"),
+                                "heart",
+                                4.0,
+                            );
+                        }
+                    }
                 }
             }
         });
@@ -583,6 +802,22 @@ impl GamesView {
                     self.ball.kick_at(nx, ny);
                 }
             }
+            if self.ball.combo > self.ball_last_combo && self.ball.combo % 5 == 0 {
+                self.react(
+                    "jump",
+                    trf("¡Combo de {0}! ¡Qué buen ritmo llevamos!", &[&self.ball.combo]),
+                    "sparkle",
+                    3.5,
+                );
+            } else if self.ball.combo == 0 && self.ball_last_combo >= 3 {
+                self.react(
+                    "pout",
+                    trf("¡Uy, cayó la pelota! Llegamos a {0} seguidas~", &[&self.ball_last_combo]),
+                    "sparkle",
+                    3.5,
+                );
+            }
+            self.ball_last_combo = self.ball.combo;
         });
     }
 
@@ -816,6 +1051,33 @@ impl GamesView {
                                         self.chess.make_move(ai_mv);
                                     }
                                 }
+                                match self.chess.status {
+                                    ChessStatus::Checkmate(ChessColor::White) => self.react(
+                                        "surprised",
+                                        tr("¡Jaque mate! ¡Me venciste en ajedrez, gran maestro!"),
+                                        "sparkle",
+                                        5.0,
+                                    ),
+                                    ChessStatus::Checkmate(ChessColor::Black) => self.react(
+                                        "dance",
+                                        tr("¡Jaque mate! ¡Gané esta partida de ajedrez!"),
+                                        "heart",
+                                        5.0,
+                                    ),
+                                    ChessStatus::Check => self.react(
+                                        "surprised",
+                                        tr("¡Jaque! ¡Cuidado con ese rey!"),
+                                        "sparkle",
+                                        3.2,
+                                    ),
+                                    ChessStatus::Stalemate => self.react(
+                                        "wink",
+                                        tr("¡Tablas! Una partida muy reñida~"),
+                                        "sparkle",
+                                        4.0,
+                                    ),
+                                    ChessStatus::Playing => {}
+                                }
                                 continue;
                             }
                         }
@@ -1017,10 +1279,31 @@ impl GamesView {
                         }
 
                         if resp.clicked() {
+                            let prev_status = self.mine.status;
                             if cell.revealed && cell.adjacent > 0 {
                                 self.mine.chord(x, y);
                             } else {
                                 self.mine.reveal(x, y);
+                            }
+                            if self.mine.status != prev_status {
+                                match self.mine.status {
+                                    MineStatus::Won => self.react(
+                                        "jump",
+                                        trf(
+                                            "¡Despejaste todo el Buscaminas en {0}s! ¡Crack!",
+                                            &[&(self.mine.elapsed_secs as u32)],
+                                        ),
+                                        "sparkle",
+                                        5.0,
+                                    ),
+                                    MineStatus::Lost => self.react(
+                                        "surprised",
+                                        tr("¡BOOM! Pisaste una mina~ ¿Otra partida?"),
+                                        "sparkle",
+                                        4.0,
+                                    ),
+                                    _ => {}
+                                }
                             }
                         } else if resp.secondary_clicked() {
                             self.mine.toggle_flag(x, y);
