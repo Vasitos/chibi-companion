@@ -1617,6 +1617,10 @@ impl eframe::App for StudioApp {
         if self.view != View::Performance {
             self.performance.stop_monitoring();
         }
+        if let Some(game_key) = chibi_companion::games::take_requested_game() {
+            self.view = View::Games;
+            self.games.select_by_key(&game_key);
+        }
         self.update_banner(ctx);
         self.extension_update_banner(ctx);
         let p = self.cx.palette();

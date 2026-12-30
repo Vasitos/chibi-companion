@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
-    GetMonitorInfoW, MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR,
-    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW,
+    MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
@@ -44,7 +44,8 @@ use crate::chibi_link::{
     GroupPeerSummary, GroupSnapshot, TxFeedback,
 };
 use crate::config::{
-    resolve_movement_bounds, ActionPace, MovementMode, Settings, SettingsWatcher,
+    enumerate_desktop_monitors, is_taskbar_autohide, resolve_movement_bounds, ActionPace,
+    MovementMode, Settings, SettingsWatcher,
 };
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
@@ -131,6 +132,11 @@ const CMD_TOY_BALL: u32 = 199;
 const CMD_TOY_COOKIE: u32 = 200;
 const CMD_TOY_YARN: u32 = 210;
 const CMD_TOY_WATERING_CAN: u32 = 211;
+const CMD_GAME_TTT: u32 = 220;
+const CMD_GAME_SHELL: u32 = 221;
+const CMD_GAME_BALL: u32 = 222;
+const CMD_GAME_CHESS: u32 = 223;
+const CMD_GAME_MINE: u32 = 224;
 
 const CMD_THEME_BASE: u32 = 500;
 const CMD_SOUND_PRESET_BASE: u32 = 600;
@@ -261,12 +267,14 @@ struct AppRuntime {
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
     chess_turns: ChessTurnMonitor,
+    game_reactions: chibi_companion::games::GameReactionWatcher,
     link: ChibiLinkClient,
     llm: LlmCompanionClient,
     shared_preview_char: Option<String>,
     shared_preview_poses: std::collections::HashSet<SpriteKey>,
     tray_icon: Option<HICON>,
     last_tick: Instant,
+    last_topmost_reassert: Instant,
     current_timer_ms: u32,
     last_frame_blank: bool,
 
@@ -400,12 +408,14 @@ pub fn run_app() {
             calendar,
             weather,
             chess_turns,
+            game_reactions: chibi_companion::games::GameReactionWatcher::new(),
             link,
             llm: LlmCompanionClient::new(),
             shared_preview_char: None,
             shared_preview_poses: std::collections::HashSet::new(),
             tray_icon,
             last_tick: Instant::now(),
+            last_topmost_reassert: Instant::now(),
             current_timer_ms: 16,
             last_frame_blank: false,
             dragging: false,
@@ -572,6 +582,37 @@ unsafe fn on_tick() {
 
             if let Some(fresh) = rt.settings_watcher.poll() {
                 apply_studio_changes(rt, fresh);
+            }
+
+            // Gently reassert HWND_TOPMOST every 1.5s when always-on-top is enabled so
+            // Windows auto-hide taskbars or Explorer z-order resets never bury the chibis.
+            if rt.model.settings.always_on_top
+                && !rt.dragging
+                && rt.last_topmost_reassert.elapsed() >= Duration::from_millis(1500)
+            {
+                rt.last_topmost_reassert = Instant::now();
+                let _ = SetWindowPos(
+                    rt.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                for slot in &rt.peers.slots {
+                    if let Some(peer_hwnd) = slot.view.hwnd {
+                        let _ = SetWindowPos(
+                            peer_hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
             }
 
             let area = current_work_area(&rt.model);
@@ -836,12 +877,26 @@ unsafe fn on_tick() {
                     slot.view.hwnd =
                         create_peer_window(&slot.model, rt.model.settings.always_on_top);
                 }
-                let peer_area = peer_work_area(&slot.model);
+                let peer_area = peer_work_area(&slot.model, &rt.model.settings);
                 slot.model
                     .tick(dt, peer_area, rt.model.settings.gravity);
                 present_peer_frame(slot, &rt.model.settings, &rt.character);
             }
 
+            if let Some(ev) = rt.game_reactions.poll() {
+                if !rt.model.should_dnd() {
+                    if !ev.pose.is_empty() {
+                        rt.model
+                            .apply_llm_pose_hint(&ev.pose, area, &rt.character.manifest);
+                    }
+                    let pk = match ev.particles.as_str() {
+                        "heart" => ParticleKind::Heart,
+                        _ => ParticleKind::Sparkle,
+                    };
+                    rt.model
+                        .show_important_bubble(&ev.message, ev.duration_secs, pk);
+                }
+            }
             if let Some(turn_game) = rt.chess_turns.pop_alert() {
                 if !rt.model.should_dnd() {
                     let msg = trf(
@@ -974,7 +1029,7 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
         let area = current_work_area(&rt.model);
         rt.model.set_size(rt.model.settings.size, area);
         for slot in &mut rt.peers.slots {
-            let p_area = peer_work_area(&slot.model);
+            let p_area = peer_work_area(&slot.model, &rt.model.settings);
             slot.model.set_size(rt.model.settings.size, p_area);
         }
     }
@@ -1379,11 +1434,30 @@ unsafe fn show_context_menu(hwnd: HWND) {
     mb.add_separator(link_menu);
     mb.add_item(link_menu, CMD_OPEN_STUDIO, tr("Configurar Chibi Link en Studio…"), false);
 
-    // Toys & Mini-interactions submenu
+    // Toys & Mini-interactions submenu + Direct Mini-Games with your chibi!
     mb.add_item(toys_menu, CMD_TOY_BALL, tr("Lanzar pelotita"), false);
     mb.add_item(toys_menu, CMD_TOY_COOKIE, tr("Lanzar galleta"), false);
     mb.add_item(toys_menu, CMD_TOY_YARN, tr("Lanzar ovillo"), false);
     mb.add_item(toys_menu, CMD_TOY_WATERING_CAN, tr("Lanzar regadera"), false);
+    mb.add_separator(toys_menu);
+    mb.add_item(toys_menu, CMD_GAME_TTT, tr("Jugar 3 en raya"), false);
+    mb.add_item(toys_menu, CMD_GAME_SHELL, tr("Jugar ¿Dónde está la bolita?"), false);
+    mb.add_item(toys_menu, CMD_GAME_BALL, tr("Jugar Pelota interactiva"), false);
+    let plugins_root = chibi_companion::plugin_host::plugins_dir();
+    if chibi_companion::plugin_host::is_game_extension_enabled(
+        &plugins_root,
+        &settings.enabled_plugins,
+        "chess",
+    ) {
+        mb.add_item(toys_menu, CMD_GAME_CHESS, tr("Jugar Ajedrez"), false);
+    }
+    if chibi_companion::plugin_host::is_game_extension_enabled(
+        &plugins_root,
+        &settings.enabled_plugins,
+        "minesweeper",
+    ) {
+        mb.add_item(toys_menu, CMD_GAME_MINE, tr("Jugar Buscaminas"), false);
+    }
 
     // Streamlined Quick Gestures submenu (top 10 fun daily poses)
     mb.add_item(gestures, CMD_WAVE, tr("Saludar"), false);
@@ -1994,6 +2068,27 @@ unsafe fn handle_menu_command(cmd: u32) {
                     rt.model.say_custom(tr("Conexión anterior olvidada"), 2.6);
                 }
 
+                CMD_GAME_TTT | CMD_GAME_SHELL | CMD_GAME_BALL | CMD_GAME_CHESS | CMD_GAME_MINE => {
+                    let (key, msg) = match cmd {
+                        CMD_GAME_TTT => ("ttt", tr("¡Juguemos 3 en raya! No me ganarás tan fácil~")),
+                        CMD_GAME_SHELL => ("shell", tr("¡Ojo atento! Voy a mezclar los vasos~")),
+                        CMD_GAME_BALL => ("ball", tr("¡A mantener la pelota en el aire juntos!")),
+                        CMD_GAME_CHESS => ("chess", tr("¡Hora de ajedrez! Piensa bien tu jugada~")),
+                        _ => ("minesweeper", tr("¡Cuidado con las minas! Yo te animo desde aquí~")),
+                    };
+                    chibi_companion::games::request_open_game(key);
+                    rt.model.trigger_gesture(
+                        CompanionState::Jump,
+                        false,
+                        area,
+                        &rt.character.manifest,
+                    );
+                    rt.model
+                        .show_important_bubble(msg, 4.0, ParticleKind::Sparkle);
+                    if let Err(err) = spawn_self(&[STUDIO_FLAG]) {
+                        rt.model.say_custom(&err, 4.0);
+                    }
+                }
                 CMD_TOY_BALL | CMD_TOY_COOKIE | CMD_TOY_YARN | CMD_TOY_WATERING_CAN => {
                     let kind = match cmd {
                         CMD_TOY_BALL => crate::state::ToyKind::Ball,
@@ -2260,23 +2355,19 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
-    let cx = (model.pos_x + model.window_width() as f32 * 0.5).round() as i32;
-    let cy = (model.pos_y + model.window_height() as f32 * 0.5).round() as i32;
+unsafe fn resolve_work_area_for_point(cx: i32, cy: i32, settings: &Settings) -> WorkArea {
     let cur = monitor_work_area(POINT { x: cx, y: cy });
-    if matches!(
-        model.settings.movement_mode,
-        MovementMode::SingleMonitor | MovementMode::Stationary
-    ) {
+    if settings.movement_mode == MovementMode::Stationary {
         return cur;
     }
-    let all: Vec<(i32, i32, i32, i32)> = all_monitor_work_areas()
+    let all: Vec<(i32, i32, i32, i32)> = enumerate_desktop_monitors()
         .into_iter()
-        .map(|a| (a.left, a.top, a.right, a.bottom))
+        .map(|m| m.tuple())
         .collect();
     let (left, top, right, bottom) = resolve_movement_bounds(
-        model.settings.movement_mode,
-        model.settings.movement_zone,
+        settings.movement_mode,
+        settings.movement_monitor_index,
+        settings.movement_zone,
         (cur.left, cur.top, cur.right, cur.bottom),
         &all,
         cx,
@@ -2289,38 +2380,10 @@ unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
     }
 }
 
-unsafe extern "system" fn enum_monitors_proc(
-    hmon: HMONITOR,
-    _hdc: HDC,
-    _rect: *mut RECT,
-    lparam: LPARAM,
-) -> BOOL {
-    let out = &mut *(lparam.0 as *mut Vec<WorkArea>);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-        let r = mi.rcWork;
-        out.push(WorkArea {
-            left: r.left,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-        });
-    }
-    BOOL(1)
-}
-
-unsafe fn all_monitor_work_areas() -> Vec<WorkArea> {
-    let mut list: Vec<WorkArea> = Vec::with_capacity(4);
-    let _ = EnumDisplayMonitors(
-        HDC(std::ptr::null_mut()),
-        None,
-        Some(enum_monitors_proc),
-        LPARAM(&mut list as *mut Vec<WorkArea> as isize),
-    );
-    list
+unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
+    let cx = (model.pos_x + model.window_width() as f32 * 0.5).round() as i32;
+    let cy = (model.pos_y + model.window_height() as f32 * 0.5).round() as i32;
+    resolve_work_area_for_point(cx, cy, &model.settings)
 }
 
 fn set_all_sizes(rt: &mut AppRuntime, px: i32, area: WorkArea) {
@@ -2330,13 +2393,11 @@ fn set_all_sizes(rt: &mut AppRuntime, px: i32, area: WorkArea) {
     }
 }
 
-/// A friend's chibi can be on another monitor than ours.
-unsafe fn peer_work_area(peer: &PeerChibiModel) -> WorkArea {
-    let pt = POINT {
-        x: (peer.pos_x + peer.window_width() as f32 * 0.5).round() as i32,
-        y: (peer.pos_y + peer.window_height() as f32 * 0.5).round() as i32,
-    };
-    monitor_work_area(pt)
+/// Applies the user's local monitor/multi-monitor/custom-zone rules to friend chibis too!
+unsafe fn peer_work_area(peer: &PeerChibiModel, settings: &Settings) -> WorkArea {
+    let cx = (peer.pos_x + peer.window_width() as f32 * 0.5).round() as i32;
+    let cy = (peer.pos_y + peer.window_height() as f32 * 0.5).round() as i32;
+    resolve_work_area_for_point(cx, cy, settings)
 }
 
 unsafe fn monitor_work_area(pt: POINT) -> WorkArea {
@@ -2347,11 +2408,16 @@ unsafe fn monitor_work_area(pt: POINT) -> WorkArea {
     };
     if GetMonitorInfoW(hmon, &mut mi).as_bool() {
         let r: RECT = mi.rcWork;
+        let lift = if is_taskbar_autohide() && r.bottom == mi.rcMonitor.bottom {
+            6
+        } else {
+            0
+        };
         WorkArea {
             left: r.left,
             top: r.top,
             right: r.right,
-            bottom: r.bottom,
+            bottom: r.bottom - lift,
         }
     } else {
         WorkArea {
@@ -2525,7 +2591,7 @@ unsafe extern "system" fn peer_wnd_proc(
                     slot.model.on_drag_start();
                 }
                 if slot.view.drag_moved {
-                    let area = peer_work_area(&slot.model);
+                    let area = peer_work_area(&slot.model, &rt.model.settings);
                     slot.model.set_drag_position(
                         (pt.x - slot.view.drag_offset_x) as f32,
                         (pt.y - slot.view.drag_offset_y) as f32,
@@ -2547,7 +2613,7 @@ unsafe extern "system" fn peer_wnd_proc(
                     return;
                 }
                 if slot.view.drag_moved {
-                    let area = peer_work_area(&slot.model);
+                    let area = peer_work_area(&slot.model, &rt.model.settings);
                     slot.model
                         .on_drag_release(area, rt.model.settings.gravity);
                 } else {

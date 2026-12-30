@@ -5,7 +5,8 @@ use std::path::Path;
 
 use chibi_companion::character::{discover_characters, LoadedCharacter, PersonalityTraits};
 use chibi_companion::config::{
-    ActionPace, MovementMode, MovementZone, PerformanceConfig, PerformancePreset, Settings,
+    enumerate_desktop_monitors, ActionPace, MovementMode, MovementZone, PerformanceConfig,
+    PerformancePreset, Settings,
 };
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
 use chibi_companion::llm::{
@@ -569,14 +570,112 @@ impl Performance {
                 ui.hyperlink_to(tr("Guía interactiva de API keys →"), AI_WEB_GUIDE_URL);
             });
         });
-        muted(
-            ui,
-            &p,
-            tr("Pollinations viene listo por defecto gratis y sin API key. Si un proveedor no está configurado se omite sin fallar, y si uno se agota pasa automáticamente al siguiente en orden de prioridad."),
-        );
+
+        // Clear live status banner so users instantly know if AI is active, ready, or off
+        let mut enabled = cx.settings.llm.enabled;
+        let active_chain = self.llm_draft.active_chain();
+        let primary_prov = active_chain.first().cloned();
+        let primary_probe = primary_prov
+            .as_ref()
+            .and_then(|prov| self.llm_statuses.get(&prov.id).cloned());
+        let mut quick_probe: Option<llm::AiProviderConfig> = None;
+
+        egui::Frame::new()
+            .fill(color(p.bg))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if enabled {
+                    success(&p).gamma_multiply(0.6)
+                } else {
+                    color(p.border)
+                },
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    if !enabled {
+                        badge(ui, tr("IA desactivada"), color(p.text_muted));
+                        muted(ui, &p, tr("Frases integradas del chibi · 0 tráfico de red."));
+                    } else if let Some((ProviderProbeState::Connected, _)) = &primary_probe {
+                        badge(ui, tr("IA funcionando"), success(&p));
+                        if let Some(prov) = &primary_prov {
+                            muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
+                        }
+                    } else if let Some((ProviderProbeState::Error, _)) = &primary_probe {
+                        badge(ui, tr("Error de conexión"), warning(&p));
+                        if let Some(prov) = &primary_prov {
+                            muted(ui, &p, format!("· {}", prov.name));
+                        }
+                    } else if let Some(prov) = &primary_prov {
+                        badge(ui, tr("IA activa y lista"), success(&p));
+                        muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
+                    } else {
+                        badge(ui, tr("Sin proveedor listo"), warning(&p));
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !enabled {
+                            if primary(ui, &p, tr("Modo rápido (Gratis, sin API key)")).clicked() {
+                                // Ensure Pollinations fast keyless slot is enabled & first
+                                if let Some(pos) = self
+                                    .llm_draft
+                                    .providers
+                                    .iter()
+                                    .position(|prov| prov.id == "pollinations")
+                                {
+                                    self.llm_draft.providers[pos].enabled = true;
+                                    let pol = self.llm_draft.providers.remove(pos);
+                                    self.llm_draft.providers.insert(0, pol);
+                                }
+                                self.llm_draft.dynamic_bubbles = true;
+                                self.llm_draft.proactive_comments = true;
+                                if !self.llm_draft.screen_disclaimer_accepted {
+                                    self.ai_disclaimer_open = true;
+                                    self.ai_disclaimer_enables_screen = false;
+                                } else {
+                                    self.llm_draft.enabled = true;
+                                    let to_save = self.llm_draft.normalized();
+                                    if cx.update_settings(|s| s.llm = to_save.clone()) {
+                                        self.llm_draft = to_save;
+                                        enabled = true;
+                                        quick_probe = self.llm_draft.providers.first().cloned();
+                                        cx.toast(tr("Modo rápido de IA activado (Pollinations gratis)"));
+                                    }
+                                }
+                            }
+                        } else if let Some(prov) = &primary_prov {
+                            if ui
+                                .add_enabled(
+                                    !cx.is_busy(),
+                                    egui::Button::new(tr("Probar si funciona")),
+                                )
+                                .clicked()
+                            {
+                                quick_probe = Some(prov.clone());
+                            }
+                        }
+                    });
+                });
+                if let Some((st, msg)) = &primary_probe {
+                    ui.add_space(4.0);
+                    let tint = match st {
+                        ProviderProbeState::Connected => success(&p),
+                        ProviderProbeState::Unconfigured => color(p.text_muted),
+                        ProviderProbeState::Error => warning(&p),
+                    };
+                    ui.add(egui::Label::new(RichText::new(msg).small().color(tint)).wrap());
+                }
+                ui.add_space(4.0);
+                muted(
+                    ui,
+                    &p,
+                    tr("Cómo usarla: 1) Activa el Modo rápido (gratis y sin cuenta) · 2) Haz clic en tu chibi o clic derecho → «Hablar con el chibi (IA)...» · 3) Personaliza cómo habla abajo."),
+                );
+            });
         ui.add_space(6.0);
 
-        let mut enabled = cx.settings.llm.enabled;
         if ui
             .checkbox(&mut enabled, tr("Activar modelo IA (LLM)"))
             .changed()
@@ -591,36 +690,57 @@ impl Performance {
             }
         }
 
+        if let Some(prov) = quick_probe {
+            if !cx.is_busy() {
+                cx.background(tr("Comprobando conexión y modelos IA…"), move || {
+                    Event::LlmProbed(llm::probe_provider_entry(&prov))
+                });
+            }
+        }
+
         ui.add_enabled_ui(enabled, |ui| {
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let active_count = self.llm_draft.active_chain().len();
-                badge(
-                    ui,
-                    &trf("{0} proveedores listos", &[&active_count]),
-                    if active_count > 0 {
-                        success(&p)
-                    } else {
-                        color(p.text_muted)
-                    },
-                );
-                if ui
-                    .button(tr("+ Agregar proveedor compatible con OpenAI"))
-                    .clicked()
-                {
-                    let new_id = self.llm_draft.add_custom_openai_provider();
-                    self.llm_expanded.insert(new_id);
-                }
-            });
-            ui.add_space(8.0);
-
             let mut move_up: Option<usize> = None;
             let mut move_down: Option<usize> = None;
             let mut remove_idx: Option<usize> = None;
             let mut probe_provider: Option<llm::AiProviderConfig> = None;
-            let total = self.llm_draft.providers.len();
 
-            for idx in 0..total {
+            ui.collapsing(
+                trf(
+                    "Proveedores avanzados, modelos y API keys ({0} listos)",
+                    &[&self.llm_draft.active_chain().len()],
+                ),
+                |ui| {
+                    muted(
+                        ui,
+                        &p,
+                        tr("Pollinations viene listo por defecto gratis y sin API key. Si un proveedor no está configurado se omite sin fallar, y si uno se agota pasa automáticamente al siguiente en orden de prioridad."),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let active_count = self.llm_draft.active_chain().len();
+                        badge(
+                            ui,
+                            &trf("{0} proveedores listos", &[&active_count]),
+                            if active_count > 0 {
+                                success(&p)
+                            } else {
+                                color(p.text_muted)
+                            },
+                        );
+                        if ui
+                            .button(tr("+ Agregar proveedor compatible con OpenAI"))
+                            .clicked()
+                        {
+                            let new_id = self.llm_draft.add_custom_openai_provider();
+                            self.llm_expanded.insert(new_id);
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    let total = self.llm_draft.providers.len();
+
+                    for idx in 0..total {
                 let pid = self.llm_draft.providers[idx].id.clone();
                 let is_expanded = self.llm_expanded.contains(&pid);
                 let is_configured = self.llm_draft.providers[idx].is_configured();
@@ -835,8 +955,9 @@ impl Performance {
                             }
                         }
                     });
-                ui.add_space(6.0);
-            }
+                    ui.add_space(6.0);
+                }
+            });
 
             if let Some(i) = move_up {
                 if i > 0 {
@@ -1150,6 +1271,7 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
     let mut auto_activity = cx.settings.auto_activity;
     let mut auto_move = cx.settings.effective_auto_move();
     let mut movement_mode = cx.settings.movement_mode;
+    let mut monitor_idx = cx.settings.movement_monitor_index;
     let mut zone = cx.settings.movement_zone;
     let mut always_on_top = cx.settings.always_on_top;
     let mut gravity = cx.settings.gravity;
@@ -1159,8 +1281,8 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
     ui.label(RichText::new(tr("Modo de movimiento y pantallas")).strong());
     ui.horizontal_wrapped(|ui| {
         for (mode, label) in [
-            (MovementMode::SingleMonitor, tr("Esta pantalla")),
             (MovementMode::MultiMonitor, tr("Saltar entre pantallas")),
+            (MovementMode::SingleMonitor, tr("Pantalla específica")),
             (MovementMode::CustomZone, tr("Zona invisible")),
             (MovementMode::Stationary, tr("Quieto (sin moverse)")),
         ] {
@@ -1176,8 +1298,44 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
         muted(
             ui,
             &p,
-            tr("El chibi puede caminar y saltar entre todos tus monitores conectados."),
+            tr("Tu chibi y los chibis de tus amigos en Chibi Link pueden caminar y saltar entre todos tus monitores conectados."),
         );
+    } else if movement_mode == MovementMode::SingleMonitor {
+        let monitors = enumerate_desktop_monitors();
+        if monitors.is_empty() {
+            muted(
+                ui,
+                &p,
+                tr("Todos los chibis se mantendrán únicamente en tu pantalla principal."),
+            );
+        } else {
+            muted(
+                ui,
+                &p,
+                tr("Elige en qué pantalla específica se quedarán tu chibi y los de Chibi Link:"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for mon in &monitors {
+                    let label = if mon.is_primary {
+                        trf(
+                            "Pantalla {0} ({1}×{2} · Principal)",
+                            &[&(mon.index + 1), &mon.width(), &mon.height()],
+                        )
+                    } else {
+                        trf(
+                            "Pantalla {0} ({1}×{2})",
+                            &[&(mon.index + 1), &mon.width(), &mon.height()],
+                        )
+                    };
+                    let selected = monitor_idx == mon.index
+                        || (monitor_idx >= monitors.len() && mon.index == 0);
+                    if chip(ui, &p, &label, selected, false).clicked() {
+                        monitor_idx = mon.index;
+                        changed = true;
+                    }
+                }
+            });
+        }
     } else if movement_mode == MovementMode::CustomZone {
         muted(
             ui,
@@ -1247,7 +1405,7 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
         if !auto_move {
             movement_mode = MovementMode::Stationary;
         } else if movement_mode == MovementMode::Stationary {
-            movement_mode = MovementMode::SingleMonitor;
+            movement_mode = MovementMode::MultiMonitor;
         }
         changed = true;
     }
@@ -1267,6 +1425,7 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
             s.auto_activity = auto_activity;
             s.auto_move = auto_move;
             s.movement_mode = movement_mode;
+            s.movement_monitor_index = monitor_idx;
             s.movement_zone = zone;
             s.always_on_top = always_on_top;
             s.gravity = gravity;

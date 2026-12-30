@@ -116,10 +116,44 @@ test("enforces max 6 peers per room, 4KB cap, and per-socket rate limit", () => 
   // Non-E2EE HTTP POST must return 400
   assert.equal(room.handleHttpPost("hello world").status, 400);
 
-  // Per-socket sliding-window flood (>30 frames in 10s) closes abusive socket with 1008
+  // Per-socket sliding-window flood (>48 frames in 10s) closes abusive socket with 1008
   const abuser = sockets[0];
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < 52; i++) {
     room.handleMessage(abuser, VALID_WIRE);
   }
   assert.equal(abuser.closed?.code, 1008);
+});
+
+test("reconnect replaces stale socket without ghost leave and keeps lastPresence separate from chat", () => {
+  const ctx = new FakeRoomCtx();
+  let now = 1_750_000_000_000;
+  const room = new ChibiRoomCore(ctx, () => now);
+
+  const wsA1 = new FakeSocket();
+  const wsB = new FakeSocket();
+  assert.equal(room.acceptPeer(wsA1, "d-peerA00000000001"), true);
+  assert.equal(room.acceptPeer(wsB, "d-peerB00000000002"), true);
+  // Existing peer A receives peer_joined when B arrives
+  assert.equal(wsA1.sent.at(-1).event, "peer_joined");
+
+  const presenceWire = "v1:" + "P".repeat(90);
+  const chatWire = "v1:" + "C".repeat(90);
+  room.handleMessage(wsA1, `P:${presenceWire}`);
+  room.handleMessage(wsA1, `M:${chatWire}`);
+
+  // Peer C joins -> receives A's presence (NOT overwritten by ephemeral chat!)
+  const wsC = new FakeSocket();
+  assert.equal(room.acceptPeer(wsC, "d-peerC00000000003"), true);
+  assert.equal(wsC.sent[1].message, presenceWire);
+
+  // Peer A reconnects on wsA2 before wsA1's close event fires
+  const wsA2 = new FakeSocket();
+  assert.equal(room.acceptPeer(wsA2, "d-peerA00000000001"), true);
+  assert.equal(wsA1.closed?.reason, "replaced_by_reconnect");
+
+  const bCountBefore = wsB.sent.length;
+  ctx.remove(wsA1);
+  room.handleClose(wsA1);
+  // B must NOT receive a ghost `leave` because wsA2 is still live!
+  assert.equal(wsB.sent.length, bCountBefore);
 });

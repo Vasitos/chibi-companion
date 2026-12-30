@@ -250,19 +250,141 @@ impl ShortcutConfig {
     }
 }
 
-/// Controls where the chibi is allowed to walk, run, and hop on the desktop.
+/// Controls where the chibi (and local/linked peer chibis) are allowed to walk, run, and hop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementMode {
-    /// Stays within the current monitor's work area (default).
+    /// Walks and hops freely across all connected monitors (default).
     #[default]
-    SingleMonitor,
-    /// Walks and hops freely across all connected monitors.
     MultiMonitor,
+    /// Stays on one specific monitor selected by `movement_monitor_index`.
+    SingleMonitor,
     /// Confined to an invisible user-defined screen rectangle (`movement_zone`).
     CustomZone,
     /// Stays in place without autonomous walking or running.
     Stationary,
+}
+
+/// Snapshot of a connected desktop display's usable work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMonitor {
+    pub index: usize,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub is_primary: bool,
+}
+
+impl DesktopMonitor {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+
+    pub fn tuple(self) -> (i32, i32, i32, i32) {
+        (self.left, self.top, self.right, self.bottom)
+    }
+}
+
+/// Returns true on Windows when the taskbar is set to Auto-Hide (`ABS_AUTOHIDE`).
+#[cfg(target_os = "windows")]
+pub fn is_taskbar_autohide() -> bool {
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
+    let mut abd = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) };
+    (state & (ABS_AUTOHIDE as usize)) != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_taskbar_autohide() -> bool {
+    false
+}
+
+/// Enumerates connected desktop monitors (Primary first, then left-to-right).
+/// Automatically reserves a subtle 6px lift when Windows auto-hide taskbar is enabled so
+/// hovering the screen bottom still summons the taskbar cleanly without hiding the chibi.
+#[cfg(target_os = "windows")]
+pub fn enumerate_desktop_monitors() -> Vec<DesktopMonitor> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+
+    struct RawMon {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        is_primary: bool,
+        auto_hide_lift: bool,
+    }
+
+    unsafe extern "system" fn cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(lparam.0 as *mut Vec<RawMon>);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            let full = mi.rcMonitor;
+            let is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+            out.push(RawMon {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+                is_primary,
+                auto_hide_lift: r.bottom == full.bottom,
+            });
+        }
+        BOOL(1)
+    }
+
+    let autohide = is_taskbar_autohide();
+    let mut raw: Vec<RawMon> = Vec::with_capacity(4);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC(std::ptr::null_mut()),
+            None,
+            Some(cb),
+            LPARAM(&mut raw as *mut Vec<RawMon> as isize),
+        );
+    }
+    raw.sort_by_key(|m| (!m.is_primary, m.left, m.top));
+    raw.into_iter()
+        .enumerate()
+        .map(|(index, m)| DesktopMonitor {
+            index,
+            left: m.left,
+            top: m.top,
+            right: m.right,
+            bottom: if autohide && m.auto_hide_lift {
+                m.bottom - 6
+            } else {
+                m.bottom
+            },
+            is_primary: m.is_primary,
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn enumerate_desktop_monitors() -> Vec<DesktopMonitor> {
+    Vec::new()
 }
 
 /// Invisible user-defined screen rectangle (in desktop pixels) for `MovementMode::CustomZone`.
@@ -288,16 +410,26 @@ impl Default for MovementZone {
 
 /// Resolves the effective desktop movement bounds `(left, top, right, bottom)` for the active
 /// `MovementMode`. Guarantees a minimum 320x240 box and clamps custom zones inside available
-/// monitors so the chibi can never be trapped off-screen.
+/// monitors so neither your chibi nor linked friend chibis can ever be trapped off-screen.
 pub fn resolve_movement_bounds(
     mode: MovementMode,
+    monitor_index: usize,
     zone: MovementZone,
     current: (i32, i32, i32, i32),
     all_monitors: &[(i32, i32, i32, i32)],
     center_x: i32,
 ) -> (i32, i32, i32, i32) {
     match mode {
-        MovementMode::SingleMonitor | MovementMode::Stationary => current,
+        MovementMode::Stationary => current,
+        MovementMode::SingleMonitor => {
+            if let Some(&picked) = all_monitors.get(monitor_index) {
+                picked
+            } else if let Some(&first) = all_monitors.first() {
+                first
+            } else {
+                current
+            }
+        }
         MovementMode::MultiMonitor => {
             if all_monitors.len() <= 1 {
                 return current;
@@ -357,6 +489,8 @@ pub struct Settings {
     pub size: i32,
     pub auto_move: bool,
     pub movement_mode: MovementMode,
+    /// Selected monitor index (0 = Primary) when `movement_mode == MovementMode::SingleMonitor`.
+    pub movement_monitor_index: usize,
     pub movement_zone: MovementZone,
     pub action_pace: ActionPace,
     pub always_on_top: bool,
@@ -447,7 +581,8 @@ impl Default for Settings {
             use_character_theme: true,
             size: 190,
             auto_move: true,
-            movement_mode: MovementMode::SingleMonitor,
+            movement_mode: MovementMode::MultiMonitor,
+            movement_monitor_index: 0,
             movement_zone: MovementZone::default(),
             action_pace: ActionPace::Normal,
             always_on_top: true,
@@ -672,6 +807,7 @@ impl Settings {
         self.size = fresh.size;
         self.auto_move = fresh.auto_move;
         self.movement_mode = fresh.movement_mode;
+        self.movement_monitor_index = fresh.movement_monitor_index;
         self.movement_zone = fresh.movement_zone;
         self.always_on_top = fresh.always_on_top;
         self.gravity = fresh.gravity;
@@ -1022,35 +1158,40 @@ mod tests {
 
     #[test]
     fn movement_mode_constrains_single_multi_custom_zone_and_stationary() {
+        assert_eq!(MovementMode::default(), MovementMode::MultiMonitor);
         let mon1 = (0, 0, 1920, 1040);
         let mon2 = (1920, 40, 3840, 1080);
         let all = [mon1, mon2];
 
-        // SingleMonitor keeps the current monitor
+        // SingleMonitor selects the specifically chosen monitor index
         assert_eq!(
-            resolve_movement_bounds(MovementMode::SingleMonitor, MovementZone::default(), mon1, &all, 500),
+            resolve_movement_bounds(MovementMode::SingleMonitor, 0, MovementZone::default(), mon1, &all, 500),
             mon1
+        );
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::SingleMonitor, 1, MovementZone::default(), mon1, &all, 500),
+            mon2
         );
 
         // MultiMonitor spans horizontally across all screens while tracking vertical floor per monitor
         assert_eq!(
-            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 500),
+            resolve_movement_bounds(MovementMode::MultiMonitor, 0, MovementZone::default(), mon1, &all, 500),
             (0, 0, 3840, 1040)
         );
         assert_eq!(
-            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 2400),
+            resolve_movement_bounds(MovementMode::MultiMonitor, 0, MovementZone::default(), mon1, &all, 2400),
             (0, 40, 3840, 1080)
         );
 
         // CustomZone clamps within desktop bounds and enforces a safe minimum 320x240 box
         let tiny_zone = MovementZone { left: 100, top: 200, right: 120, bottom: 210 };
-        let resolved_tiny = resolve_movement_bounds(MovementMode::CustomZone, tiny_zone, mon1, &all, 110);
+        let resolved_tiny = resolve_movement_bounds(MovementMode::CustomZone, 0, tiny_zone, mon1, &all, 110);
         assert!(resolved_tiny.2 - resolved_tiny.0 >= 320);
         assert!(resolved_tiny.3 - resolved_tiny.1 >= 240);
 
         let valid_zone = MovementZone { left: 1200, top: 400, right: 1850, bottom: 1020 };
         assert_eq!(
-            resolve_movement_bounds(MovementMode::CustomZone, valid_zone, mon1, &all, 1500),
+            resolve_movement_bounds(MovementMode::CustomZone, 0, valid_zone, mon1, &all, 1500),
             (1200, 400, 1850, 1020)
         );
 

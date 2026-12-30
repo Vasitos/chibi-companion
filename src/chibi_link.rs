@@ -44,20 +44,23 @@ use crate::config::write_atomic;
 use crate::http_client::{PersistentPoster, PostResult, StreamCancelHandle};
 use crate::i18n::{tr, trf};
 
-pub const DEFAULT_RELAY_URL: &str = "https://ntfy.sh";
+pub const DEFAULT_RELAY_URL: &str = "https://chibi-link-relay.vasitos-chibi.workers.dev";
 pub const MAX_GROUP_PEERS: usize = 4;
-const USER_AGENT: &str = "ChibiCompanion/3.7 (E2EE-Link)";
+const USER_AGENT: &str = "ChibiCompanion/3.24 (E2EE-Link)";
 const AAD_TAG: &[u8] = b"chibi-link-e2ee-v1";
 const WIRE_PREFIX: &str = "v1:";
 const REPLAY_WINDOW_SECS: i64 = 900; // ±15 min (clock-skew resilient; seen-nonce cache blocks all replays)
 const PRESENCE_COOLDOWN: Duration = Duration::from_secs(12);
+const DUPLEX_PRESENCE_COOLDOWN: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(300); // 5 min (~12/hr — stays well under ntfy 250/day IP quota)
+const DUPLEX_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(55); // Crisp Cloudflare WS keepalive (20:1 free tier)
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(660); // 11 min (> 2x heartbeat; instant "bye" handles clean exits)
 const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(60);
 const SLOW_SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(300);
 const MAX_FAST_SEARCH_HELLOS: u8 = 3;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(220);
+const DUPLEX_PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(60);
 const MAX_SEEN_NONCES: usize = 2048;
 const IDENTITY_FILE: &str = "chibi_link_device";
 const DEVICE_SID_PREFIX: &str = "d-";
@@ -80,6 +83,8 @@ pub struct LinkConfig {
     pub enabled: bool,
     pub nickname: String,
     pub pairing_code: String,
+    /// Opt-in advanced override: when false (default), ALWAYS uses the official Cloudflare relay.
+    pub use_custom_relay: bool,
     pub relay_url: String,
     pub last_peer_name: String,
     pub last_peer_char_id: String,
@@ -102,6 +107,7 @@ impl Default for LinkConfig {
             enabled: false,
             nickname: "Mi Chibi".to_string(),
             pairing_code: String::new(),
+            use_custom_relay: false,
             relay_url: DEFAULT_RELAY_URL.to_string(),
             last_peer_name: String::new(),
             last_peer_char_id: String::new(),
@@ -115,6 +121,18 @@ impl Default for LinkConfig {
 }
 
 impl LinkConfig {
+    /// Returns the active relay base URL. Unless the user explicitly opts into
+    /// `use_custom_relay`, everyone uses the official Cloudflare Workers relay automatically.
+    pub fn effective_relay_url(&self) -> String {
+        if self.use_custom_relay {
+            let trimmed = self.relay_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        DEFAULT_RELAY_URL.to_string()
+    }
+
     #[allow(dead_code)]
     pub fn has_saved_connection(&self) -> bool {
         derive_topic_and_key(&self.pairing_code).is_ok()
@@ -134,11 +152,7 @@ impl LinkConfig {
         } else {
             label
         };
-        let relay = if self.relay_url.trim().is_empty() {
-            DEFAULT_RELAY_URL.to_string()
-        } else {
-            self.relay_url.trim().to_string()
-        };
+        let relay = self.effective_relay_url();
         let now = unix_now();
         if let Some(existing) = self.saved_rooms.iter_mut().find(|r| {
             r.id == topic
@@ -361,11 +375,7 @@ pub fn publish_one_shot(
     if clean.is_empty() {
         return Err(tr("El mensaje está vacío").to_string());
     }
-    let relay = if cfg.relay_url.trim().is_empty() {
-        DEFAULT_RELAY_URL.to_string()
-    } else {
-        cfg.relay_url.trim().trim_end_matches('/').to_string()
-    };
+        let relay = cfg.effective_relay_url();
     let safe_relay = validate_safe_https_url(&relay)?;
     let (topic, key) = derive_topic_and_key(&cfg.pairing_code)?;
     let payload = WirePayload {
@@ -561,6 +571,7 @@ struct NtfyEnvelope {
 struct TxJob {
     wire: String,
     is_chat: bool,
+    is_presence: bool,
     pace_ms: u64,
 }
 
@@ -1080,6 +1091,7 @@ impl ChibiLinkClient {
         tx.send(TxJob {
             wire,
             is_chat: false,
+            is_presence: false,
             pace_ms: 0,
         })
         .is_ok()
@@ -1128,7 +1140,11 @@ impl ChibiLinkClient {
                 return false;
             };
             let pace_ms = if idx + 1 < total as usize {
-                PREVIEW_CHUNK_PACE.as_millis() as u64
+                if self.ws_duplex_ready.load(Ordering::Relaxed) {
+                    DUPLEX_PREVIEW_CHUNK_PACE.as_millis() as u64
+                } else {
+                    PREVIEW_CHUNK_PACE.as_millis() as u64
+                }
             } else {
                 0
             };
@@ -1136,6 +1152,7 @@ impl ChibiLinkClient {
                 .send(TxJob {
                     wire,
                     is_chat: false,
+                    is_presence: false,
                     pace_ms,
                 })
                 .is_err()
@@ -1187,11 +1204,7 @@ impl ChibiLinkClient {
         if !self.cfg.enabled {
             return;
         }
-        let relay = if self.cfg.relay_url.trim().is_empty() {
-            DEFAULT_RELAY_URL.to_string()
-        } else {
-            self.cfg.relay_url.trim().trim_end_matches('/').to_string()
-        };
+        let relay = self.cfg.effective_relay_url();
         let Ok(safe_relay) = validate_safe_https_url(&relay) else {
             return;
         };
@@ -1238,11 +1251,22 @@ impl ChibiLinkClient {
                         }
                     }
                     // Prefer duplex WebSocket send on Cloudflare Workers (20:1 Free Plan quota,
-                    // ~20ms latency); seamlessly fall back to HTTPS POST for ntfy.sh / Unix.
-                    let outcome = if tx_duplex.load(Ordering::Relaxed)
-                        && tx_cancel.send_ws_text(&job.wire)
-                    {
-                        PostResult::Ok
+                    // ~20ms latency); tag presence vs ephemeral frames so the relay never overwrites
+                    // cached presence with a chat message or reaction.
+                    let outcome = if tx_duplex.load(Ordering::Relaxed) {
+                        let tagged = if job.is_presence {
+                            format!("P:{}", job.wire)
+                        } else {
+                            format!("M:{}", job.wire)
+                        };
+                        if tx_cancel.send_ws_text(&tagged) {
+                            PostResult::Ok
+                        } else {
+                            poster
+                                .as_mut()
+                                .map(|p| p.post_status(&tx_path, &job.wire))
+                                .unwrap_or(PostResult::Failed(0))
+                        }
                     } else {
                         poster
                             .as_mut()
@@ -1336,6 +1360,15 @@ impl ChibiLinkClient {
                                 // Auto-send a fresh hello whenever the WebSocket opens/recovers
                                 // (e.g. after PC boot Wi-Fi comes up or user toggles online ON)
                                 opened_bg.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            if env.event == "peer_joined" {
+                                // A new peer just entered the room: immediately push fresh live
+                                // presence + pose so both sides synchronize in <150ms!
+                                if env.sid != my_sid {
+                                    reply_bg.store(true, Ordering::Relaxed);
+                                    joined_bg.store(true, Ordering::Relaxed);
+                                }
                                 return;
                             }
                             if env.event == "leave" {
@@ -1483,11 +1516,27 @@ impl ChibiLinkClient {
                 .last_presence_sent
                 .map(|t| t.elapsed() >= search_interval)
                 .unwrap_or(true);
-        // If we just sent our presence within the last 3s, don't double-reply on a handshake echo.
+        let is_duplex = self.ws_duplex_ready.load(Ordering::Relaxed);
+        let presence_cd = if is_duplex {
+            DUPLEX_PRESENCE_COOLDOWN
+        } else {
+            PRESENCE_COOLDOWN
+        };
+        let heartbeat_cd = if is_duplex {
+            DUPLEX_HEARTBEAT_INTERVAL
+        } else {
+            HEARTBEAT_INTERVAL
+        };
+        let reply_guard = if is_duplex {
+            Duration::from_millis(800)
+        } else {
+            Duration::from_secs(3)
+        };
+        // If we just sent our presence, avoid double-replying on a handshake echo.
         let need_reply = reply_requested
             && self
                 .last_presence_sent
-                .map(|t| t.elapsed() >= Duration::from_secs(3))
+                .map(|t| t.elapsed() >= reply_guard)
                 .unwrap_or(true);
         let char_changed = char_id != self.last_sent_char_id;
         let changed =
@@ -1495,11 +1544,11 @@ impl ChibiLinkClient {
         let due_change = changed
             && self
                 .last_presence_sent
-                .map(|t| t.elapsed() >= PRESENCE_COOLDOWN)
+                .map(|t| t.elapsed() >= presence_cd)
                 .unwrap_or(true);
         let due_heartbeat = self
             .last_presence_sent
-            .map(|t| t.elapsed() >= HEARTBEAT_INTERVAL)
+            .map(|t| t.elapsed() >= heartbeat_cd)
             .unwrap_or(true);
 
         if !initial_hello
@@ -1612,6 +1661,7 @@ impl ChibiLinkClient {
         tx.send(TxJob {
             wire,
             is_chat,
+            is_presence: matches!(kind, "hello" | "presence"),
             pace_ms: 0,
         })
         .is_ok()
