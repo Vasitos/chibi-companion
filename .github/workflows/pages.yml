@@ -6,9 +6,9 @@ on:
     paths:
       - 'docs/web/**'
       - '.github/workflows/pages.yml'
-  release:
-    types: [published]
-  # release.yml publishes with GITHUB_TOKEN, and GitHub does not send `release` events for that.
+  # Deploy automatically from `main` right after a Release finishes.
+  # Note: Do NOT add `release: [published]` here — GitHub fires that event on the release tag
+  # (`refs/tags/v*`), which the `github-pages` environment protection rule rejects.
   workflow_run:
     workflows: ["Release (Windows, macOS & Linux — Ubuntu, Fedora, Arch)"]
     types: [completed]
