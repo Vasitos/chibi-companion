@@ -71,8 +71,8 @@ export class ChibiRoomCore {
       winCount: 0,
     });
 
-    // 1. Tell the client the stream is open (compatible with ChibiLinkClient envelope)
-    ws.send(makeEnvelope("open", {}, now));
+    // 1. Tell the client the stream is open and supports duplex WS frames (20:1 Free Plan quota)
+    ws.send(makeEnvelope("open", { duplex: true }, now));
 
     // 2. Immediately replay every active peer's latest encrypted presence so 2-way visibility is instant!
     for (const peer of existing) {
