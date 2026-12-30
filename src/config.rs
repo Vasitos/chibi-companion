@@ -320,6 +320,12 @@ pub struct Settings {
     pub toys_enabled: bool,
     /// Active `.chibiext` plugin IDs (Microkernel Extension Host).
     pub enabled_plugins: Vec<String>,
+    /// Public Chess.com username for read-only Daily Game turn alerts & puzzle/stats (Chess extension).
+    pub chess_com_username: String,
+    /// Alert via chibi bubble when it becomes your turn in a Chess.com Daily game.
+    pub chess_turn_alerts: bool,
+    /// Personal best clear times (seconds) per Minesweeper difficulty (`beginner`, `intermediate`, `expert`).
+    pub minesweeper_best_secs: HashMap<String, u32>,
     /// User's birthday as `(month, day)` for `on_birthday` plugin rules. Never leaves this PC.
     pub birthday: Option<(u32, u32)>,
     /// User-configurable single-key shortcuts when the companion window has focus.
@@ -383,6 +389,9 @@ impl Default for Settings {
             weather: WeatherConfig::default(),
             toys_enabled: true,
             enabled_plugins: Vec::new(),
+            chess_com_username: String::new(),
+            chess_turn_alerts: true,
+            minesweeper_best_secs: HashMap::new(),
             birthday: None,
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,

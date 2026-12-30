@@ -1,12 +1,24 @@
 //! Interactive Games Arena in Chibi Studio:
 //! Built-in lively mini-games (Tic-Tac-Toe, Shell/Cup Game, Ball Rally) +
-//! dynamic tabs unlocked when downloadable game extensions (Chess, Minesweeper) are installed.
+//! dynamic tabs unlocked when downloadable game extensions (`chess`, `minesweeper`) are installed.
+
+use std::sync::mpsc::{self, Receiver};
 
 use chibi_companion::games::ball_rally::BallRally;
+use chibi_companion::games::chess::{
+    fetch_daily_puzzle, fetch_daily_turn_games, fetch_player_stats, ChessGame, ChessMove,
+    ChessStatus, Color as ChessColor, DailyPuzzle, DailyTurnGame, PlayerStats,
+};
+use chibi_companion::games::minesweeper::{
+    Difficulty as MineDifficulty, HintKind, MineStatus, Minesweeper,
+};
 use chibi_companion::games::shell_game::{ShellGame, ShellPhase};
 use chibi_companion::games::tic_tac_toe::{Cell, Difficulty as TttDifficulty, Outcome, TicTacToe};
 use chibi_companion::i18n::{tr, trf};
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use chibi_companion::plugin_host;
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 
 use crate::studio::theme_bridge::{color, success, warning};
 use crate::studio::widgets::{badge, card, chip, muted, primary, section, title};
@@ -18,6 +30,16 @@ pub enum ActiveGameTab {
     TicTacToe,
     ShellGame,
     BallRally,
+    Chess,
+    Minesweeper,
+}
+
+enum ChessFetchMsg {
+    Done {
+        turns: Result<Vec<DailyTurnGame>, String>,
+        puzzle: Result<DailyPuzzle, String>,
+        stats: Result<PlayerStats, String>,
+    },
 }
 
 pub struct GamesView {
@@ -25,6 +47,21 @@ pub struct GamesView {
     ttt: TicTacToe,
     shell: ShellGame,
     ball: BallRally,
+    // Downloadable Chess extension state (only used when installed & enabled)
+    chess: ChessGame,
+    chess_selected: Option<usize>,
+    chess_ai_depth: u8,
+    chess_user_draft: String,
+    chess_user_synced: bool,
+    chess_turns: Vec<DailyTurnGame>,
+    chess_puzzle: Option<DailyPuzzle>,
+    chess_stats: Option<PlayerStats>,
+    chess_status_msg: Option<String>,
+    chess_loading: bool,
+    chess_rx: Option<Receiver<ChessFetchMsg>>,
+    // Downloadable Minesweeper extension state
+    mine: Minesweeper,
+    mine_recorded_win: bool,
     last_frame_t: Option<f64>,
 }
 
@@ -35,13 +72,83 @@ impl Default for GamesView {
             ttt: TicTacToe::default(),
             shell: ShellGame::default(),
             ball: BallRally::default(),
+            chess: ChessGame::default(),
+            chess_selected: None,
+            chess_ai_depth: 2,
+            chess_user_draft: String::new(),
+            chess_user_synced: false,
+            chess_turns: Vec::new(),
+            chess_puzzle: None,
+            chess_stats: None,
+            chess_status_msg: None,
+            chess_loading: false,
+            chess_rx: None,
+            mine: Minesweeper::default(),
+            mine_recorded_win: false,
             last_frame_t: None,
         }
     }
 }
 
 impl GamesView {
+    fn poll_chess_bg(&mut self) {
+        let Some(rx) = &self.chess_rx else {
+            return;
+        };
+        if let Ok(ChessFetchMsg::Done {
+            turns,
+            puzzle,
+            stats,
+        }) = rx.try_recv()
+        {
+            self.chess_loading = false;
+            self.chess_rx = None;
+            let mut errs = Vec::new();
+            match turns {
+                Ok(list) => self.chess_turns = list,
+                Err(e) => errs.push(e),
+            }
+            if let Ok(pz) = puzzle {
+                self.chess_puzzle = Some(pz);
+            }
+            if let Ok(st) = stats {
+                self.chess_stats = Some(st);
+            }
+            self.chess_status_msg = errs.into_iter().next();
+        }
+    }
+
+    fn fetch_chess_com(&mut self, username: String, ctx: egui::Context) {
+        if self.chess_loading {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.chess_rx = Some(rx);
+        self.chess_loading = true;
+        self.chess_status_msg = None;
+        std::thread::spawn(move || {
+            let puzzle = fetch_daily_puzzle();
+            let (turns, stats) = if username.trim().is_empty() {
+                (Ok(Vec::new()), Ok(PlayerStats::default()))
+            } else {
+                (fetch_daily_turn_games(&username), fetch_player_stats(&username))
+            };
+            let _ = tx.send(ChessFetchMsg::Done {
+                turns,
+                puzzle,
+                stats,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        self.poll_chess_bg();
+        if !self.chess_user_synced {
+            self.chess_user_draft = cx.settings.chess_com_username.clone();
+            self.chess_user_synced = true;
+        }
+
         let p = cx.palette();
         let now = ui.ctx().input(|i| i.time);
         let dt = self
@@ -50,6 +157,23 @@ impl GamesView {
             .unwrap_or(0.016)
             .clamp(0.0, 0.05);
         self.last_frame_t = Some(now);
+
+        let plugins_root = plugin_host::plugins_dir();
+        let has_chess = plugin_host::is_game_extension_enabled(
+            &plugins_root,
+            &cx.settings.enabled_plugins,
+            "chess",
+        );
+        let has_mine = plugin_host::is_game_extension_enabled(
+            &plugins_root,
+            &cx.settings.enabled_plugins,
+            "minesweeper",
+        );
+        if (self.tab == ActiveGameTab::Chess && !has_chess)
+            || (self.tab == ActiveGameTab::Minesweeper && !has_mine)
+        {
+            self.tab = ActiveGameTab::TicTacToe;
+        }
 
         ui.horizontal_wrapped(|ui| {
             title(
@@ -61,16 +185,31 @@ impl GamesView {
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            for (tab, label) in [
-                (ActiveGameTab::TicTacToe, tr("3 en raya")),
-                (ActiveGameTab::ShellGame, tr("¿Dónde está la bolita?")),
-                (ActiveGameTab::BallRally, tr("Pelota interactiva")),
-            ] {
-                if chip(ui, &p, label, self.tab == tab, false).clicked() {
+            let mut tabs = vec![
+                (ActiveGameTab::TicTacToe, tr("3 en raya"), false),
+                (ActiveGameTab::ShellGame, tr("¿Dónde está la bolita?"), false),
+                (ActiveGameTab::BallRally, tr("Pelota interactiva"), false),
+            ];
+            if has_chess {
+                tabs.push((ActiveGameTab::Chess, tr("Ajedrez"), !self.chess_turns.is_empty()));
+            }
+            if has_mine {
+                tabs.push((ActiveGameTab::Minesweeper, tr("Buscaminas"), false));
+            }
+            for (tab, label, marked) in tabs {
+                if chip(ui, &p, label, self.tab == tab, marked).clicked() {
                     self.tab = tab;
                 }
             }
         });
+        if !has_chess || !has_mine {
+            ui.add_space(2.0);
+            muted(
+                ui,
+                &p,
+                tr("¿Quieres Ajedrez (con avisos de Chess.com) o Buscaminas? Descárgalos desde Extensiones → Juegos."),
+            );
+        }
         ui.add_space(10.0);
 
         egui::ScrollArea::vertical()
@@ -82,6 +221,8 @@ impl GamesView {
                     ActiveGameTab::TicTacToe => self.ui_tic_tac_toe(ui, cx),
                     ActiveGameTab::ShellGame => self.ui_shell_game(ui, cx, dt),
                     ActiveGameTab::BallRally => self.ui_ball_rally(ui, cx, dt),
+                    ActiveGameTab::Chess => self.ui_chess(ui, cx),
+                    ActiveGameTab::Minesweeper => self.ui_minesweeper(ui, cx, dt),
                 }
             });
     }
@@ -259,7 +400,6 @@ impl GamesView {
             let (stage, _) = ui.allocate_exact_size(Vec2::new(stage_w, stage_h), Sense::hover());
             let painter = ui.painter_at(stage);
 
-            // Stage tabletop
             painter.rect_filled(stage, CornerRadius::same(14), color(p.bg));
             painter.rect_stroke(
                 stage,
@@ -273,7 +413,6 @@ impl GamesView {
                 Stroke::new(2.0_f32, color(p.border)),
             );
 
-            // Draw golden ball when visible
             if self.shell.ball_is_visible() {
                 let (bx, by) = self.shell.ball_visual_xy();
                 let bp = Pos2::new(stage.left() + bx * stage_w, stage.top() + by * stage_h);
@@ -286,7 +425,6 @@ impl GamesView {
                 );
             }
 
-            // Draw 3 clickable cups sorted by Y for natural depth overlap
             let mut order = [0usize, 1, 2];
             order.sort_by(|&a, &b| {
                 self.shell
@@ -318,13 +456,11 @@ impl GamesView {
                     _ => color(p.accent),
                 };
 
-                // Cup shadow on table
                 painter.circle_filled(
                     Pos2::new(cx_pos, table_y + 4.0),
                     24.0,
                     Color32::from_rgba_unmultiplied(0, 0, 0, 45),
                 );
-                // Trapezoid cup polygon
                 let pts = vec![
                     Pos2::new(cx_pos - 26.0, cy_pos - 34.0),
                     Pos2::new(cx_pos + 26.0, cy_pos - 34.0),
@@ -336,7 +472,6 @@ impl GamesView {
                     cup_fill,
                     Stroke::new(2.0_f32, color(p.accent_text).gamma_multiply(0.55)),
                 ));
-                // Decorative rim & stripe
                 painter.line_segment(
                     [
                         Pos2::new(cx_pos - 38.0, cy_pos + 34.0),
@@ -390,7 +525,6 @@ impl GamesView {
             let (court, resp) = ui.allocate_exact_size(Vec2::new(cw, ch), Sense::click());
             let painter = ui.painter_at(court);
 
-            // Court background & floor
             painter.rect_filled(court, CornerRadius::same(14), color(p.bg));
             painter.rect_stroke(
                 court,
@@ -404,7 +538,6 @@ impl GamesView {
                 Stroke::new(2.0_f32, color(p.border)),
             );
 
-            // Motion trail
             for (idx, &(tx, ty)) in self.ball.trail.iter().enumerate() {
                 let frac = (idx + 1) as f32 / (self.ball.trail.len().max(1) as f32);
                 let pos = Pos2::new(court.left() + tx * cw, court.top() + ty * ch);
@@ -415,18 +548,15 @@ impl GamesView {
                 );
             }
 
-            // Chibi catcher avatar on the court floor
             let chibi_px = Pos2::new(
                 court.left() + self.ball.chibi_x * cw,
                 floor_y - 22.0 - self.ball.chibi_hop * 22.0,
             );
             painter.circle_filled(chibi_px, 18.0, color(p.accent));
             painter.circle_stroke(chibi_px, 18.0, Stroke::new(2.0_f32, color(p.text)));
-            // Cute eyes on court chibi
             painter.circle_filled(Pos2::new(chibi_px.x - 5.5, chibi_px.y - 3.0), 2.5, color(p.accent_text));
             painter.circle_filled(Pos2::new(chibi_px.x + 5.5, chibi_px.y - 3.0), 2.5, color(p.accent_text));
 
-            // Spinning ball
             let bp = Pos2::new(
                 court.left() + self.ball.ball_x * cw,
                 court.top() + self.ball.ball_y * ch,
@@ -440,7 +570,6 @@ impl GamesView {
                 Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 185)),
             );
 
-            // Sparkle particles
             for pt in &self.ball.particles {
                 let pp = Pos2::new(court.left() + pt.x * cw, court.top() + pt.y * ch);
                 let a = (pt.life * 2.0).clamp(0.0, 1.0);
@@ -454,6 +583,451 @@ impl GamesView {
                     self.ball.kick_at(nx, ny);
                 }
             }
+        });
+    }
+
+    fn ui_chess(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+
+        // 1. Chess.com Safe Read-Only Integration Card (Daily Turn Alerts, Puzzle, Stats)
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section(ui, tr("Conexión segura con Chess.com (solo lectura)"));
+            muted(
+                ui,
+                &p,
+                tr("Usa la API pública oficial de Chess.com sin contraseña ni riesgo de baneo: avisa cuando es tu turno en partidas diarias, muestra tu ELO y carga el reto diario."),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Usuario de Chess.com:"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.chess_user_draft)
+                        .hint_text("ej. hikaru")
+                        .desired_width(180.0),
+                );
+                if ui.button(tr("Guardar")).clicked() {
+                    let user = self.chess_user_draft.trim().to_string();
+                    cx.update_settings(|s| s.chess_com_username = user.clone());
+                    self.fetch_chess_com(user, ui.ctx().clone());
+                    cx.toast(tr("Usuario de Chess.com guardado"));
+                }
+                if ui
+                    .add_enabled(!self.chess_loading, egui::Button::new(tr("Sincronizar ahora")))
+                    .clicked()
+                {
+                    let user = self.chess_user_draft.trim().to_string();
+                    self.fetch_chess_com(user, ui.ctx().clone());
+                }
+            });
+            let mut alerts = cx.settings.chess_turn_alerts;
+            if ui
+                .checkbox(
+                    &mut alerts,
+                    tr("Avisarme en el chibi cuando sea mi turno en partidas diarias de Chess.com"),
+                )
+                .changed()
+            {
+                cx.update_settings(|s| s.chess_turn_alerts = alerts);
+            }
+            if let Some(err) = &self.chess_status_msg {
+                ui.label(RichText::new(err).small().color(Color32::from_rgb(239, 68, 68)));
+            }
+            if let Some(st) = &self.chess_stats {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(r) = st.daily {
+                        badge(ui, &format!("Daily: {r}"), color(p.accent));
+                    }
+                    if let Some(r) = st.rapid {
+                        badge(ui, &format!("Rapid: {r}"), success(&p));
+                    }
+                    if let Some(r) = st.blitz {
+                        badge(ui, &format!("Blitz: {r}"), warning(&p));
+                    }
+                    if let Some(r) = st.bullet {
+                        badge(ui, &format!("Bullet: {r}"), color(p.text_muted));
+                    }
+                });
+            }
+            if !self.chess_turns.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(trf(
+                        "¡Es tu turno en {0} partida(s) diaria(s)!",
+                        &[&self.chess_turns.len()],
+                    ))
+                    .strong()
+                    .color(success(&p)),
+                );
+                for g in &self.chess_turns {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(trf("Contra {0}", &[&g.opponent]));
+                        ui.hyperlink_to(tr("Abrir en Chess.com"), &g.url);
+                    });
+                }
+            }
+            if let Some(pz) = self.chess_puzzle.clone() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(trf("Reto diario: {0}", &[&pz.title])).strong());
+                    if ui.button(tr("Cargar en tablero")).clicked() {
+                        if let Some(loaded) = ChessGame::from_fen(&pz.fen) {
+                            self.chess = loaded;
+                            self.chess_selected = None;
+                        }
+                    }
+                    ui.hyperlink_to("Chess.com", &pz.url);
+                });
+            }
+        });
+        ui.add_space(10.0);
+
+        // 2. Playable Chess Board vs Chibi
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Ajedrez contra tu chibi"));
+                ui.add_space(10.0);
+                for (depth, label) in [
+                    (1u8, tr("Casual")),
+                    (2u8, tr("Normal")),
+                    (3u8, tr("Retador")),
+                ] {
+                    if chip(ui, &p, label, self.chess_ai_depth == depth, false).clicked() {
+                        self.chess_ai_depth = depth;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr("Reiniciar tablero")).clicked() {
+                        self.chess = ChessGame::new();
+                        self.chess_selected = None;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let status = match self.chess.status {
+                ChessStatus::Playing => {
+                    if self.chess.turn == ChessColor::White {
+                        tr("Turno de Blancas (tú)")
+                    } else {
+                        tr("Turno de Negras (Chibi)")
+                    }
+                }
+                ChessStatus::Check => tr("¡Jaque!"),
+                ChessStatus::Checkmate(ChessColor::White) => tr("¡Jaque mate! Ganaste la partida."),
+                ChessStatus::Checkmate(ChessColor::Black) => tr("¡Jaque mate! Tu chibi ganó esta partida."),
+                ChessStatus::Stalemate => tr("Tablas por ahogado."),
+            };
+            ui.label(RichText::new(status).strong().color(color(p.accent)));
+            ui.add_space(8.0);
+
+            let sq_px = 46.0_f32;
+            let board_px = sq_px * 8.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(board_px), Sense::hover());
+            let painter = ui.painter_at(rect);
+            let legal_targets: Vec<ChessMove> = self
+                .chess_selected
+                .map(|s| self.chess.legal_moves_from(s))
+                .unwrap_or_default();
+
+            let light_sq = Color32::from_rgb(238, 224, 200);
+            let dark_sq = Color32::from_rgb(168, 130, 98);
+
+            for sq in 0..64 {
+                let r = sq / 8;
+                let c = sq % 8;
+                let cr = Rect::from_min_size(
+                    Pos2::new(rect.left() + c as f32 * sq_px, rect.top() + r as f32 * sq_px),
+                    Vec2::splat(sq_px),
+                );
+                let resp = ui.interact(cr, ui.id().with(("chess_sq", sq)), Sense::click());
+                let is_light = (r + c) % 2 == 0;
+                let mut bg = if is_light { light_sq } else { dark_sq };
+                if self.chess.last_move.is_some_and(|(a, b)| a == sq || b == sq) {
+                    bg = bg.blend(Color32::from_rgba_unmultiplied(246, 214, 92, 110));
+                }
+                if self.chess_selected == Some(sq) {
+                    bg = bg.blend(color(p.accent).gamma_multiply(0.45));
+                }
+                painter.rect_filled(cr, CornerRadius::ZERO, bg);
+
+                if legal_targets.iter().any(|m| m.to == sq) {
+                    painter.circle_filled(
+                        cr.center(),
+                        if self.chess.board[sq].is_some() { 18.0 } else { 6.5 },
+                        color(p.accent).gamma_multiply(0.55),
+                    );
+                }
+
+                if let Some(piece) = self.chess.board[sq] {
+                    let fg = if piece.color == ChessColor::White {
+                        Color32::from_rgb(255, 255, 255)
+                    } else {
+                        Color32::from_rgb(28, 24, 30)
+                    };
+                    let outline = if piece.color == ChessColor::White {
+                        Color32::from_rgb(40, 32, 36)
+                    } else {
+                        Color32::from_rgb(245, 240, 232)
+                    };
+                    // Crisp piece badge with subtle contrast halo so pieces read cleanly in any font
+                    painter.circle_filled(
+                        cr.center(),
+                        16.5,
+                        if piece.color == ChessColor::White {
+                            Color32::from_rgba_unmultiplied(32, 26, 36, 150)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 248, 236, 130)
+                        },
+                    );
+                    painter.text(
+                        cr.center(),
+                        egui::Align2::CENTER_CENTER,
+                        piece.kind.glyph(piece.color),
+                        egui::FontId::proportional(24.0),
+                        fg,
+                    );
+                    painter.text(
+                        Pos2::new(cr.right() - 7.0, cr.bottom() - 8.0),
+                        egui::Align2::CENTER_CENTER,
+                        piece.kind.ascii(piece.color),
+                        egui::FontId::proportional(9.5),
+                        outline,
+                    );
+                }
+
+                if resp.clicked()
+                    && matches!(self.chess.status, ChessStatus::Playing | ChessStatus::Check)
+                {
+                    if self.chess_selected.is_some() {
+                        if let Some(mv) = legal_targets.iter().copied().find(|m| m.to == sq) {
+                            if self.chess.make_move(mv) {
+                                self.chess_selected = None;
+                                // Chibi replies immediately as Black!
+                                if self.chess.turn == ChessColor::Black
+                                    && matches!(
+                                        self.chess.status,
+                                        ChessStatus::Playing | ChessStatus::Check
+                                    )
+                                {
+                                    if let Some(ai_mv) = self.chess.best_ai_move(self.chess_ai_depth)
+                                    {
+                                        self.chess.make_move(ai_mv);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if self.chess.board[sq].is_some_and(|pc| pc.color == self.chess.turn) {
+                        self.chess_selected = Some(sq);
+                    } else {
+                        self.chess_selected = None;
+                    }
+                }
+            }
+            painter.rect_stroke(
+                rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.5_f32, color(p.border)),
+                StrokeKind::Outside,
+            );
+        });
+    }
+
+    fn ui_minesweeper(&mut self, ui: &mut Ui, cx: &mut Cx, dt: f32) {
+        let p = cx.palette();
+        self.mine.tick(dt);
+        if self.mine.status == MineStatus::Playing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.mine.status == MineStatus::Won && !self.mine_recorded_win {
+            self.mine_recorded_win = true;
+            let key = self.mine.difficulty.key().to_string();
+            let secs = self.mine.elapsed_secs.round().max(1.0) as u32;
+            let is_record = cx
+                .settings
+                .minesweeper_best_secs
+                .get(&key)
+                .map(|&old| secs < old)
+                .unwrap_or(true);
+            if is_record {
+                cx.update_settings(|s| {
+                    s.minesweeper_best_secs.insert(key.clone(), secs);
+                });
+            }
+        }
+
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                section(ui, tr("Buscaminas"));
+                ui.add_space(10.0);
+                for (diff, label) in [
+                    (MineDifficulty::Beginner, tr("Principiante (9×9)")),
+                    (MineDifficulty::Intermediate, tr("Intermedio (16×16)")),
+                    (MineDifficulty::Expert, tr("Experto (30×16)")),
+                ] {
+                    if chip(ui, &p, label, self.mine.difficulty == diff, false).clicked() {
+                        self.mine = Minesweeper::new(diff);
+                        self.mine_recorded_win = false;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr("Nueva partida")).clicked() {
+                        self.mine = Minesweeper::new(self.mine.difficulty);
+                        self.mine_recorded_win = false;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.mine.status == MineStatus::Playing,
+                            egui::Button::new(tr("Pista lógica")),
+                        )
+                        .clicked()
+                    {
+                        self.mine.last_hint = self.mine.suggest_hint();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                badge(
+                    ui,
+                    &trf("Minas: {0}", &[&self.mine.remaining_mines()]),
+                    color(p.accent),
+                );
+                badge(
+                    ui,
+                    &trf("Tiempo: {0}s", &[&(self.mine.elapsed_secs as u32)]),
+                    color(p.text_muted),
+                );
+                if self.mine.three_bv > 0 {
+                    badge(ui, &format!("3BV: {}", self.mine.three_bv), warning(&p));
+                }
+                if let Some(&best) = cx
+                    .settings
+                    .minesweeper_best_secs
+                    .get(self.mine.difficulty.key())
+                {
+                    badge(ui, &trf("Récord: {0}s", &[&best]), success(&p));
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Primer clic siempre seguro con apertura en cascada. Clic izquierdo abre (o chord en números completos), clic derecho coloca bandera."),
+            );
+            if self.mine.status == MineStatus::Won {
+                ui.label(
+                    RichText::new(tr("¡Tablero despejado! Tu chibi celebra tu victoria~"))
+                        .strong()
+                        .color(success(&p)),
+                );
+            } else if self.mine.status == MineStatus::Lost {
+                ui.label(
+                    RichText::new(tr("¡Boom! Tocaste una mina. ¡Intenta otra vez!"))
+                        .strong()
+                        .color(Color32::from_rgb(239, 68, 68)),
+                );
+            }
+            ui.add_space(8.0);
+
+            let cell_px = if self.mine.width > 18 { 24.0_f32 } else { 28.0_f32 };
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                let grid_w = cell_px * self.mine.width as f32;
+                let grid_h = cell_px * self.mine.height as f32;
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, grid_h), Sense::hover());
+                let painter = ui.painter_at(rect);
+
+                for y in 0..self.mine.height {
+                    for x in 0..self.mine.width {
+                        let idx = self.mine.idx(x, y);
+                        let cell = self.mine.cells[idx];
+                        let cr = Rect::from_min_size(
+                            Pos2::new(
+                                rect.left() + x as f32 * cell_px + 1.0,
+                                rect.top() + y as f32 * cell_px + 1.0,
+                            ),
+                            Vec2::splat(cell_px - 2.0),
+                        );
+                        let resp = ui.interact(cr, ui.id().with(("mine", x, y)), Sense::click());
+                        let is_hint = self.mine.last_hint.filter(|h| h.x == x && h.y == y);
+
+                        let fill = if cell.revealed {
+                            if cell.has_mine {
+                                Color32::from_rgb(220, 60, 60)
+                            } else {
+                                color(p.bg)
+                            }
+                        } else if let Some(h) = is_hint {
+                            match h.kind {
+                                HintKind::Safe => success(&p).gamma_multiply(0.38),
+                                HintKind::Mine => Color32::from_rgb(239, 68, 68).gamma_multiply(0.38),
+                            }
+                        } else if resp.hovered() {
+                            color(p.hover)
+                        } else {
+                            color(p.surface)
+                        };
+                        painter.rect_filled(cr, CornerRadius::same(4), fill);
+                        painter.rect_stroke(
+                            cr,
+                            CornerRadius::same(4),
+                            Stroke::new(
+                                if is_hint.is_some() { 1.8_f32 } else { 1.0_f32 },
+                                if is_hint.is_some() {
+                                    color(p.accent)
+                                } else {
+                                    color(p.border)
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+
+                        if cell.revealed {
+                            if cell.has_mine {
+                                painter.circle_filled(cr.center(), cell_px * 0.24, Color32::BLACK);
+                            } else if cell.adjacent > 0 {
+                                let num_col = match cell.adjacent {
+                                    1 => Color32::from_rgb(59, 130, 246),
+                                    2 => Color32::from_rgb(34, 197, 94),
+                                    3 => Color32::from_rgb(239, 68, 68),
+                                    4 => Color32::from_rgb(139, 92, 246),
+                                    5 => Color32::from_rgb(217, 119, 6),
+                                    6 => Color32::from_rgb(6, 182, 212),
+                                    _ => color(p.text),
+                                };
+                                painter.text(
+                                    cr.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    cell.adjacent.to_string(),
+                                    egui::FontId::proportional(cell_px * 0.54),
+                                    num_col,
+                                );
+                            }
+                        } else if cell.flagged {
+                            painter.text(
+                                cr.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "F",
+                                egui::FontId::proportional(cell_px * 0.52),
+                                Color32::from_rgb(239, 68, 68),
+                            );
+                        }
+
+                        if resp.clicked() {
+                            if cell.revealed && cell.adjacent > 0 {
+                                self.mine.chord(x, y);
+                            } else {
+                                self.mine.reveal(x, y);
+                            }
+                        } else if resp.secondary_clicked() {
+                            self.mine.toggle_flag(x, y);
+                        }
+                    }
+                }
+            });
         });
     }
 }

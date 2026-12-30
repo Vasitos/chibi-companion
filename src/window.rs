@@ -57,6 +57,7 @@ use crate::peer_chibi::{PeerChibiModel, PeerGroup, PeerSlot};
 use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::sound::{play_event_sound, play_character_voice, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use chibi_companion::games::chess::ChessTurnMonitor;
 use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
@@ -257,6 +258,7 @@ struct AppRuntime {
     dnd: DndController,
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
+    chess_turns: ChessTurnMonitor,
     link: ChibiLinkClient,
     llm: LlmCompanionClient,
     shared_preview_char: Option<String>,
@@ -368,6 +370,14 @@ pub fn run_app() {
             enabled: model.settings.calendar_enabled,
         });
         let weather = WeatherMonitor::start(model.settings.weather.clone());
+        let mut chess_turns = ChessTurnMonitor::new();
+        let chess_on = model.settings.chess_turn_alerts
+            && chibi_companion::plugin_host::is_game_extension_enabled(
+                &chibi_companion::plugin_host::plugins_dir(),
+                &model.settings.enabled_plugins,
+                "chess",
+            );
+        chess_turns.reconfigure(chess_on, &model.settings.chess_com_username);
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = monitor_for_companion(&model.settings);
 
@@ -387,6 +397,7 @@ pub fn run_app() {
             dnd,
             calendar,
             weather,
+            chess_turns,
             link,
             llm: LlmCompanionClient::new(),
             shared_preview_char: None,
@@ -804,6 +815,23 @@ unsafe fn on_tick() {
                 present_peer_frame(slot, &rt.model.settings, &rt.character);
             }
 
+            if let Some(turn_game) = rt.chess_turns.pop_alert() {
+                if !rt.model.should_dnd() {
+                    let msg = trf(
+                        "♟️ ¡Es tu turno en Chess.com contra {0}!",
+                        &[&turn_game.opponent],
+                    );
+                    rt.model.show_important_bubble(&msg, 8.5, ParticleKind::Sparkle);
+                    rt.model.trigger_squash(0.90, 1.14);
+                    play_event_sound_with_pack(
+                        rt.model.settings.active_sound_pack.as_deref(),
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::CalendarReminder,
+                    );
+                }
+            }
             if rt.model.settings.weather.enabled {
                 if let Some(snap) = rt.weather.latest() {
                     rt.model.weather_kind = Some(snap.kind);
@@ -969,6 +997,13 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
     }
     rt.updates.set_config((&fresh).into());
     rt.weather.update_config(fresh.weather.clone());
+    let chess_on = fresh.chess_turn_alerts
+        && chibi_companion::plugin_host::is_game_extension_enabled(
+            &chibi_companion::plugin_host::plugins_dir(),
+            &fresh.enabled_plugins,
+            "chess",
+        );
+    rt.chess_turns.reconfigure(chess_on, &fresh.chess_com_username);
     if fresh.active_character != rt.character.id || rt.character.changed_on_disk() {
         rt.available_characters = discover_characters(&rt.characters_dir);
         let entry = rt
