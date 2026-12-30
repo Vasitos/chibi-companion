@@ -95,7 +95,7 @@ jobs:
 
             # Skip full app release if every file changed since LAST_TAG is only an extension pack
             # (those are published in ~15s by .github/workflows/extensions.yml without rebuilding binaries).
-            NON_EXT_FILES=$(git diff --name-only "${RANGE}" | grep -Ev '^(extensions/|\.github/workflows/extensions\.yml$|docs/|.*\.md$)' || true)
+            NON_EXT_FILES=$(git diff --name-only "${RANGE}" | grep -Ev '^(extensions/|\.github/workflows/(extensions|pages)\.yml$|docs/|.*\.md$)' || true)
             if [ -z "${NON_EXT_FILES}" ]; then
               echo "Only extension packs or docs changed since ${LAST_TAG}; skipping app release."
               echo "should_release=false" >> "${GITHUB_OUTPUT}"
