@@ -1386,6 +1386,21 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Cariño (saludos, sonrojos, mimos)", "Affection (waves, blushes, warmth)", "甘えん坊（挨拶・照れ・なでなで）"),
     ("Curiosidad (espiar, observar actividad)", "Curiosity (peeking, observing activity)", "好奇心（覗き見・作業観察）"),
     ("Conversador (frecuencia de frases e IA)", "Chattiness (phrases & AI frequency)", "おしゃべり（セリフとAIの頻度）"),
+    // Task 5C: Multi-monitor jumping, invisible movement zone & stationary mode
+    ("Modo de movimiento y pantallas", "Movement & monitor mode", "移動とマルチモニター設定"),
+    ("Esta pantalla", "This screen", "この画面のみ"),
+    ("Saltar entre pantallas", "Jump across monitors", "複数画面を移動"),
+    ("Zona invisible", "Invisible zone", "指定エリア内"),
+    ("Quieto (sin moverse)", "Stationary (stay put)", "その場で待機"),
+    ("El chibi puede caminar y saltar entre todos tus monitores conectados.", "Your chibi can walk and hop across all connected monitors.", "接続されているすべてのモニター間を歩いたり飛び移ったりできます。"),
+    ("Limita el movimiento del chibi a un rectángulo invisible (en píxeles de escritorio).", "Confines your chibi to an invisible rectangle (in desktop pixels).", "ちびの移動範囲を画面上の見えない矩形エリア（ピクセル指定）に制限します。"),
+    ("Esquina derecha", "Right corner", "右端コーナー"),
+    ("Borde inferior", "Bottom edge", "画面下部"),
+    ("Centro", "Center", "中央"),
+    ("Izquierda", "Left", "左"),
+    ("Derecha", "Right", "右"),
+    ("Arriba", "Top", "上"),
+    ("Abajo", "Bottom", "下"),
 ];
 
 #[cfg(test)]

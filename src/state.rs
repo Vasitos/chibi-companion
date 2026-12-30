@@ -1783,6 +1783,13 @@ impl CompanionModel {
                     self.tilt_deg = self.walk_phase.sin() * if is_run { 7.2 } else { 5.2 };
                     self.target_squash_x = 1.0 + (1.0 - bounce) * 0.045;
                     self.target_squash_y = 1.0 - (1.0 - bounce) * 0.045;
+                    if self.settings.gravity {
+                        let floor = self.floor_y(area);
+                        let dy = floor - self.pos_y;
+                        if dy.abs() > 1.0 {
+                            self.pos_y += dy * (phys_dt * 10.0).min(1.0);
+                        }
+                    }
                     self.clamp_to_area(area);
                     moved = true;
                 }
@@ -2439,7 +2446,7 @@ impl CompanionModel {
         let traits = self
             .settings
             .effective_personality(&self.settings.active_character, manifest);
-        let weights = Self::behavior_weights(traits, self.settings.auto_move);
+        let weights = Self::behavior_weights(traits, self.settings.effective_auto_move());
         let total: u32 = weights.iter().map(|(_, w)| *w).sum::<u32>().max(1);
         let mut pick = rng.gen_range(0..total);
         let mut choice = CompanionState::Idle;

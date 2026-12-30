@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW,
-    MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    GetMonitorInfoW, MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
@@ -43,7 +43,9 @@ use crate::chibi_link::{
     generate_pairing_code, save_group_snapshot, ChibiLinkClient, GroupMessageEntry,
     GroupPeerSummary, GroupSnapshot, TxFeedback,
 };
-use crate::config::{ActionPace, Settings, SettingsWatcher};
+use crate::config::{
+    resolve_movement_bounds, ActionPace, MovementMode, Settings, SettingsWatcher,
+};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
     prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
@@ -2259,11 +2261,66 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
-    let pt = POINT {
-        x: (model.pos_x + model.window_width() as f32 * 0.5).round() as i32,
-        y: (model.pos_y + model.window_height() as f32 * 0.5).round() as i32,
+    let cx = (model.pos_x + model.window_width() as f32 * 0.5).round() as i32;
+    let cy = (model.pos_y + model.window_height() as f32 * 0.5).round() as i32;
+    let cur = monitor_work_area(POINT { x: cx, y: cy });
+    if matches!(
+        model.settings.movement_mode,
+        MovementMode::SingleMonitor | MovementMode::Stationary
+    ) {
+        return cur;
+    }
+    let all: Vec<(i32, i32, i32, i32)> = all_monitor_work_areas()
+        .into_iter()
+        .map(|a| (a.left, a.top, a.right, a.bottom))
+        .collect();
+    let (left, top, right, bottom) = resolve_movement_bounds(
+        model.settings.movement_mode,
+        model.settings.movement_zone,
+        (cur.left, cur.top, cur.right, cur.bottom),
+        &all,
+        cx,
+    );
+    WorkArea {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let out = &mut *(lparam.0 as *mut Vec<WorkArea>);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
     };
-    monitor_work_area(pt)
+    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        let r = mi.rcWork;
+        out.push(WorkArea {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        });
+    }
+    BOOL(1)
+}
+
+unsafe fn all_monitor_work_areas() -> Vec<WorkArea> {
+    let mut list: Vec<WorkArea> = Vec::with_capacity(4);
+    let _ = EnumDisplayMonitors(
+        HDC(std::ptr::null_mut()),
+        None,
+        Some(enum_monitors_proc),
+        LPARAM(&mut list as *mut Vec<WorkArea> as isize),
+    );
+    list
 }
 
 fn set_all_sizes(rt: &mut AppRuntime, px: i32, area: WorkArea) {

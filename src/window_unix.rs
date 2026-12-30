@@ -281,7 +281,8 @@ impl UnixApp {
     }
 
     fn current_work_area(&self) -> WorkArea {
-        self.window
+        let cur = self
+            .window
             .as_ref()
             .and_then(|win| win.current_monitor().or_else(|| win.primary_monitor()))
             .map(|mon| monitor_work_area(&mon))
@@ -290,7 +291,39 @@ impl UnixApp {
                 top: 0,
                 right: 1280,
                 bottom: 720,
+            });
+        if matches!(
+            self.model.settings.movement_mode,
+            crate::config::MovementMode::SingleMonitor | crate::config::MovementMode::Stationary
+        ) {
+            return cur;
+        }
+        let all: Vec<(i32, i32, i32, i32)> = self
+            .window
+            .as_ref()
+            .map(|win| {
+                win.available_monitors()
+                    .map(|m| {
+                        let a = monitor_work_area(&m);
+                        (a.left, a.top, a.right, a.bottom)
+                    })
+                    .collect()
             })
+            .unwrap_or_default();
+        let cx = (self.model.pos_x + self.model.window_width() as f32 * 0.5).round() as i32;
+        let (left, top, right, bottom) = crate::config::resolve_movement_bounds(
+            self.model.settings.movement_mode,
+            self.model.settings.movement_zone,
+            (cur.left, cur.top, cur.right, cur.bottom),
+            &all,
+            cx,
+        );
+        WorkArea {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     fn on_peer_window_event(&mut self, index: usize, event: WindowEvent) {

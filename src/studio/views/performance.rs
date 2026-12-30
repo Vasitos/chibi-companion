@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chibi_companion::character::{discover_characters, LoadedCharacter, PersonalityTraits};
-use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
+use chibi_companion::config::{
+    ActionPace, MovementMode, MovementZone, PerformanceConfig, PerformancePreset, Settings,
+};
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
 use chibi_companion::llm::{
     self, AiProviderKind, LlmConfig, ProviderProbeState, UserMemory, AI_WEB_GUIDE_URL,
@@ -1146,11 +1148,91 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
 
     let mut auto_music = cx.settings.auto_music;
     let mut auto_activity = cx.settings.auto_activity;
-    let mut auto_move = cx.settings.auto_move;
+    let mut auto_move = cx.settings.effective_auto_move();
+    let mut movement_mode = cx.settings.movement_mode;
+    let mut zone = cx.settings.movement_zone;
     let mut always_on_top = cx.settings.always_on_top;
     let mut gravity = cx.settings.gravity;
     let mut show_bubbles = cx.settings.show_bubbles;
     let mut changed = false;
+
+    ui.label(RichText::new(tr("Modo de movimiento y pantallas")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (mode, label) in [
+            (MovementMode::SingleMonitor, tr("Esta pantalla")),
+            (MovementMode::MultiMonitor, tr("Saltar entre pantallas")),
+            (MovementMode::CustomZone, tr("Zona invisible")),
+            (MovementMode::Stationary, tr("Quieto (sin moverse)")),
+        ] {
+            let selected = movement_mode == mode;
+            if chip(ui, &p, label, selected, false).clicked() && !selected {
+                movement_mode = mode;
+                auto_move = mode != MovementMode::Stationary;
+                changed = true;
+            }
+        }
+    });
+    if movement_mode == MovementMode::MultiMonitor {
+        muted(
+            ui,
+            &p,
+            tr("El chibi puede caminar y saltar entre todos tus monitores conectados."),
+        );
+    } else if movement_mode == MovementMode::CustomZone {
+        muted(
+            ui,
+            &p,
+            tr("Limita el movimiento del chibi a un rectángulo invisible (en píxeles de escritorio)."),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button(tr("Esquina derecha")).clicked() {
+                zone = MovementZone {
+                    left: 1200,
+                    top: 400,
+                    right: 1920,
+                    bottom: 1080,
+                };
+                changed = true;
+            }
+            if ui.small_button(tr("Borde inferior")).clicked() {
+                zone = MovementZone {
+                    left: 0,
+                    top: 680,
+                    right: 1920,
+                    bottom: 1080,
+                };
+                changed = true;
+            }
+            if ui.small_button(tr("Centro")).clicked() {
+                zone = MovementZone {
+                    left: 480,
+                    top: 240,
+                    right: 1440,
+                    bottom: 840,
+                };
+                changed = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Izquierda"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.left).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Derecha"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.right).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Arriba"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.top).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Abajo"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.bottom).speed(8).suffix(" px"))
+                .changed();
+        });
+    }
+    ui.add_space(6.0);
 
     changed |= ui
         .checkbox(&mut auto_music, tr("Detectar música"))
@@ -1158,9 +1240,17 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
     changed |= ui
         .checkbox(&mut auto_activity, tr("Detectar juegos, series y estudio"))
         .changed();
-    changed |= ui
+    if ui
         .checkbox(&mut auto_move, tr("Movimiento automático"))
-        .changed();
+        .changed()
+    {
+        if !auto_move {
+            movement_mode = MovementMode::Stationary;
+        } else if movement_mode == MovementMode::Stationary {
+            movement_mode = MovementMode::SingleMonitor;
+        }
+        changed = true;
+    }
     changed |= ui
         .checkbox(&mut always_on_top, tr("Siempre encima"))
         .changed();
@@ -1176,6 +1266,8 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
             s.auto_music = auto_music;
             s.auto_activity = auto_activity;
             s.auto_move = auto_move;
+            s.movement_mode = movement_mode;
+            s.movement_zone = zone;
             s.always_on_top = always_on_top;
             s.gravity = gravity;
             s.show_bubbles = show_bubbles;
