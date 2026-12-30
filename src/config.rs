@@ -387,6 +387,257 @@ pub fn enumerate_desktop_monitors() -> Vec<DesktopMonitor> {
     Vec::new()
 }
 
+/// Opens a lightweight translucent full-desktop overlay across all monitors on Windows so
+/// the user can click and drag with the mouse to pick their chibi's invisible movement zone.
+/// Press `Esc` or right-click to cancel.
+#[cfg(target_os = "windows")]
+pub fn pick_screen_zone_interactive() -> Option<MovementZone> {
+    use std::cell::RefCell;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+        InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE,
+        DT_VCENTER, HBRUSH, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetMessageW, GetSystemMetrics, LoadCursorW, PostQuitMessage, RegisterClassW,
+        SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow, TranslateMessage, IDC_CROSS,
+        LWA_ALPHA, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SW_SHOW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
+    };
+
+    #[derive(Default)]
+    struct OverlayState {
+        vx: i32,
+        vy: i32,
+        dragging: bool,
+        start: POINT,
+        current: POINT,
+        result: Option<MovementZone>,
+    }
+
+    thread_local! {
+        static OVERLAY: RefCell<OverlayState> = RefCell::new(OverlayState::default());
+    }
+
+    unsafe extern "system" fn overlay_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                OVERLAY.with(|s| {
+                    let mut st = s.borrow_mut();
+                    st.dragging = true;
+                    st.start = pt;
+                    st.current = pt;
+                });
+                let _ = SetCapture(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let active = OVERLAY.with(|s| s.borrow().dragging);
+                if active {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    OVERLAY.with(|s| {
+                        s.borrow_mut().current = pt;
+                    });
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let done = OVERLAY.with(|s| {
+                    let mut st = s.borrow_mut();
+                    if !st.dragging {
+                        return false;
+                    }
+                    st.dragging = false;
+                    st.current = pt;
+                    let left = st.start.x.min(st.current.x);
+                    let right = st.start.x.max(st.current.x);
+                    let top = st.start.y.min(st.current.y);
+                    let bottom = st.start.y.max(st.current.y);
+                    if right - left >= 24 && bottom - top >= 24 {
+                        st.result = Some(MovementZone {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        });
+                    }
+                    true
+                });
+                if done {
+                    let _ = DestroyWindow(hwnd);
+                    PostQuitMessage(0);
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let _ = ReleaseCapture();
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                let _ = ReleaseCapture();
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let bg_brush = CreateSolidBrush(COLORREF(0x001E1612));
+                FillRect(hdc, &ps.rcPaint, bg_brush);
+                let _ = DeleteObject(bg_brush);
+
+                let (vx, vy, dragging, start, cur) = OVERLAY.with(|s| {
+                    let st = s.borrow();
+                    (st.vx, st.vy, st.dragging, st.start, st.current)
+                });
+
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                let _ = SetTextColor(hdc, COLORREF(0x00F5F0FF));
+                let mut hint_rc = RECT {
+                    left: 0,
+                    top: 32,
+                    right: ps.rcPaint.right,
+                    bottom: 84,
+                };
+                let hint: Vec<u16> = tr("Arrastra con el mouse para elegir la zona invisible del chibi · Esc o clic derecho para cancelar")
+                    .encode_utf16()
+                    .collect();
+                let mut hint_buf = hint;
+                let _ = DrawTextW(
+                    hdc,
+                    &mut hint_buf,
+                    &mut hint_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+
+                if dragging {
+                    let l = start.x.min(cur.x) - vx;
+                    let r = start.x.max(cur.x) - vx;
+                    let t = start.y.min(cur.y) - vy;
+                    let b = start.y.max(cur.y) - vy;
+                    let sel_rc = RECT {
+                        left: l,
+                        top: t,
+                        right: r,
+                        bottom: b,
+                    };
+                    let fill_brush = CreateSolidBrush(COLORREF(0x00669CE6));
+                    FillRect(hdc, &sel_rc, fill_brush);
+                    let _ = DeleteObject(fill_brush);
+
+                    let border_pen = CreatePen(PS_SOLID, 3, COLORREF(0x006EE6FF));
+                    let old_pen = SelectObject(hdc, border_pen);
+                    let hollow: HBRUSH = HBRUSH(std::ptr::null_mut());
+                    let old_brush = SelectObject(hdc, hollow);
+                    let _ = windows::Win32::Graphics::Gdi::Rectangle(hdc, l, t, r, b);
+                    SelectObject(hdc, old_brush);
+                    SelectObject(hdc, old_pen);
+                    let _ = DeleteObject(border_pen);
+
+                    let mut dim_rc = sel_rc;
+                    let mut dim_text: Vec<u16> = format!("{} × {} px", (r - l).max(0), (b - t).max(0))
+                        .encode_utf16()
+                        .collect();
+                    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut dim_text,
+                        &mut dim_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe {
+        let hinst = GetModuleHandleW(None).ok()?;
+        let class_name: PCWSTR = w!("ChibiZonePickerOverlay");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(overlay_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(640);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(480);
+
+        OVERLAY.with(|s| {
+            *s.borrow_mut() = OverlayState {
+                vx,
+                vy,
+                dragging: false,
+                start: POINT::default(),
+                current: POINT::default(),
+                result: None,
+            };
+        });
+
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            class_name,
+            w!("Chibi Zone Selector"),
+            WS_POPUP,
+            vx,
+            vy,
+            vw,
+            vh,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .ok()?;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 125, LWA_ALPHA);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        OVERLAY.with(|s| s.borrow().result)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_screen_zone_interactive() -> Option<MovementZone> {
+    None
+}
+
 /// Invisible user-defined screen rectangle (in desktop pixels) for `MovementMode::CustomZone`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

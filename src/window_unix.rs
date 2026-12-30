@@ -778,7 +778,7 @@ impl UnixApp {
 /// Applies the user's local monitor/multi-monitor/custom-zone rules to friend chibis too!
 fn peer_work_area(
     view: &PeerView,
-    peer: &PeerChibiModel,
+    peer: &crate::peer_chibi::PeerChibiModel,
     settings: &Settings,
     fallback: WorkArea,
 ) -> WorkArea {

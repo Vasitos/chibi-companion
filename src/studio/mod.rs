@@ -64,6 +64,7 @@ pub enum Event {
     },
     DraftReady(Result<(), String>),
     LlmProbed(chibi_companion::llm::LlmProbeResult),
+    ZonePicked(Option<chibi_companion::config::MovementZone>),
 }
 
 /// What an open file dialog is for.
@@ -681,6 +682,18 @@ impl StudioApp {
             Event::LlmProbed(res) => {
                 self.performance.apply_llm_probe(res, cx);
             }
+            Event::ZonePicked(Some(zone)) => {
+                if cx.update_settings(|s| {
+                    s.movement_mode = chibi_companion::config::MovementMode::CustomZone;
+                    s.movement_zone = zone;
+                    s.auto_move = true;
+                }) {
+                    let w = (zone.right - zone.left).abs();
+                    let h = (zone.bottom - zone.top).abs();
+                    cx.toast(trf("Zona invisible guardada ({0}×{1} px)", &[&w, &h]));
+                }
+            }
+            Event::ZonePicked(None) => {}
         }
     }
 

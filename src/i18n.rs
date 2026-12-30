@@ -1393,7 +1393,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Zona invisible", "Invisible zone", "指定エリア内"),
     ("Quieto (sin moverse)", "Stationary (stay put)", "その場で待機"),
     ("Tu chibi y los chibis de tus amigos en Chibi Link pueden caminar y saltar entre todos tus monitores conectados.", "Your chibi and your friends' Chibi Link companions can walk and hop across all connected monitors.", "自分のちびもChibi Linkの友達のちびも、接続された全モニター間を歩いたり飛び移ったりできます。"),
-    ("Limita el movimiento del chibi a un rectángulo invisible (en píxeles de escritorio).", "Confines your chibi to an invisible rectangle (in desktop pixels).", "ちびの移動範囲を画面上の見えない矩形エリア（ピクセル指定）に制限します。"),
+    ("Limita el movimiento de todos los chibis a un rectángulo invisible: puedes dibujarlo con el mouse directamente en pantalla o en el mapa de abajo.", "Confines all chibis to an invisible rectangle: drag directly on your screen with the mouse or draw it on the map below.", "すべてのちびを見えない矩形エリア内に制限します。画面上で直接ドラッグするか、下のマップで範囲を描けます。"),
     ("Esquina derecha", "Right corner", "右端コーナー"),
     ("Borde inferior", "Bottom edge", "画面下部"),
     ("Centro", "Center", "中央"),
@@ -1450,6 +1450,10 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Elige en qué pantalla específica se quedarán tu chibi y los de Chibi Link:", "Choose which specific monitor your chibi and Chibi Link friends stay on:", "自分のちびとChibi Linkの友達を表示する特定の画面を選択してください："),
     ("Pantalla {0} ({1}×{2} · Principal)", "Monitor {0} ({1}×{2} · Primary)", "画面 {0} ({1}×{2}・メイン)"),
     ("Pantalla {0} ({1}×{2})", "Monitor {0} ({1}×{2})", "画面 {0} ({1}×{2})"),
+    ("Seleccionar zona con el mouse", "Select zone with mouse", "マウスでエリアを選択"),
+    ("Selecciona la zona en tu pantalla…", "Drag on your screen to pick the zone…", "画面上をドラッグしてエリアを選択してください…"),
+    ("Arrastra con el mouse para elegir la zona invisible del chibi · Esc o clic derecho para cancelar", "Drag with the mouse to choose the chibi's invisible zone · Esc or right-click to cancel", "マウスをドラッグしてちびの移動エリアを選択 · Escまたは右クリックでキャンセル"),
+    ("Zona invisible guardada ({0}×{1} px)", "Invisible zone saved ({0}×{1} px)", "移動エリアを保存しました（{0}×{1} px）"),
 ];
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use std::path::Path;
 
 use chibi_companion::character::{discover_characters, LoadedCharacter, PersonalityTraits};
 use chibi_companion::config::{
-    enumerate_desktop_monitors, ActionPace, MovementMode, MovementZone, PerformanceConfig,
-    PerformancePreset, Settings,
+    enumerate_desktop_monitors, pick_screen_zone_interactive, ActionPace, MovementMode,
+    MovementZone, PerformanceConfig, PerformancePreset, Settings,
 };
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
 use chibi_companion::llm::{
@@ -1340,9 +1340,22 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
         muted(
             ui,
             &p,
-            tr("Limita el movimiento del chibi a un rectángulo invisible (en píxeles de escritorio)."),
+            tr("Limita el movimiento de todos los chibis a un rectángulo invisible: puedes dibujarlo con el mouse directamente en pantalla o en el mapa de abajo."),
         );
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
+            if cfg!(target_os = "windows")
+                && ui
+                    .add_enabled_ui(!cx.is_busy(), |ui| {
+                        primary(ui, &p, tr("Seleccionar zona con el mouse"))
+                    })
+                    .inner
+                    .clicked()
+            {
+                cx.background(tr("Selecciona la zona en tu pantalla…"), move || {
+                    Event::ZonePicked(pick_screen_zone_interactive())
+                });
+            }
             if ui.small_button(tr("Esquina derecha")).clicked() {
                 zone = MovementZone {
                     left: 1200,
@@ -1371,6 +1384,138 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
                 changed = true;
             }
         });
+        ui.add_space(6.0);
+
+        // Cross-platform interactive desktop mini-map: drag directly with the mouse to draw the zone!
+        let monitors = enumerate_desktop_monitors();
+        let (desk_l, desk_t, desk_r, desk_b) = if monitors.is_empty() {
+            (0, 0, 1920, 1080)
+        } else {
+            (
+                monitors.iter().map(|m| m.left).min().unwrap_or(0),
+                monitors.iter().map(|m| m.top).min().unwrap_or(0),
+                monitors.iter().map(|m| m.right).max().unwrap_or(1920),
+                monitors.iter().map(|m| m.bottom).max().unwrap_or(1080),
+            )
+        };
+        let desk_w = (desk_r - desk_l).max(640) as f32;
+        let desk_h = (desk_b - desk_t).max(360) as f32;
+        let map_w = ui.available_width().min(440.0);
+        let map_h = (map_w * (desk_h / desk_w)).clamp(95.0, 175.0);
+        let (map_rect, map_resp) =
+            ui.allocate_exact_size(egui::vec2(map_w, map_h), egui::Sense::click_and_drag());
+        let painter = ui.painter_at(map_rect);
+        painter.rect_filled(map_rect, egui::CornerRadius::same(10), color(p.bg));
+        painter.rect_stroke(
+            map_rect,
+            egui::CornerRadius::same(10),
+            egui::Stroke::new(1.0_f32, color(p.border)),
+            egui::StrokeKind::Inside,
+        );
+
+        let to_map = |dx: i32, dy: i32| -> egui::Pos2 {
+            let nx = ((dx - desk_l) as f32 / desk_w).clamp(0.0, 1.0);
+            let ny = ((dy - desk_t) as f32 / desk_h).clamp(0.0, 1.0);
+            egui::Pos2::new(
+                map_rect.left() + 6.0 + nx * (map_w - 12.0),
+                map_rect.top() + 6.0 + ny * (map_h - 12.0),
+            )
+        };
+        let to_desk = |pt: egui::Pos2| -> (i32, i32) {
+            let nx = ((pt.x - (map_rect.left() + 6.0)) / (map_w - 12.0).max(1.0)).clamp(0.0, 1.0);
+            let ny = ((pt.y - (map_rect.top() + 6.0)) / (map_h - 12.0).max(1.0)).clamp(0.0, 1.0);
+            (
+                desk_l + (nx * desk_w).round() as i32,
+                desk_t + (ny * desk_h).round() as i32,
+            )
+        };
+
+        // Draw each monitor silhouette
+        if monitors.is_empty() {
+            let mr = egui::Rect::from_two_pos(to_map(desk_l, desk_t), to_map(desk_r, desk_b));
+            painter.rect_filled(mr, egui::CornerRadius::same(4), color(p.surface));
+            painter.rect_stroke(
+                mr,
+                egui::CornerRadius::same(4),
+                egui::Stroke::new(1.0_f32, color(p.border)),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            for mon in &monitors {
+                let mr =
+                    egui::Rect::from_two_pos(to_map(mon.left, mon.top), to_map(mon.right, mon.bottom));
+                painter.rect_filled(mr, egui::CornerRadius::same(4), color(p.surface));
+                painter.rect_stroke(
+                    mr,
+                    egui::CornerRadius::same(4),
+                    egui::Stroke::new(1.0_f32, color(p.border)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    egui::Pos2::new(mr.left() + 6.0, mr.top() + 4.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{}", mon.index + 1),
+                    egui::FontId::proportional(11.0),
+                    color(p.text_muted),
+                );
+            }
+        }
+
+        // Interactive click-and-drag directly on the mini-map!
+        let drag_id = ui.id().with("zone_map_drag_origin");
+        if map_resp.drag_started() {
+            if let Some(pos) = map_resp.interact_pointer_pos() {
+                ui.ctx().data_mut(|d| d.insert_temp(drag_id, pos));
+            }
+        }
+        if map_resp.dragged() {
+            if let (Some(origin), Some(cur)) = (
+                ui.ctx().data(|d| d.get_temp::<egui::Pos2>(drag_id)),
+                map_resp.interact_pointer_pos(),
+            ) {
+                let (x0, y0) = to_desk(origin);
+                let (x1, y1) = to_desk(cur);
+                let l = x0.min(x1);
+                let r = x0.max(x1);
+                let t = y0.min(y1);
+                let b = y0.max(y1);
+                if r - l >= 40 && b - t >= 40 {
+                    zone = MovementZone {
+                        left: l,
+                        top: t,
+                        right: r,
+                        bottom: b,
+                    };
+                    changed = true;
+                }
+            }
+        }
+
+        // Draw active invisible zone highlight
+        let zr = egui::Rect::from_two_pos(
+            to_map(zone.left.min(zone.right), zone.top.min(zone.bottom)),
+            to_map(zone.left.max(zone.right), zone.top.max(zone.bottom)),
+        );
+        painter.rect_filled(
+            zr,
+            egui::CornerRadius::same(4),
+            color(p.accent).gamma_multiply(0.28),
+        );
+        painter.rect_stroke(
+            zr,
+            egui::CornerRadius::same(4),
+            egui::Stroke::new(2.0_f32, color(p.accent)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            zr.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{}×{}", (zone.right - zone.left).abs(), (zone.bottom - zone.top).abs()),
+            egui::FontId::proportional(11.0),
+            color(p.text),
+        );
+
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Izquierda"));
             changed |= ui
