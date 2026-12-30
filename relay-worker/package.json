@@ -1,0 +1,15 @@
+{
+  "name": "chibi-link-relay-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-knowledge E2EE WebSocket relay for Chibi Link on Cloudflare Workers + Hibernating Durable Objects (Free Plan compatible)",
+  "scripts": {
+    "test": "node --test test/room.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
