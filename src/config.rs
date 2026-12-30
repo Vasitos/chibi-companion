@@ -32,6 +32,7 @@ pub fn is_portable_mode() -> bool {
 }
 
 use crate::calendar::CustomImportantDate;
+use crate::character::{CharacterManifest, PersonalityTraits};
 use crate::chibi_link::LinkConfig;
 use crate::i18n::{tr, trf, Language};
 use crate::llm::LlmConfig;
@@ -326,6 +327,8 @@ pub struct Settings {
     pub chess_turn_alerts: bool,
     /// Personal best clear times (seconds) per Minesweeper difficulty (`beginner`, `intermediate`, `expert`).
     pub minesweeper_best_secs: HashMap<String, u32>,
+    /// Optional per-character personality trait overrides (`char_id -> PersonalityTraits`).
+    pub personality_overrides: HashMap<String, PersonalityTraits>,
     /// User's birthday as `(month, day)` for `on_birthday` plugin rules. Never leaves this PC.
     pub birthday: Option<(u32, u32)>,
     /// User-configurable single-key shortcuts when the companion window has focus.
@@ -392,6 +395,7 @@ impl Default for Settings {
             chess_com_username: String::new(),
             chess_turn_alerts: true,
             minesweeper_best_secs: HashMap::new(),
+            personality_overrides: HashMap::new(),
             birthday: None,
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
@@ -469,6 +473,19 @@ impl Settings {
             0.0
         };
         (base_secs.max(reading_floor) * self.effective_bubble_duration_scale()).clamp(1.2, 24.0)
+    }
+
+    /// Effective personality traits for `char_id`, favoring user overrides over manifest defaults.
+    pub fn effective_personality(
+        &self,
+        char_id: &str,
+        manifest: &CharacterManifest,
+    ) -> PersonalityTraits {
+        self.personality_overrides
+            .get(char_id)
+            .copied()
+            .unwrap_or(manifest.personality)
+            .clamped()
     }
 
     /// Sets `id` as the Primary Chibi (synced to Chibi Link online) and removes it from extras.

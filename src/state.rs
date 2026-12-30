@@ -2363,41 +2363,100 @@ impl CompanionModel {
         }
     }
 
+    /// Applies an optional AI-selected pose hint (`[POSE:...]`) safely without interrupting
+    /// dragging, falling, Pomodoro focus, or hiding.
+    pub fn apply_llm_pose_hint(
+        &mut self,
+        pose_hint: &str,
+        area: WorkArea,
+        manifest: &CharacterManifest,
+    ) {
+        if self.closing
+            || self.should_dnd()
+            || matches!(
+                self.state,
+                CompanionState::Drag
+                    | CompanionState::Fall
+                    | CompanionState::HardLand
+                    | CompanionState::Hiding
+                    | CompanionState::IntroWave
+                    | CompanionState::OutroWave
+            )
+        {
+            return;
+        }
+        let target = match pose_hint.trim().to_ascii_lowercase().as_str() {
+            "happy" => CompanionState::Happy,
+            "shy" => CompanionState::Shy,
+            "curious" => CompanionState::Curious,
+            "surprised" => CompanionState::Surprised,
+            "pout" => CompanionState::Pout,
+            "wink" => CompanionState::Wink,
+            "dance" => CompanionState::Dance,
+            "jump" => CompanionState::Jump,
+            _ => return,
+        };
+        self.trigger_gesture(target, false, area, manifest);
+    }
+
+    /// Computes personality-weighted autonomous behavior probabilities so energetic chibis
+    /// walk/run/dance more often, cozy chibis nap/relax/sip tea, and curious chibis peek/explore.
+    pub fn behavior_weights(
+        traits: crate::character::PersonalityTraits,
+        allow_move: bool,
+    ) -> Vec<(CompanionState, u32)> {
+        let t = traits.clamped();
+        let e = t.energy as u32;
+        let p = t.playfulness as u32;
+        let a = t.affection as u32;
+        let c = t.curiosity as u32;
+        let calm = 100 - e;
+
+        let mut weights = vec![
+            (CompanionState::Idle, 10 + calm / 6),
+            (CompanionState::SittingIdle, 4 + calm / 5),
+            (CompanionState::Drinking, 4 + calm / 6),
+            (CompanionState::Snack, 4 + (p + calm) / 14),
+            (CompanionState::Relax, 3 + calm / 4),
+            (CompanionState::Sleep, 2 + calm / 4),
+            (CompanionState::Wave, 3 + a / 7),
+            (CompanionState::Happy, 3 + (a + p) / 12),
+            (CompanionState::Shy, 2 + a / 10),
+            (CompanionState::Wink, 3 + p / 7),
+            (CompanionState::Curious, 3 + c / 5),
+            (CompanionState::Dance, 2 + (e + p) / 10),
+            (CompanionState::Jump, 2 + (e + p) / 12),
+        ];
+        if allow_move {
+            weights.push((CompanionState::Walk, 8 + e / 3));
+            weights.push((CompanionState::Run, 2 + e / 5));
+        }
+        weights
+    }
+
     fn choose_next_autonomous_behavior(&mut self, area: WorkArea, manifest: &CharacterManifest) {
         let mut rng = rand::thread_rng();
-        let roll: u32 = rng.gen_range(0..100);
-        let choice = if !self.settings.auto_move {
-            match roll {
-                0..=28 => CompanionState::Idle,
-                29..=40 => CompanionState::SittingIdle,
-                41..=50 => CompanionState::Drinking,
-                51..=60 => CompanionState::Snack,
-                61..=70 => CompanionState::Relax,
-                71..=78 => CompanionState::Wave,
-                79..=86 => CompanionState::Wink,
-                87..=92 => CompanionState::Happy,
-                _ => CompanionState::Sleep,
+        let traits = self
+            .settings
+            .effective_personality(&self.settings.active_character, manifest);
+        let weights = Self::behavior_weights(traits, self.settings.auto_move);
+        let total: u32 = weights.iter().map(|(_, w)| *w).sum::<u32>().max(1);
+        let mut pick = rng.gen_range(0..total);
+        let mut choice = CompanionState::Idle;
+        for (st, w) in weights {
+            if pick < w {
+                choice = st;
+                break;
             }
-        } else {
-            match roll {
-                0..=16 => CompanionState::Idle,
-                17..=42 => CompanionState::Walk,
-                43..=50 => CompanionState::Run,
-                51..=58 => CompanionState::SittingIdle,
-                59..=66 => CompanionState::Drinking,
-                67..=74 => CompanionState::Snack,
-                75..=81 => CompanionState::Relax,
-                82..=87 => CompanionState::Wink,
-                88..=92 => CompanionState::Dance,
-                _ => CompanionState::Sleep,
-            }
-        };
+            pick -= w;
+        }
 
         if choice == CompanionState::Idle {
             let dur = self.next_idle_duration();
             self.enter_state(CompanionState::Idle, dur, area);
         } else {
-            let show_bubble = rng.gen::<f32>() < 0.35;
+            let chat_prob = 0.08 + (traits.chattiness as f32 / 100.0) * 0.62;
+            let show_bubble = rng.gen::<f32>() < chat_prob;
             self.trigger_gesture(choice, show_bubble, area, manifest);
         }
     }
@@ -3052,6 +3111,39 @@ mod tests {
         assert_eq!(
             model.current_link_activity_label(),
             "Escuchando: Blinding Lights de The Weeknd"
+        );
+    }
+
+    #[test]
+    fn personality_traits_shape_autonomous_behavior_weights() {
+        use crate::character::PersonalityTraits;
+
+        let energetic = CompanionModel::behavior_weights(PersonalityTraits::energetic(), true);
+        let cozy = CompanionModel::behavior_weights(PersonalityTraits::cozy(), true);
+
+        let weight = |list: &[(CompanionState, u32)], st: CompanionState| -> u32 {
+            list.iter().find(|(s, _)| *s == st).map(|(_, w)| *w).unwrap_or(0)
+        };
+        let active_sum = |list: &[(CompanionState, u32)]| {
+            weight(list, CompanionState::Walk)
+                + weight(list, CompanionState::Run)
+                + weight(list, CompanionState::Dance)
+                + weight(list, CompanionState::Jump)
+        };
+        let chill_sum = |list: &[(CompanionState, u32)]| {
+            weight(list, CompanionState::Sleep)
+                + weight(list, CompanionState::Relax)
+                + weight(list, CompanionState::SittingIdle)
+                + weight(list, CompanionState::Drinking)
+        };
+
+        assert!(
+            active_sum(&energetic) > active_sum(&cozy) * 2,
+            "energetic chibi must favor movement/dance strongly over cozy chibi"
+        );
+        assert!(
+            chill_sum(&cozy) > chill_sum(&energetic) * 2,
+            "cozy chibi must favor sleep/relax strongly over energetic chibi"
         );
     }
 }

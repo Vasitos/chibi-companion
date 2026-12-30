@@ -598,9 +598,13 @@ unsafe fn on_tick() {
                 }
             }
 
-            // Optional LLM replies (zero overhead when disabled)
+            // Optional LLM replies + proactive context remarks (zero overhead when disabled)
             if let Some(reply) = rt.llm.pop_reply() {
                 if !rt.model.should_dnd() {
+                    if let Some(pose) = reply.pose_hint.as_deref() {
+                        rt.model
+                            .apply_llm_pose_hint(pose, area, &rt.character.manifest);
+                    }
                     let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
                     let kind = if reply.from_user_chat {
                         ParticleKind::Heart
@@ -609,6 +613,27 @@ unsafe fn on_tick() {
                     };
                     rt.model.show_important_bubble(&reply.text, dur, kind);
                 }
+            } else if !rt.model.should_dnd() && rt.model.settings.llm.enabled {
+                let llm_cfg = &rt.model.settings.llm;
+                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
+                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
+                } else {
+                    None
+                };
+                let traits = rt
+                    .model
+                    .settings
+                    .effective_personality(&rt.character.id, &rt.character.manifest);
+                let mut eff_manifest = rt.character.manifest.clone();
+                eff_manifest.personality = traits;
+                let ctx_label = rt.model.current_link_activity_label();
+                rt.llm.maybe_comment_on_context(
+                    llm_cfg,
+                    &eff_manifest,
+                    &ctx_label,
+                    screen_ctx,
+                    traits.chattiness,
+                );
             }
 
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
@@ -1157,11 +1182,28 @@ unsafe fn on_lbutton_up() {
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
                 if rt.model.settings.llm.enabled && rt.model.settings.llm.dynamic_bubbles {
-                    let act = rt.model.current_activity_label().to_string();
-                    rt.llm.request_reactive_bubble(
-                        &rt.model.settings.llm,
-                        &rt.character.manifest,
+                    let llm_cfg = &rt.model.settings.llm;
+                    let act_snap = rt.activity.get_status();
+                    let screen_ctx =
+                        if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
+                            crate::llm::sanitize_screen_context(
+                                &act_snap.foreground_app,
+                                &act_snap.foreground_title,
+                            )
+                        } else {
+                            None
+                        };
+                    let mut eff_manifest = rt.character.manifest.clone();
+                    eff_manifest.personality = rt
+                        .model
+                        .settings
+                        .effective_personality(&rt.character.id, &rt.character.manifest);
+                    let act = rt.model.current_link_activity_label();
+                    rt.llm.request_reactive_bubble_with_context(
+                        llm_cfg,
+                        &eff_manifest,
                         &act,
+                        screen_ctx,
                         "the user clicked or petted you affectionately",
                     );
                 }
@@ -1421,10 +1463,15 @@ unsafe fn handle_menu_command(cmd: u32) {
             if let Some(msg) = prompt_llm_chat(hwnd, cur_pal, &name) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
-                        let act = rt.model.current_activity_label().to_string();
+                        let act = rt.model.current_link_activity_label();
+                        let mut eff_manifest = rt.character.manifest.clone();
+                        eff_manifest.personality = rt
+                            .model
+                            .settings
+                            .effective_personality(&rt.character.id, &rt.character.manifest);
                         if rt.llm.send_user_chat(
                             &rt.model.settings.llm,
-                            &rt.character.manifest,
+                            &eff_manifest,
                             &act,
                             &msg,
                         ) {

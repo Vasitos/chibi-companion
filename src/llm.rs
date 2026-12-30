@@ -204,6 +204,12 @@ pub struct LlmConfig {
     pub dynamic_bubbles: bool,
     /// Remember short preferences/facts the user shares in chat locally on this PC.
     pub learn_from_user: bool,
+    /// Opt-in: let the AI see sanitized active window/game/song context (never passwords/banks/incognito).
+    pub screen_awareness: bool,
+    /// Tracks whether the user explicitly read & accepted the AI privacy disclaimer pop-up.
+    pub screen_disclaimer_accepted: bool,
+    /// Allow gentle proactive AI comments when your activity or screen context changes meaningfully.
+    pub proactive_comments: bool,
 }
 
 impl Default for LlmConfig {
@@ -217,6 +223,9 @@ impl Default for LlmConfig {
             custom_persona: String::new(),
             dynamic_bubbles: true,
             learn_from_user: true,
+            screen_awareness: false,
+            screen_disclaimer_accepted: false,
+            proactive_comments: true,
         }
     }
 }
@@ -581,6 +590,8 @@ impl UserMemory {
 pub struct LlmReply {
     pub text: String,
     pub from_user_chat: bool,
+    /// Optional pose name requested by the AI (`"happy"`, `"shy"`, `"curious"`, `"surprised"`, `"pout"`, `"wink"`, `"dance"`, `"jump"`).
+    pub pose_hint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -626,28 +637,148 @@ fn clean_line(s: &str, max_chars: usize) -> String {
         .to_string()
 }
 
+const SENSITIVE_CONTEXT_KEYWORDS: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "proton pass",
+    "incognito",
+    "inprivate",
+    "private browsing",
+    "navegación privada",
+    "navegacion privada",
+    "tor browser",
+    "password",
+    "contraseña",
+    "contrasena",
+    "sign in",
+    "log in",
+    "login",
+    "iniciar sesión",
+    "iniciar sesion",
+    "authenticator",
+    "2fa",
+    "bancolombia",
+    "bbva",
+    "santander",
+    "davivienda",
+    "nequi",
+    "daviplata",
+    "paypal",
+    "stripe",
+    "banco",
+    "banking",
+    "metamask",
+    "binance",
+    "coinbase",
+    "wallet",
+    "protonmail",
+    "tutanota",
+    ".env",
+    "secret",
+    "keychain",
+    "credential",
+    "api key",
+];
+
+/// Privacy-first filter for active window/screen context before ever sharing with an LLM.
+/// Blocks password managers, private/incognito browsing, banks, auth screens, and `.env`/secret
+/// files, and redacts email addresses and long digit strings (account/order/card numbers).
+pub fn sanitize_screen_context(app: &str, title: &str) -> Option<String> {
+    let app_clean = clean_line(app, 40);
+    let title_clean = clean_line(title, 96);
+    if app_clean.is_empty() && title_clean.is_empty() {
+        return None;
+    }
+    let combined_l = format!("{} {}", app_clean.to_lowercase(), title_clean.to_lowercase());
+    if SENSITIVE_CONTEXT_KEYWORDS
+        .iter()
+        .any(|kw| combined_l.contains(kw))
+    {
+        return None;
+    }
+    // Redact emails and 6+ digit numbers token-by-token so PII never leaves the PC.
+    let safe_title: String = title_clean
+        .split_whitespace()
+        .map(|tok| {
+            let digits = tok.chars().filter(|c| c.is_ascii_digit()).count();
+            if tok.contains('@') || digits >= 6 {
+                "[redacted]"
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let safe_title = clean_line(&safe_title, 90);
+    if safe_title.is_empty() {
+        Some(format!("App: {app_clean}"))
+    } else if app_clean.is_empty() {
+        Some(safe_title)
+    } else {
+        Some(format!("App: {app_clean} — {safe_title}"))
+    }
+}
+
+/// Parses optional `[POSE:<name>]` and `[MEM:<fact>]` tags appended by the LLM, returning
+/// `(clean_reply, maybe_memory_fact, maybe_pose_hint)`.
+pub fn parse_reply_tags(raw: &str) -> (String, Option<String>, Option<String>) {
+    let mut text = raw.trim().trim_matches('"').to_string();
+    let mut fact = None;
+    let mut pose = None;
+
+    if let Some(idx) = text.find("[MEM:") {
+        if let Some(end_rel) = text[idx..].find(']') {
+            let inner = clean_line(&text[idx + 5..idx + end_rel], 90);
+            if inner.len() >= 4 {
+                fact = Some(inner);
+            }
+            text.replace_range(idx..=idx + end_rel, " ");
+        } else {
+            text.truncate(idx);
+        }
+    }
+    if let Some(idx) = text.find("[POSE:") {
+        if let Some(end_rel) = text[idx..].find(']') {
+            let inner = clean_line(&text[idx + 6..idx + end_rel], 20).to_ascii_lowercase();
+            if matches!(
+                inner.as_str(),
+                "happy" | "shy" | "curious" | "surprised" | "pout" | "wink" | "dance" | "jump"
+            ) {
+                pose = Some(inner);
+            }
+            text.replace_range(idx..=idx + end_rel, " ");
+        } else {
+            text.truncate(idx);
+        }
+    }
+    (clean_line(&text, 155), fact, pose)
+}
+
 /// Parses optional `[MEM: <fact>]` tag appended by the model so the chibi learns short
 /// user preferences without a second API call.
 fn split_reply_and_memory(raw: &str) -> (String, Option<String>) {
-    let cleaned = raw.trim().trim_matches('"');
-    if let Some(idx) = cleaned.find("[MEM:") {
-        let reply = clean_line(&cleaned[..idx], 150);
-        let tail = &cleaned[idx + 5..];
-        let fact = tail
-            .split(']')
-            .next()
-            .map(|f| clean_line(f, 90))
-            .filter(|f| f.len() >= 4);
-        (reply, fact)
-    } else {
-        (clean_line(cleaned, 150), None)
-    }
+    let (reply, fact, _) = parse_reply_tags(raw);
+    (reply, fact)
 }
 
 fn build_system_prompt(
     cfg: &LlmConfig,
     manifest: &CharacterManifest,
     activity_label: &str,
+    memory: &UserMemory,
+    allow_memory_tag: bool,
+) -> String {
+    build_system_prompt_with_context(cfg, manifest, activity_label, None, memory, allow_memory_tag)
+}
+
+pub fn build_system_prompt_with_context(
+    cfg: &LlmConfig,
+    manifest: &CharacterManifest,
+    activity_label: &str,
+    screen_context: Option<&str>,
     memory: &UserMemory,
     allow_memory_tag: bool,
 ) -> String {
@@ -667,24 +798,38 @@ fn build_system_prompt(
         }
     }
     let mut prompt = format!(
-        "You are {}, a cute desktop companion chibi. {} Keep every reply VERY short (1 sentence, under 115 characters) so it fits in a tiny speech bubble. Never use markdown, bullet points, or stage directions.\n",
+        "You are {}, a lively desktop companion chibi with a strong, unmistakable personality. {} Embody your character's voice, humor, and traits in every reply — never sound like a generic assistant. Keep every reply concise (1 short sentence, under 120 characters) for a desktop speech bubble. Never use markdown or bullet points.\n",
         manifest.name, lang_hint
     );
     if !manifest.description.trim().is_empty() {
         prompt.push_str(&format!("Character profile: {}\n", manifest.description.trim()));
     }
+    prompt.push_str(&format!(
+        "Behavioral traits: {}.\n",
+        manifest.personality.prompt_summary()
+    ));
     if !samples.is_empty() {
         prompt.push_str(&format!("Voice tone examples: {}\n", samples.join(" | ")));
     }
     if !cfg.custom_persona.trim().is_empty() {
         prompt.push_str(&format!(
-            "User persona preference: {}\n",
+            "Detailed personality instructions (MUST strongly shape your tone and reactions): {}\n",
             cfg.custom_persona.trim()
         ));
     }
     if !activity_label.trim().is_empty() {
         prompt.push_str(&format!("User's current activity: {}.\n", activity_label));
     }
+    if cfg.screen_awareness && cfg.screen_disclaimer_accepted {
+        if let Some(ctx) = screen_context.map(str::trim).filter(|s| !s.is_empty()) {
+            prompt.push_str(&format!(
+                "What is currently on the user's screen (privacy-filtered): {ctx}. You may naturally react to it if relevant!\n"
+            ));
+        }
+    }
+    prompt.push_str(
+        "Optionally append ONE pose tag at the very end to physically act out your reaction: [POSE:happy], [POSE:shy], [POSE:curious], [POSE:surprised], [POSE:pout], [POSE:wink], [POSE:dance], or [POSE:jump].\n",
+    );
     if cfg.learn_from_user && !memory.facts.is_empty() {
         prompt.push_str(&format!(
             "Things you remember about the user: {}.\n",
@@ -1110,6 +1255,8 @@ pub struct LlmCompanionClient {
     in_flight: Arc<Mutex<bool>>,
     cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     last_auto_request: Option<Instant>,
+    last_context_sig: String,
+    last_context_comment: Option<Instant>,
 }
 
 impl Default for LlmCompanionClient {
@@ -1125,6 +1272,8 @@ impl LlmCompanionClient {
             in_flight: Arc::new(Mutex::new(false)),
             cooldowns: Arc::new(Mutex::new(HashMap::new())),
             last_auto_request: None,
+            last_context_sig: String::new(),
+            last_context_comment: None,
         }
     }
 
@@ -1137,6 +1286,17 @@ impl LlmCompanionClient {
         cfg: &LlmConfig,
         manifest: &CharacterManifest,
         activity_label: &str,
+        event_hint: &str,
+    ) {
+        self.request_reactive_bubble_with_context(cfg, manifest, activity_label, None, event_hint);
+    }
+
+    pub fn request_reactive_bubble_with_context(
+        &mut self,
+        cfg: &LlmConfig,
+        manifest: &CharacterManifest,
+        activity_label: &str,
+        screen_ctx: Option<String>,
         event_hint: &str,
     ) {
         if !cfg.enabled || !cfg.dynamic_bubbles {
@@ -1155,7 +1315,53 @@ impl LlmCompanionClient {
             cfg.normalized(),
             manifest.clone(),
             activity_label.to_string(),
+            screen_ctx,
             format!("React naturally in character to this moment: {event_hint}."),
+            false,
+        );
+    }
+
+    /// Gently comments when the user's activity, song, game, or (if opted-in) sanitized active
+    /// window context changes meaningfully. Cooldown scales with `chattiness` (120–240s).
+    pub fn maybe_comment_on_context(
+        &mut self,
+        cfg: &LlmConfig,
+        manifest: &CharacterManifest,
+        activity_label: &str,
+        screen_ctx: Option<String>,
+        chattiness: u8,
+    ) {
+        if !cfg.enabled || !cfg.dynamic_bubbles || !cfg.proactive_comments {
+            return;
+        }
+        let sig = match &screen_ctx {
+            Some(ctx) if cfg.screen_awareness && cfg.screen_disclaimer_accepted => {
+                format!("{activity_label}|{ctx}")
+            }
+            _ => activity_label.to_string(),
+        };
+        if sig.trim().is_empty() || sig == "Disponible" || sig == self.last_context_sig {
+            return;
+        }
+        // Cooldown: chatty (100) -> 110s, balanced (50) -> 175s, quiet (0) -> 240s
+        let cd_secs = (240.0 - (chattiness.min(100) as f32) * 1.3).clamp(110.0, 240.0) as u64;
+        if let Some(last) = self.last_context_comment {
+            if last.elapsed() < Duration::from_secs(cd_secs) {
+                return;
+            }
+        }
+        if !self.try_begin_flight() {
+            return;
+        }
+        self.last_context_sig = sig;
+        self.last_context_comment = Some(Instant::now());
+        self.last_auto_request = Some(Instant::now());
+        self.spawn_request(
+            cfg.normalized(),
+            manifest.clone(),
+            activity_label.to_string(),
+            screen_ctx,
+            "Make a brief, charming, in-character remark about what the user is currently doing or viewing on screen.".to_string(),
             false,
         );
     }
@@ -1178,6 +1384,7 @@ impl LlmCompanionClient {
             cfg.normalized(),
             manifest.clone(),
             activity_label.to_string(),
+            None,
             clean,
             true,
         );
@@ -1200,6 +1407,7 @@ impl LlmCompanionClient {
         cfg: LlmConfig,
         manifest: CharacterManifest,
         activity_label: String,
+        screen_ctx: Option<String>,
         user_prompt: String,
         is_user_chat: bool,
     ) {
@@ -1219,10 +1427,11 @@ impl LlmCompanionClient {
                 } else {
                     Vec::new()
                 };
-                let sys = build_system_prompt(
+                let sys = build_system_prompt_with_context(
                     &cfg,
                     &manifest,
                     &activity_label,
+                    screen_ctx.as_deref(),
                     &memory,
                     is_user_chat,
                 );
@@ -1234,7 +1443,7 @@ impl LlmCompanionClient {
                     *g = cd_snapshot;
                 }
                 if let Ok((raw, _used_id)) = outcome {
-                    let (reply, maybe_fact) = split_reply_and_memory(&raw);
+                    let (reply, maybe_fact, pose_hint) = parse_reply_tags(&raw);
                     if !reply.is_empty() {
                         if is_user_chat && cfg.learn_from_user {
                             memory.record_turn(&user_prompt, &reply);
@@ -1248,6 +1457,7 @@ impl LlmCompanionClient {
                                 q.push_back(LlmReply {
                                     text: reply,
                                     from_user_chat: is_user_chat,
+                                    pose_hint,
                                 });
                             }
                         }
@@ -1429,5 +1639,56 @@ mod tests {
         );
         let rate = r#"{"error":{"message":"Quota exceeded"}}"#;
         assert!(extract_api_error_message(429, rate).contains("Quota exceeded"));
+    }
+
+    #[test]
+    fn privacy_filter_blocks_sensitive_windows_and_redacts_secrets() {
+        assert!(sanitize_screen_context("Bitwarden.exe", "Vault").is_none());
+        assert!(sanitize_screen_context("chrome.exe", "Bancolombia - Iniciar sesión").is_none());
+        assert!(sanitize_screen_context("msedge.exe", "InPrivate - Noticias").is_none());
+        assert!(sanitize_screen_context("code.exe", ".env - Visual Studio Code").is_none());
+
+        let safe = sanitize_screen_context("Code.exe", "main.rs - chibi-companion - Visual Studio Code")
+            .expect("normal IDE window should pass privacy filter");
+        assert!(safe.contains("main.rs"));
+
+        let redacted = sanitize_screen_context("chrome.exe", "Contact user@example.com order 123456789")
+            .expect("normal tab passes with PII redacted");
+        assert!(!redacted.contains("user@example.com"));
+        assert!(!redacted.contains("123456789"));
+    }
+
+    #[test]
+    fn extracts_pose_and_memory_tags_from_llm_reply() {
+        let raw = "¡Ese jefe de Hollow Knight está rudo! [POSE:surprised] [MEM: Le gusta Hollow Knight]";
+        let (text, fact, pose) = parse_reply_tags(raw);
+        assert_eq!(text, "¡Ese jefe de Hollow Knight está rudo!");
+        assert_eq!(fact.as_deref(), Some("Le gusta Hollow Knight"));
+        assert_eq!(pose.as_deref(), Some("surprised"));
+    }
+
+    #[test]
+    fn system_prompt_embeds_rich_personality_and_screen_context() {
+        let mut cfg = LlmConfig::default();
+        cfg.custom_persona = "Sarcástica pero leal, fan de los videojuegos indie y del café.".into();
+        cfg.screen_awareness = true;
+        cfg.screen_disclaimer_accepted = true;
+        let manifest = CharacterManifest {
+            name: "Kiku".into(),
+            description: "Compañera nocturna amante del té y la programación.".into(),
+            ..Default::default()
+        };
+        let prompt = build_system_prompt_with_context(
+            &cfg,
+            &manifest,
+            "Jugando: Hollow Knight",
+            Some("App: hollow_knight.exe — Hollow Knight"),
+            &UserMemory::default(),
+            true,
+        );
+        assert!(prompt.contains("Sarcástica pero leal"));
+        assert!(prompt.contains("Compañera nocturna"));
+        assert!(prompt.contains("Hollow Knight"));
+        assert!(prompt.contains("[POSE:"));
     }
 }
