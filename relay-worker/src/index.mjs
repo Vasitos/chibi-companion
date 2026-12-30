@@ -17,7 +17,7 @@ const SID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const MAX_PEERS_PER_ROOM = 6;
 const MAX_WIRE_BYTES = 4096;
 const RATE_WINDOW_MS = 10_000;
-const RATE_MAX_FRAMES = 30;
+const RATE_MAX_FRAMES = 48;
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-store",
@@ -57,11 +57,31 @@ export class ChibiRoomCore {
   }
 
   acceptPeer(ws, rawSid) {
+    const sid = sanitizeSid(rawSid);
     const existing = this.ctx.getWebSockets();
-    if (existing.length >= MAX_PEERS_PER_ROOM) {
+
+    // If this same peer sid is reconnecting (e.g. Wi-Fi hiccup / wake from sleep),
+    // replace its stale socket quietly instead of counting it twice or firing a ghost leave.
+    let replacedSameSid = false;
+    const activeOthers = [];
+    for (const peer of existing) {
+      const att = peer.deserializeAttachment();
+      if (sid && att && att.sid === sid) {
+        replacedSameSid = true;
+        try {
+          peer.close(1000, "replaced_by_reconnect");
+        } catch {
+          // Ignore already-closed socket
+        }
+      } else {
+        activeOthers.push(peer);
+      }
+    }
+
+    if (activeOthers.length >= MAX_PEERS_PER_ROOM) {
       return false;
     }
-    const sid = sanitizeSid(rawSid);
+
     const now = this.clock();
     this.ctx.acceptWebSocket(ws);
     ws.serializeAttachment({
@@ -75,7 +95,7 @@ export class ChibiRoomCore {
     ws.send(makeEnvelope("open", { duplex: true }, now));
 
     // 2. Immediately replay every active peer's latest encrypted presence so 2-way visibility is instant!
-    for (const peer of existing) {
+    for (const peer of activeOthers) {
       if (peer === ws) continue;
       const att = peer.deserializeAttachment();
       if (att && typeof att.lastPresence === "string" && validateCiphertext(att.lastPresence)) {
@@ -85,6 +105,11 @@ export class ChibiRoomCore {
           // Ignore closed socket
         }
       }
+    }
+
+    // 3. Notify existing peers that a newcomer joined so they can immediately refresh live state/poses
+    if (sid && !replacedSameSid && activeOthers.length > 0) {
+      this.broadcastEnvelope("peer_joined", { sid }, now, ws);
     }
     return true;
   }
@@ -117,14 +142,27 @@ export class ChibiRoomCore {
       }
     }
 
-    const wire = rawData.trim();
+    let trimmed = rawData.trim();
+    let kindHint = "auto";
+    if (trimmed.startsWith("P:")) {
+      kindHint = "presence";
+      trimmed = trimmed.slice(2).trim();
+    } else if (trimmed.startsWith("M:")) {
+      kindHint = "ephemeral";
+      trimmed = trimmed.slice(2).trim();
+    }
+
+    const wire = trimmed;
     if (wire.length > MAX_WIRE_BYTES || !validateCiphertext(wire)) {
       ws.serializeAttachment(att);
       return;
     }
 
-    // Keep latest compact encrypted frame (presence/hello are typically < 500 B; skip large preview chunks)
-    if (wire.length <= 768) {
+    // Keep latest encrypted presence without letting chat/reactions/preview chunks overwrite it.
+    if (
+      kindHint === "presence" ||
+      (kindHint === "auto" && wire.length <= 768 && (!att.lastPresence || wire.length <= 520))
+    ) {
       att.lastPresence = wire;
     }
     ws.serializeAttachment(att);
@@ -155,6 +193,14 @@ export class ChibiRoomCore {
     const att = ws.deserializeAttachment();
     const sid = att && typeof att.sid === "string" ? sanitizeSid(att.sid) : "";
     if (!sid) return;
+    // Never emit a false `leave` if this peer already reconnected on a newer live socket!
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === ws) continue;
+      const otherAtt = other.deserializeAttachment();
+      if (otherAtt && otherAtt.sid === sid) {
+        return;
+      }
+    }
     const now = this.clock();
     this.broadcastEnvelope("leave", { sid }, now, ws);
   }

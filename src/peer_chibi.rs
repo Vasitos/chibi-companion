@@ -286,7 +286,7 @@ impl<V: Default> PeerGroup<V> {
             return;
         };
         // A chibi told to stay in place does not run around.
-        if plan.kind == GameKind::Tag && !me.settings.auto_move {
+        if plan.kind == GameKind::Tag && !me.settings.effective_auto_move() {
             plan.kind = GameKind::RockPaperScissors;
         }
         if plan.kind == GameKind::Ball {
@@ -1043,6 +1043,10 @@ impl PeerChibiModel {
         self.squash_y += (self.target_squash_y - self.squash_y) * k_sq;
 
         self.tick_gravity(dt, area, gravity);
+        if !self.dragging {
+            let (min_x, max_x) = self.x_bounds(area);
+            self.pos_x = self.pos_x.clamp(min_x, max_x);
+        }
 
         // Natural blink when idle
         if self.state_key == "idle" && !self.dragging && self.wave_boost_timer <= 0.0 {
