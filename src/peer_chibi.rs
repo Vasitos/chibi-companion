@@ -488,7 +488,7 @@ impl<V: Default> PeerGroup<V> {
         if !slot.model.char_id.eq_ignore_ascii_case(char_id) {
             return;
         }
-        let max_px = settings.performance.sprite_px_cap().min(224);
+        let max_px = settings.performance.sprite_px_cap().min(288);
         let matches_ephemeral = slot
             .ephemeral_char_id
             .as_deref()

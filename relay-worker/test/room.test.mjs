@@ -116,9 +116,9 @@ test("enforces max 6 peers per room, 4KB cap, and per-socket rate limit", () => 
   // Non-E2EE HTTP POST must return 400
   assert.equal(room.handleHttpPost("hello world").status, 400);
 
-  // Per-socket sliding-window flood (>48 frames in 10s) closes abusive socket with 1008
+  // Per-socket sliding-window flood (>120 frames in 10s) closes abusive socket with 1008
   const abuser = sockets[0];
-  for (let i = 0; i < 52; i++) {
+  for (let i = 0; i < 125; i++) {
     room.handleMessage(abuser, VALID_WIRE);
   }
   assert.equal(abuser.closed?.code, 1008);

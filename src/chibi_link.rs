@@ -60,7 +60,7 @@ const SLOW_SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(300);
 const MAX_FAST_SEARCH_HELLOS: u8 = 3;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(220);
-const DUPLEX_PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(60);
+const DUPLEX_PREVIEW_CHUNK_PACE: Duration = Duration::from_millis(35);
 const MAX_SEEN_NONCES: usize = 2048;
 const IDENTITY_FILE: &str = "chibi_link_device";
 const DEVICE_SID_PREFIX: &str = "d-";
@@ -439,8 +439,8 @@ pub struct IncomingPreviewRequest {
 }
 
 const PREVIEW_CHUNK_RAW_BYTES: usize = 1800;
-const PREVIEW_MAX_BYTES: usize = 44 * 1024;
-const PREVIEW_MAX_CHUNKS: u16 = 26;
+const PREVIEW_MAX_BYTES: usize = 96 * 1024;
+const PREVIEW_MAX_CHUNKS: u16 = 56;
 const PREVIEW_MAX_STAGED: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1018,6 +1018,12 @@ impl ChibiLinkClient {
     #[allow(dead_code)]
     pub fn is_stream_ready(&self) -> bool {
         self.stream_ready.load(Ordering::Relaxed)
+    }
+
+    /// True when connected to a duplex WebSocket relay (Cloudflare Workers) where HD private
+    /// previews can be streamed crisply without ntfy.sh daily POST quotas.
+    pub fn is_duplex_relay(&self) -> bool {
+        self.ws_duplex_ready.load(Ordering::Relaxed)
     }
 
     #[allow(dead_code)]

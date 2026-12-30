@@ -17,7 +17,7 @@ const SID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const MAX_PEERS_PER_ROOM = 6;
 const MAX_WIRE_BYTES = 4096;
 const RATE_WINDOW_MS = 10_000;
-const RATE_MAX_FRAMES = 48;
+const RATE_MAX_FRAMES = 120;
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-store",
