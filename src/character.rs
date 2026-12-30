@@ -608,6 +608,100 @@ pub struct CharacterVoice {
     pub calls: Vec<Vec<SynthNote>>,
 }
 
+/// Behavioral & conversational personality traits (0..=100) that drive BOTH autonomous
+/// action frequencies (energy, playfulness, curiosity, affection, chattiness) AND AI tone.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PersonalityTraits {
+    /// 0 = sleepy/calm/sitting, 100 = active walking, running, jumping & dancing.
+    pub energy: u8,
+    /// 0 = composed/serious, 100 = frequent winks, dances, jumps & playful antics.
+    pub playfulness: u8,
+    /// 0 = reserved/tsundere, 100 = warm waves, hearts, shy blushes & cheerfulness.
+    pub affection: u8,
+    /// 0 = aloof, 100 = curious inspecting, peeking & commenting on your activity.
+    pub curiosity: u8,
+    /// 0 = quiet/minimal bubbles, 100 = expressive, frequent phrases & AI remarks.
+    pub chattiness: u8,
+}
+
+impl Default for PersonalityTraits {
+    fn default() -> Self {
+        Self::balanced()
+    }
+}
+
+impl PersonalityTraits {
+    pub fn balanced() -> Self {
+        Self {
+            energy: 50,
+            playfulness: 50,
+            affection: 55,
+            curiosity: 50,
+            chattiness: 50,
+        }
+    }
+
+    pub fn energetic() -> Self {
+        Self {
+            energy: 90,
+            playfulness: 85,
+            affection: 70,
+            curiosity: 75,
+            chattiness: 75,
+        }
+    }
+
+    pub fn cozy() -> Self {
+        Self {
+            energy: 18,
+            playfulness: 30,
+            affection: 70,
+            curiosity: 35,
+            chattiness: 35,
+        }
+    }
+
+    pub fn curious() -> Self {
+        Self {
+            energy: 55,
+            playfulness: 55,
+            affection: 55,
+            curiosity: 95,
+            chattiness: 70,
+        }
+    }
+
+    pub fn tsundere() -> Self {
+        Self {
+            energy: 65,
+            playfulness: 70,
+            affection: 25,
+            curiosity: 70,
+            chattiness: 65,
+        }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            energy: self.energy.min(100),
+            playfulness: self.playfulness.min(100),
+            affection: self.affection.min(100),
+            curiosity: self.curiosity.min(100),
+            chattiness: self.chattiness.min(100),
+        }
+    }
+
+    /// Compact English trait summary for the LLM system prompt so dialogue matches actions.
+    pub fn prompt_summary(self) -> String {
+        let t = self.clamped();
+        format!(
+            "energy={}/100, playfulness={}/100, affection={}/100, curiosity={}/100, chattiness={}/100",
+            t.energy, t.playfulness, t.affection, t.curiosity, t.chattiness
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CharacterManifest {
@@ -619,6 +713,8 @@ pub struct CharacterManifest {
     pub music_silent: bool,
     #[serde(default = "default_high_drop_threshold_px")]
     pub high_drop_threshold_px: f32,
+    #[serde(default)]
+    pub personality: PersonalityTraits,
     pub sprites: CharacterSpritesConfig,
     pub animations: HashMap<String, SpriteAnimationSpec>,
     pub phrases: CharacterPhrases,
@@ -656,6 +752,7 @@ impl Default for CharacterManifest {
             default_size: 190,
             music_silent: true,
             high_drop_threshold_px: default_high_drop_threshold_px(),
+            personality: PersonalityTraits::default(),
             sprites: CharacterSpritesConfig::default(),
             animations: HashMap::new(),
             phrases: CharacterPhrases::default(),

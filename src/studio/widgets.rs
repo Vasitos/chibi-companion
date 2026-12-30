@@ -320,6 +320,7 @@ pub enum Icon {
     Editor,
     Creator,
     Link,
+    Games,
     QualityOfLife,
     Settings,
     Performance,
@@ -417,6 +418,15 @@ fn draw_floral_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Co
             painter.line_segment([at(-5.2, 0.2), at(0.0, 6.2)], line);
             painter.line_segment([at(5.2, 0.2), at(0.0, 6.2)], line);
         }
+        Icon::Games => {
+            // Playful gamepad / diamond star
+            let r = egui::Rect::from_center_size(c, Vec2::new(14.5, 9.5));
+            painter.rect_stroke(r, 4, line, StrokeKind::Middle);
+            painter.line_segment([at(-4.5, 0.0), at(-1.5, 0.0)], line);
+            painter.line_segment([at(-3.0, -1.5), at(-3.0, 1.5)], line);
+            painter.circle_filled(at(3.5, -1.2), 1.3, tint);
+            painter.circle_filled(at(5.2, 1.2), 1.3, tint);
+        }
         Icon::Performance => {
             // 5-petal star pulse
             let pts = [
@@ -505,6 +515,14 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, tint: Color32) 
             painter.circle_stroke(at(3.0, -2.0), 3.1, line);
             painter.line_segment([at(-5.4, 0.2), at(0.0, 6.4)], line);
             painter.line_segment([at(5.4, 0.2), at(0.0, 6.4)], line);
+        }
+        Icon::Games => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(15.0, 10.0));
+            painter.rect_stroke(r, 4, line, StrokeKind::Middle);
+            painter.line_segment([at(-4.5, 0.0), at(-1.5, 0.0)], line);
+            painter.line_segment([at(-3.0, -1.5), at(-3.0, 1.5)], line);
+            painter.circle_filled(at(3.5, -1.2), 1.3, tint);
+            painter.circle_filled(at(5.2, 1.2), 1.3, tint);
         }
         Icon::Performance => {
             let points = [

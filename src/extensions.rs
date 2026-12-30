@@ -52,10 +52,14 @@ impl ExtensionGroup {
 #[serde(default)]
 pub struct ExtensionEntry {
     pub id: String,
-    /// Extension kind: `"character"` (default), `"theme"`, `"sound"`, or `"plugin"`.
+    /// Extension kind: `"character"` (default), `"theme"`, `"sound"`, `"plugin"`, or `"game"`.
     pub kind: String,
     /// Catalog section group: `"default"`, `"official"`, or `"unofficial"`.
     pub group: String,
+    /// Optional catalog tags (e.g. `["games"]`).
+    pub tags: Vec<String>,
+    /// Optional built-in game module ID unlocked by `"game"` extensions (`"chess"`, `"minesweeper"`).
+    pub game_id: String,
     pub name: String,
     pub author: String,
     pub version: String,
@@ -119,6 +123,8 @@ impl Default for ExtensionEntry {
             id: String::new(),
             kind: "character".to_string(),
             group: String::new(),
+            tags: Vec::new(),
+            game_id: String::new(),
             name: String::new(),
             author: String::new(),
             version: "1.0".to_string(),
@@ -226,6 +232,53 @@ pub fn parse_pack_version(v: &str) -> (u32, u32, u32) {
 /// Returns `true` when `available` is strictly newer than `installed`.
 pub fn is_newer_version(installed: &str, available: &str) -> bool {
     parse_pack_version(available) > parse_pack_version(installed)
+}
+
+/// Downloads (or reads locally), verifies SHA-256 (when provided), and installs a `.chibiext`
+/// game/plugin extension into `plugins_dir`.
+pub fn install_plugin_extension(
+    entry: &ExtensionEntry,
+    plugins_dir: &Path,
+) -> Result<crate::plugin_host::PluginManifest, String> {
+    let url = entry.download_url.trim();
+    if url.is_empty() {
+        return Err(tr("Esta extensión no tiene enlace de descarga").to_string());
+    }
+    let tmp = tempfile::NamedTempFile::new()
+        .map_err(|e| trf("No se pudo preparar la descarga temporal: {0}", &[&e]))?;
+    let expected_sha = entry.sha256.trim().to_ascii_lowercase();
+    let bytes = if url.starts_with("https://") || url.starts_with("HTTPS://") {
+        validate_safe_https_url(url)?;
+        let mut out = Vec::new();
+        http_client::download(
+            url,
+            USER_AGENT,
+            |u| validate_safe_https_url(u).is_ok(),
+            &mut |chunk| {
+                if out.len() + chunk.len() > 4 * 1024 * 1024 {
+                    return Err(tr("El archivo descargado supera el tamaño máximo").to_string());
+                }
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        out
+    } else if url.starts_with("http://") || url.starts_with("HTTP://") {
+        return Err(tr("Solo se permiten descargas seguras por HTTPS").to_string());
+    } else {
+        fs::read(url).map_err(|e| trf("No se pudo leer la extensión: {0}", &[&e]))?
+    };
+    if !expected_sha.is_empty() {
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        let got = format!("{:x}", h.finalize());
+        if got != expected_sha {
+            return Err(tr("La firma SHA-256 de la extensión no coincide").to_string());
+        }
+    }
+    fs::write(tmp.path(), &bytes)
+        .map_err(|e| trf("No se pudo preparar la descarga temporal: {0}", &[&e]))?;
+    crate::plugin_host::import_plugin(tmp.path(), plugins_dir)
 }
 
 /// Downloads (or reads locally), verifies SHA-256 (when provided), and installs a `.chibipack`

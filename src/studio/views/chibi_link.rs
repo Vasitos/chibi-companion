@@ -18,6 +18,7 @@ const MAX_NICKNAME: usize = 24;
 pub struct ChibiLink {
     draft: LinkConfig,
     chat_input: String,
+    room_label_input: String,
 }
 
 impl ChibiLink {
@@ -25,6 +26,7 @@ impl ChibiLink {
         Self {
             draft: saved.clone(),
             chat_input: String::new(),
+            room_label_input: String::new(),
         }
     }
 
@@ -95,8 +97,99 @@ impl ChibiLink {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                 card(&p).show(ui, |ui| self.connection(ui, cx));
                 ui.add_space(10.0);
+                card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
+                ui.add_space(10.0);
                 card(&p).show(ui, |ui| self.friend(ui, cx));
             });
+    }
+
+    fn saved_rooms(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Salas guardadas y favoritos"));
+        muted(
+            ui,
+            &p,
+            tr("Guarda tus salas frecuentes (por ejemplo Pareja o Amigos) para cambiar de sala en 1 clic. Solo te conectas a una sala a la vez."),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.room_label_input)
+                    .hint_text(tr("Nombre de la sala (ej. Pareja, Amigos)"))
+                    .desired_width(240.0),
+            );
+            let can_save = derive_topic_and_key(&self.draft.pairing_code).is_ok();
+            if ui
+                .add_enabled(can_save, egui::Button::new(tr("Guardar sala actual")))
+                .clicked()
+            {
+                let label = self.room_label_input.trim().to_string();
+                let mut temp = self.draft.clone();
+                match temp.save_current_room(&label) {
+                    Ok(()) => {
+                        let new_rooms = temp.saved_rooms.clone();
+                        if cx.update_settings(|s| s.chibi_link.saved_rooms = new_rooms) {
+                            self.draft.saved_rooms = cx.settings.chibi_link.saved_rooms.clone();
+                            self.room_label_input.clear();
+                            cx.toast(tr("Sala guardada"));
+                        }
+                    }
+                    Err(e) => cx.error(e),
+                }
+            }
+        });
+
+        let rooms = cx.settings.chibi_link.sorted_saved_rooms();
+        if rooms.is_empty() {
+            ui.add_space(4.0);
+            muted(ui, &p, tr("Aún no tienes salas guardadas."));
+            return;
+        }
+        let active_topic = derive_topic_and_key(&cx.settings.chibi_link.pairing_code)
+            .map(|(t, _)| t)
+            .ok();
+        ui.add_space(6.0);
+        for room in rooms {
+            let is_active = cx.settings.chibi_link.enabled
+                && active_topic.as_deref() == Some(room.id.as_str());
+            ui.horizontal_wrapped(|ui| {
+                let star = if room.favorite { "★" } else { "☆" };
+                if ui
+                    .button(star)
+                    .on_hover_text(tr("Marcar o quitar favorito"))
+                    .clicked()
+                    && cx.update_settings(|s| s.chibi_link.toggle_favorite_room(&room.id))
+                {
+                    self.draft.saved_rooms = cx.settings.chibi_link.saved_rooms.clone();
+                }
+                ui.label(
+                    RichText::new(&room.label)
+                        .strong()
+                        .color(if is_active {
+                            color(p.accent)
+                        } else {
+                            color(p.text)
+                        }),
+                );
+                if is_active {
+                    badge(ui, tr("Activa"), success(&p));
+                } else if ui.button(tr("Conectar")).clicked()
+                    && cx.update_settings(|s| {
+                        s.chibi_link.switch_to_room(&room.id);
+                    })
+                {
+                    self.draft = cx.settings.chibi_link.clone();
+                    cx.toast(trf("Conectado a «{0}»", &[&room.label]));
+                }
+                if ui.button(tr("Quitar")).clicked()
+                    && cx.update_settings(|s| s.chibi_link.remove_saved_room(&room.id))
+                {
+                    self.draft.saved_rooms = cx.settings.chibi_link.saved_rooms.clone();
+                    cx.toast(tr("Sala eliminada"));
+                }
+            });
+        }
     }
 
     fn connection(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -367,6 +460,7 @@ fn apply(saved: &mut LinkConfig, new: LinkConfig) {
     *saved = LinkConfig {
         last_peer_name: std::mem::take(&mut saved.last_peer_name),
         last_peer_char_id: std::mem::take(&mut saved.last_peer_char_id),
+        saved_rooms: std::mem::take(&mut saved.saved_rooms),
         ..new
     };
 }

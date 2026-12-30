@@ -94,6 +94,7 @@ enum View {
     Editor,
     Creator,
     Link,
+    Games,
     QualityOfLife,
     Performance,
     Settings,
@@ -479,6 +480,7 @@ struct StudioApp {
     editor: views::editor::Editor,
     creator: views::creator::Creator,
     link: views::chibi_link::ChibiLink,
+    games: views::games::GamesView,
     qol: views::qol::QualityOfLife,
     performance: views::performance::Performance,
     installer: SelfUpdater,
@@ -577,6 +579,7 @@ impl StudioApp {
 
         Self {
             link: views::chibi_link::ChibiLink::new(&settings.chibi_link),
+            games: views::games::GamesView::default(),
             qol: Default::default(),
             performance: views::performance::Performance::new(&settings),
             cx: Cx {
@@ -969,6 +972,7 @@ impl StudioApp {
                     (View::Editor, Icon::Editor, tr("Editor")),
                     (View::Creator, Icon::Creator, tr("Crear personaje")),
                     (View::Link, Icon::Link, "Chibi Link"),
+                    (View::Games, Icon::Games, tr("Juegos")),
                     (View::QualityOfLife, Icon::QualityOfLife, tr("Calidad de vida")),
                     (View::Performance, Icon::Performance, tr("Rendimiento")),
                     (View::Settings, Icon::Settings, tr("Ajustes")),
@@ -1660,6 +1664,7 @@ impl eframe::App for StudioApp {
                     View::Editor => self.editor.ui(ui, &mut self.cx),
                     View::Creator => self.creator.ui(ui, &mut self.cx),
                     View::Link => self.link.ui(ui, &mut self.cx),
+                    View::Games => self.games.ui(ui, &mut self.cx),
                     View::QualityOfLife => self.qol.ui(ui, &mut self.cx),
                     View::Performance => self.performance.ui(ui, &mut self.cx),
                     View::Settings => {

@@ -74,6 +74,11 @@ jobs:
       - name: Run unit tests
         run: cargo test
 
+      - name: Test Cloudflare Relay Worker
+        if: runner.os == 'Linux'
+        working-directory: relay-worker
+        run: node --test test/room.test.mjs
+
       - name: Verify release build
         run: cargo build --release
 

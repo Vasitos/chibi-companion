@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "chibi-link-relay",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHIBI_ROOMS",
+        "class_name": "ChibiRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChibiRoom"]
+    }
+  ]
+}

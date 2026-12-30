@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 use chibi_companion::character::{discover_characters, load_manifest};
 use chibi_companion::chibipack::{self, PackMeta};
 use chibi_companion::extensions::{
-    auto_update, install_extension, is_newer_version, load_catalog, update_extension,
-    ExtensionCatalog, ExtensionEntry, ExtensionGroup, OFFICIAL_CATALOG_URL,
+    auto_update, install_extension, install_plugin_extension, is_newer_version, load_catalog,
+    update_extension, ExtensionCatalog, ExtensionEntry, ExtensionGroup, OFFICIAL_CATALOG_URL,
 };
 use chibi_companion::i18n::{tr, trf};
 use chibi_companion::plugin_host;
@@ -28,6 +28,7 @@ use crate::studio::{Cx, Purpose};
 enum ExtTab {
     #[default]
     Characters,
+    Games,
     Themes,
     Sounds,
     Plugins,
@@ -51,6 +52,7 @@ enum BgMsg {
         kind: InstallKind,
         result: Result<PackMeta, String>,
     },
+    GameInstalled(Result<plugin_host::PluginManifest, String>),
 }
 
 pub struct Extensions {
@@ -199,6 +201,26 @@ impl Extensions {
                         Err(e) => cx.error(e),
                     }
                 }
+                BgMsg::GameInstalled(result) => {
+                    self.installing_id = None;
+                    finished = true;
+                    match result {
+                        Ok(manifest) => {
+                            let id = manifest.id.clone();
+                            let name = manifest.name.clone();
+                            cx.update_settings(|s| {
+                                if !s.enabled_plugins.iter().any(|p| p == &id) {
+                                    s.enabled_plugins.push(id.clone());
+                                }
+                            });
+                            cx.toast(trf(
+                                "Juego «{0}» instalado — disponible en la pestaña Juegos",
+                                &[&name],
+                            ));
+                        }
+                        Err(e) => cx.error(e),
+                    }
+                }
             }
         }
         if finished && !self.loading && self.installing_id.is_none() {
@@ -268,6 +290,22 @@ impl Extensions {
         });
     }
 
+    fn start_install_game(&mut self, entry: ExtensionEntry, ctx: egui::Context) {
+        if self.installing_id.is_some() {
+            return;
+        }
+        let id = entry.id.clone();
+        let plugins_dir = plugin_host::plugins_dir();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.installing_id = Some(id);
+        std::thread::spawn(move || {
+            let result = install_plugin_extension(&entry, &plugins_dir);
+            let _ = tx.send(BgMsg::GameInstalled(result));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if !self.initialized {
             self.refresh_catalogs(cx, None, ui.ctx().clone());
@@ -284,7 +322,7 @@ impl Extensions {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match self.tab {
-                    ExtTab::Characters => {
+                    ExtTab::Characters | ExtTab::Games => {
                         let busy = self.loading || self.installing_id.is_some();
                         if ui
                             .add_enabled(!busy, egui::Button::new(tr("Actualizar catálogo")))
@@ -292,12 +330,13 @@ impl Extensions {
                         {
                             self.refresh_catalogs(cx, None, ui.ctx().clone());
                         }
-                        if ui
-                            .add_enabled(
-                                !cx.is_busy(),
-                                egui::Button::new(tr("Importar .chibipack")),
-                            )
-                            .clicked()
+                        if self.tab == ExtTab::Characters
+                            && ui
+                                .add_enabled(
+                                    !cx.is_busy(),
+                                    egui::Button::new(tr("Importar .chibipack")),
+                                )
+                                .clicked()
                         {
                             let dialog = rfd::AsyncFileDialog::new()
                                 .set_title(tr("Importar personaje"))
@@ -353,8 +392,19 @@ impl Extensions {
         ui.add_space(8.0);
 
         ui.horizontal_wrapped(|ui| {
+            let plugins_root = plugin_host::plugins_dir();
+            let has_game_ext = plugin_host::is_game_extension_enabled(
+                &plugins_root,
+                &cx.settings.enabled_plugins,
+                "chess",
+            ) || plugin_host::is_game_extension_enabled(
+                &plugins_root,
+                &cx.settings.enabled_plugins,
+                "minesweeper",
+            );
             let tabs = [
                 (ExtTab::Characters, tr("Personajes"), !self.pending_updates.is_empty()),
+                (ExtTab::Games, tr("Juegos"), has_game_ext),
                 (ExtTab::Themes, tr("Temas"), cx.settings.active_theme_pack.is_some()),
                 (ExtTab::Sounds, tr("Sonidos"), cx.settings.active_sound_pack.is_some()),
                 (
@@ -377,6 +427,7 @@ impl Extensions {
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(940.0) - 8.0);
                     match self.tab {
+                        ExtTab::Games => self.ui_games(ui, cx),
                         ExtTab::Themes => self.ui_themes(ui, cx),
                         ExtTab::Sounds => self.ui_sounds(ui, cx),
                         ExtTab::Plugins => self.ui_plugins(ui, cx),
@@ -940,6 +991,146 @@ impl Extensions {
                 });
             });
             ui.add_space(8.0);
+        }
+    }
+
+    fn ui_games(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        let plugins_root = plugin_host::plugins_dir();
+        let installed_games: Vec<_> = plugin_host::discover_plugins(&plugins_root)
+            .into_iter()
+            .filter(|pl| pl.manifest.game_id.is_some())
+            .collect();
+
+        card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section(ui, tr("Juegos descargables (tag: games)"));
+            muted(
+                ui,
+                &p,
+                tr("Extensiones opcionales de juegos (como Ajedrez con avisos de Chess.com y Buscaminas). No ocupan RAM ni aparecen en la interfaz si no los instalas."),
+            );
+        });
+        ui.add_space(8.0);
+
+        if !installed_games.is_empty() {
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                section(ui, tr("Juegos instalados"));
+                ui.add_space(4.0);
+                for pl in &installed_games {
+                    let id = &pl.manifest.id;
+                    let enabled = cx.settings.enabled_plugins.iter().any(|x| x == id);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&pl.manifest.name).size(15.5).strong());
+                        badge(ui, "games", color(p.accent));
+                        if enabled {
+                            badge(ui, tr("Activo"), success(&p));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(tr("Quitar")).clicked() {
+                                if let Err(e) = plugin_host::remove_plugin(&plugins_root, id) {
+                                    cx.error(e);
+                                } else {
+                                    let del = id.clone();
+                                    cx.update_settings(|s| {
+                                        s.enabled_plugins.retain(|x| x != &del);
+                                    });
+                                    cx.toast(trf("«{0}» eliminado", &[&pl.manifest.name]));
+                                }
+                            }
+                            let toggle_label = if enabled {
+                                tr("Desactivar")
+                            } else {
+                                tr("Activar")
+                            };
+                            if ui.button(toggle_label).clicked() {
+                                let tid = id.clone();
+                                cx.update_settings(|s| {
+                                    if enabled {
+                                        s.enabled_plugins.retain(|x| x != &tid);
+                                    } else if !s.enabled_plugins.iter().any(|x| x == &tid) {
+                                        s.enabled_plugins.push(tid.clone());
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    if !pl.manifest.description.is_empty() {
+                        muted(ui, &p, &pl.manifest.description);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        let catalog_games: Vec<ExtensionEntry> = self
+            .catalogs
+            .iter()
+            .filter_map(|(_, res)| res.as_ref().ok())
+            .flat_map(|cat| cat.extensions.iter())
+            .filter(|e| {
+                e.kind.eq_ignore_ascii_case("game")
+                    || e.tags.iter().any(|t| t.eq_ignore_ascii_case("games"))
+            })
+            .cloned()
+            .collect();
+
+        if catalog_games.is_empty() {
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if self.loading {
+                    muted(ui, &p, tr("Cargando catálogo de extensiones…"));
+                } else {
+                    muted(
+                        ui,
+                        &p,
+                        tr("No se encontraron juegos descargables en los catálogos cargados todavía. Pulsa «Actualizar catálogo» o agrega un catálogo externo."),
+                    );
+                }
+            });
+            return;
+        }
+
+        for ext in catalog_games {
+            let is_installed = installed_games
+                .iter()
+                .any(|pl| pl.manifest.id.eq_ignore_ascii_case(&ext.id));
+            let is_installing = self.installing_id.as_deref() == Some(ext.id.as_str());
+            card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&ext.name).size(15.5).strong());
+                            badge(ui, "games", color(p.accent));
+                            if is_installed {
+                                badge(ui, tr("Instalado"), success(&p));
+                            }
+                        });
+                        muted(ui, &p, format!("{} · v{}", ext.author, ext.version));
+                        if !ext.description.is_empty() {
+                            muted(ui, &p, &ext.description);
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if is_installing {
+                            ui.label(tr("Instalando…"));
+                        } else if !is_installed {
+                            let busy = self.installing_id.is_some();
+                            if ui
+                                .add_enabled_ui(!busy, |ui| primary(ui, &p, tr("Instalar")))
+                                .inner
+                                .clicked()
+                            {
+                                self.start_install_game(ext.clone(), ui.ctx().clone());
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(6.0);
         }
     }
 

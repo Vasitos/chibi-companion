@@ -30,7 +30,7 @@ mod imp {
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose,
-        WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive,
+        WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive, WinHttpWebSocketSend,
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_REFRESH,
         WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER,
@@ -146,15 +146,18 @@ mod imp {
         }
     }
 
-    /// Cancels an in-flight blocking WinHTTP request/WebSocket handle safely from another thread.
+    /// Cancels an in-flight blocking WinHTTP request/WebSocket handle safely from another thread,
+    /// and optionally sends UTF-8 frames over a duplex WebSocket (e.g. Cloudflare Workers relay).
     pub struct StreamCancelHandle {
         raw: AtomicUsize,
+        ws_send_lock: std::sync::Mutex<Option<usize>>,
     }
 
     impl StreamCancelHandle {
         pub fn new() -> Self {
             Self {
                 raw: AtomicUsize::new(0),
+                ws_send_lock: std::sync::Mutex::new(None),
             }
         }
 
@@ -162,11 +165,45 @@ mod imp {
             self.raw.store(h as usize, Ordering::SeqCst);
         }
 
+        fn set_ws(&self, h: *mut c_void) {
+            self.raw.store(h as usize, Ordering::SeqCst);
+            if let Ok(mut g) = self.ws_send_lock.lock() {
+                *g = Some(h as usize);
+            }
+        }
+
         fn clear(&self) {
             self.raw.store(0, Ordering::SeqCst);
+            if let Ok(mut g) = self.ws_send_lock.lock() {
+                *g = None;
+            }
+        }
+
+        /// Sends a UTF-8 WebSocket frame over the currently open duplex WebSocket, if any.
+        /// Returns `true` iff sent cleanly over WebSocket.
+        pub fn send_ws_text(&self, text: &str) -> bool {
+            let Ok(guard) = self.ws_send_lock.lock() else {
+                return false;
+            };
+            let Some(addr) = *guard else {
+                return false;
+            };
+            let bytes = text.as_bytes();
+            let err = unsafe {
+                WinHttpWebSocketSend(
+                    addr as *mut c_void,
+                    WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+                    Some(bytes),
+                )
+            };
+            err == 0
         }
 
         pub fn cancel(&self) {
+            // Detach ws_send_lock first so no concurrent send races with WinHttpCloseHandle.
+            if let Ok(mut g) = self.ws_send_lock.lock() {
+                *g = None;
+            }
             let h = self.raw.swap(0, Ordering::SeqCst) as *mut c_void;
             if !h.is_null() {
                 unsafe {
@@ -791,7 +828,7 @@ mod imp {
             // Request handle is no longer needed after upgrade
             drop(h_req_guard);
 
-            cancel.set(h_ws);
+            cancel.set_ws(h_ws);
 
             let mut msg_buf = Vec::<u8>::with_capacity(1024);
             let mut chunk = [0u8; 4096];
@@ -834,7 +871,10 @@ mod imp {
                 }
             }
 
-            // Close handle safely only if cancel() hasn't already closed it
+            // Detach ws_send_lock first, then close handle safely only if cancel() hasn't already
+            if let Ok(mut g) = cancel.ws_send_lock.lock() {
+                *g = None;
+            }
             let prev = cancel.raw.swap(0, Ordering::SeqCst) as *mut c_void;
             if !prev.is_null() {
                 let _ = WinHttpWebSocketClose(
@@ -1008,6 +1048,9 @@ mod imp {
     impl StreamCancelHandle {
         pub fn new() -> Self {
             Self
+        }
+        pub fn send_ws_text(&self, _text: &str) -> bool {
+            false
         }
         pub fn cancel(&self) {}
     }

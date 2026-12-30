@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW,
-    MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    GetMonitorInfoW, MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
@@ -43,7 +43,9 @@ use crate::chibi_link::{
     generate_pairing_code, save_group_snapshot, ChibiLinkClient, GroupMessageEntry,
     GroupPeerSummary, GroupSnapshot, TxFeedback,
 };
-use crate::config::{ActionPace, Settings, SettingsWatcher};
+use crate::config::{
+    resolve_movement_bounds, ActionPace, MovementMode, Settings, SettingsWatcher,
+};
 use crate::dialogs::{
     pick_custom_sound_file, pick_local_ics_file, prompt_chibi_link_setup, prompt_chibi_message,
     prompt_countdown_seconds, prompt_google_calendar_wizard, prompt_important_date,
@@ -57,6 +59,7 @@ use crate::peer_chibi::{PeerChibiModel, PeerGroup, PeerSlot};
 use crate::process::{spawn_self, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::sound::{play_event_sound, play_character_voice, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use chibi_companion::games::chess::ChessTurnMonitor;
 use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea};
@@ -257,6 +260,7 @@ struct AppRuntime {
     dnd: DndController,
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
+    chess_turns: ChessTurnMonitor,
     link: ChibiLinkClient,
     llm: LlmCompanionClient,
     shared_preview_char: Option<String>,
@@ -368,6 +372,14 @@ pub fn run_app() {
             enabled: model.settings.calendar_enabled,
         });
         let weather = WeatherMonitor::start(model.settings.weather.clone());
+        let mut chess_turns = ChessTurnMonitor::new();
+        let chess_on = model.settings.chess_turn_alerts
+            && chibi_companion::plugin_host::is_game_extension_enabled(
+                &chibi_companion::plugin_host::plugins_dir(),
+                &model.settings.enabled_plugins,
+                "chess",
+            );
+        chess_turns.reconfigure(chess_on, &model.settings.chess_com_username);
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = monitor_for_companion(&model.settings);
 
@@ -387,6 +399,7 @@ pub fn run_app() {
             dnd,
             calendar,
             weather,
+            chess_turns,
             link,
             llm: LlmCompanionClient::new(),
             shared_preview_char: None,
@@ -587,9 +600,13 @@ unsafe fn on_tick() {
                 }
             }
 
-            // Optional LLM replies (zero overhead when disabled)
+            // Optional LLM replies + proactive context remarks (zero overhead when disabled)
             if let Some(reply) = rt.llm.pop_reply() {
                 if !rt.model.should_dnd() {
+                    if let Some(pose) = reply.pose_hint.as_deref() {
+                        rt.model
+                            .apply_llm_pose_hint(pose, area, &rt.character.manifest);
+                    }
                     let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
                     let kind = if reply.from_user_chat {
                         ParticleKind::Heart
@@ -598,6 +615,27 @@ unsafe fn on_tick() {
                     };
                     rt.model.show_important_bubble(&reply.text, dur, kind);
                 }
+            } else if !rt.model.should_dnd() && rt.model.settings.llm.enabled {
+                let llm_cfg = &rt.model.settings.llm;
+                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
+                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
+                } else {
+                    None
+                };
+                let traits = rt
+                    .model
+                    .settings
+                    .effective_personality(&rt.character.id, &rt.character.manifest);
+                let mut eff_manifest = rt.character.manifest.clone();
+                eff_manifest.personality = traits;
+                let ctx_label = rt.model.current_link_activity_label();
+                rt.llm.maybe_comment_on_context(
+                    llm_cfg,
+                    &eff_manifest,
+                    &ctx_label,
+                    screen_ctx,
+                    traits.chattiness,
+                );
             }
 
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
@@ -804,6 +842,23 @@ unsafe fn on_tick() {
                 present_peer_frame(slot, &rt.model.settings, &rt.character);
             }
 
+            if let Some(turn_game) = rt.chess_turns.pop_alert() {
+                if !rt.model.should_dnd() {
+                    let msg = trf(
+                        "♟️ ¡Es tu turno en Chess.com contra {0}!",
+                        &[&turn_game.opponent],
+                    );
+                    rt.model.show_important_bubble(&msg, 8.5, ParticleKind::Sparkle);
+                    rt.model.trigger_squash(0.90, 1.14);
+                    play_event_sound_with_pack(
+                        rt.model.settings.active_sound_pack.as_deref(),
+                        rt.model.settings.alarm_sound,
+                        &rt.model.settings.custom_alarm_path,
+                        rt.model.settings.alarm_volume,
+                        SoundEvent::CalendarReminder,
+                    );
+                }
+            }
             if rt.model.settings.weather.enabled {
                 if let Some(snap) = rt.weather.latest() {
                     rt.model.weather_kind = Some(snap.kind);
@@ -969,6 +1024,13 @@ unsafe fn apply_studio_changes(rt: &mut AppRuntime, fresh: Settings) {
     }
     rt.updates.set_config((&fresh).into());
     rt.weather.update_config(fresh.weather.clone());
+    let chess_on = fresh.chess_turn_alerts
+        && chibi_companion::plugin_host::is_game_extension_enabled(
+            &chibi_companion::plugin_host::plugins_dir(),
+            &fresh.enabled_plugins,
+            "chess",
+        );
+    rt.chess_turns.reconfigure(chess_on, &fresh.chess_com_username);
     if fresh.active_character != rt.character.id || rt.character.changed_on_disk() {
         rt.available_characters = discover_characters(&rt.characters_dir);
         let entry = rt
@@ -1091,8 +1153,12 @@ unsafe fn on_mouse_move(lparam: LPARAM) {
                 }
                 if rt.drag_moved {
                     rt.last_drag_x = pt.x;
-                    rt.model.pos_x = (pt.x - rt.drag_offset_x) as f32;
-                    rt.model.pos_y = (pt.y - rt.drag_offset_y) as f32;
+                    let area = current_work_area(&rt.model);
+                    rt.model.set_drag_position(
+                        (pt.x - rt.drag_offset_x) as f32,
+                        (pt.y - rt.drag_offset_y) as f32,
+                        area,
+                    );
                     present_frame(rt);
                 }
             } else {
@@ -1118,11 +1184,28 @@ unsafe fn on_lbutton_up() {
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
                 if rt.model.settings.llm.enabled && rt.model.settings.llm.dynamic_bubbles {
-                    let act = rt.model.current_activity_label().to_string();
-                    rt.llm.request_reactive_bubble(
-                        &rt.model.settings.llm,
-                        &rt.character.manifest,
+                    let llm_cfg = &rt.model.settings.llm;
+                    let act_snap = rt.activity.get_status();
+                    let screen_ctx =
+                        if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
+                            crate::llm::sanitize_screen_context(
+                                &act_snap.foreground_app,
+                                &act_snap.foreground_title,
+                            )
+                        } else {
+                            None
+                        };
+                    let mut eff_manifest = rt.character.manifest.clone();
+                    eff_manifest.personality = rt
+                        .model
+                        .settings
+                        .effective_personality(&rt.character.id, &rt.character.manifest);
+                    let act = rt.model.current_link_activity_label();
+                    rt.llm.request_reactive_bubble_with_context(
+                        llm_cfg,
+                        &eff_manifest,
                         &act,
+                        screen_ctx,
                         "the user clicked or petted you affectionately",
                     );
                 }
@@ -1382,10 +1465,15 @@ unsafe fn handle_menu_command(cmd: u32) {
             if let Some(msg) = prompt_llm_chat(hwnd, cur_pal, &name) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
-                        let act = rt.model.current_activity_label().to_string();
+                        let act = rt.model.current_link_activity_label();
+                        let mut eff_manifest = rt.character.manifest.clone();
+                        eff_manifest.personality = rt
+                            .model
+                            .settings
+                            .effective_personality(&rt.character.id, &rt.character.manifest);
                         if rt.llm.send_user_chat(
                             &rt.model.settings.llm,
-                            &rt.character.manifest,
+                            &eff_manifest,
                             &act,
                             &msg,
                         ) {
@@ -2173,11 +2261,66 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 unsafe fn current_work_area(model: &CompanionModel) -> WorkArea {
-    let pt = POINT {
-        x: (model.pos_x + model.window_width() as f32 * 0.5).round() as i32,
-        y: (model.pos_y + model.window_height() as f32 * 0.5).round() as i32,
+    let cx = (model.pos_x + model.window_width() as f32 * 0.5).round() as i32;
+    let cy = (model.pos_y + model.window_height() as f32 * 0.5).round() as i32;
+    let cur = monitor_work_area(POINT { x: cx, y: cy });
+    if matches!(
+        model.settings.movement_mode,
+        MovementMode::SingleMonitor | MovementMode::Stationary
+    ) {
+        return cur;
+    }
+    let all: Vec<(i32, i32, i32, i32)> = all_monitor_work_areas()
+        .into_iter()
+        .map(|a| (a.left, a.top, a.right, a.bottom))
+        .collect();
+    let (left, top, right, bottom) = resolve_movement_bounds(
+        model.settings.movement_mode,
+        model.settings.movement_zone,
+        (cur.left, cur.top, cur.right, cur.bottom),
+        &all,
+        cx,
+    );
+    WorkArea {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let out = &mut *(lparam.0 as *mut Vec<WorkArea>);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
     };
-    monitor_work_area(pt)
+    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        let r = mi.rcWork;
+        out.push(WorkArea {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        });
+    }
+    BOOL(1)
+}
+
+unsafe fn all_monitor_work_areas() -> Vec<WorkArea> {
+    let mut list: Vec<WorkArea> = Vec::with_capacity(4);
+    let _ = EnumDisplayMonitors(
+        HDC(std::ptr::null_mut()),
+        None,
+        Some(enum_monitors_proc),
+        LPARAM(&mut list as *mut Vec<WorkArea> as isize),
+    );
+    list
 }
 
 fn set_all_sizes(rt: &mut AppRuntime, px: i32, area: WorkArea) {
@@ -2382,8 +2525,12 @@ unsafe extern "system" fn peer_wnd_proc(
                     slot.model.on_drag_start();
                 }
                 if slot.view.drag_moved {
-                    slot.model.pos_x = (pt.x - slot.view.drag_offset_x) as f32;
-                    slot.model.pos_y = (pt.y - slot.view.drag_offset_y) as f32;
+                    let area = peer_work_area(&slot.model);
+                    slot.model.set_drag_position(
+                        (pt.x - slot.view.drag_offset_x) as f32,
+                        (pt.y - slot.view.drag_offset_y) as f32,
+                        area,
+                    );
                     present_peer_frame(slot, &rt.model.settings, &rt.character);
                 }
                 if starts {

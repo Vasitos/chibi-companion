@@ -288,16 +288,24 @@ impl Renderer {
             draw_desktop_toy(&mut self.pixmap, ball, opacity);
         }
 
-        // 4. Online friend nameplate pill ABOVE head so EVERY chibi's feet stand flush on the same floor line!
+        // 4. Online friend nameplate pill ABOVE head (1 or 2 compact lines) so EVERY chibi's feet stand flush on the floor!
         let has_nameplate = !peer.name.is_empty();
+        let (line1, line2) = if has_nameplate {
+            peer.nameplate_lines()
+        } else {
+            (String::new(), None)
+        };
+        let is_two_line = line2.is_some();
         if has_nameplate {
-            let badge_y = (peer.pad_top as f32 - 24.0 + peer.slide_offset_y + peer.hop_offset_y * 0.25)
-                .clamp(4.0, (peer.pad_top as f32 - 20.0).max(4.0));
+            let badge_h = if is_two_line { 34.0 } else { 20.0 };
+            let badge_y = (peer.pad_top as f32 - badge_h - 4.0 + peer.slide_offset_y + peer.hop_offset_y * 0.25)
+                .clamp(4.0, (peer.pad_top as f32 - badge_h).max(4.0));
             draw_peer_name_badge(
                 &mut self.pixmap,
                 system_font(),
                 &mut self.glyph_cache,
-                &peer.nameplate(),
+                &line1,
+                line2.as_deref(),
                 badge_y,
                 palette,
                 opacity,
@@ -307,7 +315,7 @@ impl Renderer {
         // 5. Friend's own speech bubble cleanly above their nameplate!
         if peer.bubble_timer > 0.0 && !peer.bubble_text.is_empty() {
             let bubble_anchor = if has_nameplate {
-                peer.pad_top as f32 - 30.0
+                peer.pad_top as f32 - if is_two_line { 44.0 } else { 30.0 }
             } else {
                 peer.pad_top as f32 - 6.0
             };
@@ -1399,11 +1407,28 @@ fn truncate_to_width(
     out
 }
 
+fn truncate_badge_line(
+    font: &TextFont,
+    glyph_cache: &mut GlyphCache,
+    text: &str,
+    font_px: f32,
+    max_w: f32,
+) -> (Vec<(f32, (char, u32))>, f32) {
+    let (mut glyphs, mut text_w) = layout_supported_glyphs(font, glyph_cache, text, font_px);
+    let mut kept = text.to_string();
+    while text_w > max_w && kept.pop().is_some() {
+        let shorter = format!("{}…", kept.trim_end());
+        (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, &shorter, font_px);
+    }
+    (glyphs, text_w)
+}
+
 fn draw_peer_name_badge(
     pixmap: &mut Pixmap,
     font: Option<&TextFont>,
     glyph_cache: &mut GlyphCache,
-    label: &str,
+    line1: &str,
+    line2: Option<&str>,
     top_y: f32,
     pal: ThemePalette,
     global_opacity: f32,
@@ -1415,27 +1440,37 @@ fn draw_peer_name_badge(
     if alpha < 8 {
         return;
     }
-    let font_px = 11.5f32;
+    let font_px1 = if line2.is_some() { 11.0f32 } else { 11.5f32 };
+    let font_px2 = 10.2f32;
     let dot_d = 6.5f32;
     let pad_l = 9.0f32;
     let pad_r = 10.0f32;
     let gap = 5.5f32;
     let w = pixmap.width() as f32;
-    let max_text_w = w - 16.0 - (pad_l + dot_d + gap + pad_r);
-    let (mut glyphs, mut text_w) = layout_supported_glyphs(font, glyph_cache, label, font_px);
-    let mut kept = label.to_string();
-    while text_w > max_text_w && kept.pop().is_some() {
-        let shorter = format!("{}…", kept.trim_end());
-        (glyphs, text_w) = layout_supported_glyphs(font, glyph_cache, &shorter, font_px);
-    }
-    if text_w <= 1.0 {
+    let max_line1_w = (w - 16.0 - (pad_l + dot_d + gap + pad_r)).max(24.0);
+    let (glyphs1, text_w1) = truncate_badge_line(font, glyph_cache, line1, font_px1, max_line1_w);
+    if text_w1 <= 1.0 {
         return;
     }
-    let bw = pad_l + dot_d + gap + text_w + pad_r;
-    let bh = 20.0f32;
+
+    let line2_layout = line2
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|detail| {
+            let max_line2_w = (w - 16.0 - (pad_l + pad_r)).max(24.0);
+            truncate_badge_line(font, glyph_cache, detail, font_px2, max_line2_w)
+        });
+
+    let line1_total = dot_d + gap + text_w1;
+    let content_w = match &line2_layout {
+        Some((_, w2)) => line1_total.max(*w2),
+        None => line1_total,
+    };
+    let bw = (pad_l + content_w + pad_r).min((w - 8.0).max(40.0));
+    let bh = if line2_layout.is_some() { 34.0f32 } else { 20.0f32 };
     let bx = (w - bw) * 0.5;
 
-    if let Some(pill) = rounded_rect(bx, top_y, bw, bh, 10.0) {
+    if let Some(pill) = rounded_rect(bx, top_y, bw, bh, 10.5) {
         let mut fill = Paint::default();
         fill.anti_alias = true;
         fill.set_color(Color::from_rgba8(
@@ -1461,9 +1496,13 @@ fn draw_peer_name_badge(
         pixmap.stroke_path(&pill, &border, &st, Transform::identity(), None);
     }
 
-    // Online emerald status dot
+    // Online emerald status dot aligned with line 1
     let dot_x = bx + pad_l;
-    let dot_y = top_y + (bh - dot_d) * 0.5;
+    let dot_y = if line2_layout.is_some() {
+        top_y + 6.5
+    } else {
+        top_y + (bh - dot_d) * 0.5
+    };
     if let Some(r) = Rect::from_xywh(dot_x, dot_y, dot_d, dot_d) {
         if let Some(dot) = PathBuilder::from_oval(r) {
             let mut dp = Paint::default();
@@ -1473,17 +1512,32 @@ fn draw_peer_name_badge(
         }
     }
 
-    let text_x = dot_x + dot_d + gap;
-    let baseline_y = top_y + 13.8;
+    let text_x1 = dot_x + dot_d + gap;
+    let baseline_y1 = if line2_layout.is_some() {
+        top_y + 13.0
+    } else {
+        top_y + 13.8
+    };
     blit_glyphs(
         pixmap,
         glyph_cache,
-        &glyphs,
-        text_x,
-        baseline_y,
+        &glyphs1,
+        text_x1,
+        baseline_y1,
         pal.bubble_text,
         alpha as f32 / 255.0,
     );
+    if let Some((glyphs2, _)) = line2_layout {
+        blit_glyphs(
+            pixmap,
+            glyph_cache,
+            &glyphs2,
+            bx + pad_l,
+            top_y + 27.2,
+            pal.accent,
+            (alpha as f32 / 255.0) * 0.95,
+        );
+    }
     trim_glyph_cache(glyph_cache);
 }
 
@@ -1865,6 +1919,7 @@ mod tests {
             system_font(),
             &mut renderer.glyph_cache,
             &format!("{} · Jugando", "W".repeat(24)),
+            None,
             2.0,
             Settings::default().theme.palette(),
             1.0,

@@ -49,6 +49,7 @@ use crate::peer_chibi::{PeerGroup, PeerSlot};
 use crate::process::{spawn_self, termination_requested, STUDIO_FLAG};
 use crate::renderer::Renderer;
 use crate::sound::{play_event_sound, play_character_voice, play_event_sound_with_pack, AlarmSoundPreset, SoundEvent};
+use chibi_companion::games::chess::ChessTurnMonitor;
 use crate::weather::WeatherMonitor;
 use crate::startup::{is_autostart_enabled, set_autostart_enabled};
 use crate::state::{CompanionModel, CompanionState, ParticleKind, WorkArea};
@@ -166,6 +167,7 @@ struct UnixApp {
     dnd: DndController,
     calendar: CalendarMonitor,
     weather: WeatherMonitor,
+    chess_turns: ChessTurnMonitor,
     link: ChibiLinkClient,
     llm: LlmCompanionClient,
     shared_preview_char: Option<String>,
@@ -225,6 +227,14 @@ impl UnixApp {
             enabled: model.settings.calendar_enabled,
         });
         let weather = WeatherMonitor::start(model.settings.weather.clone());
+        let mut chess_turns = ChessTurnMonitor::new();
+        let chess_on = model.settings.chess_turn_alerts
+            && chibi_companion::plugin_host::is_game_extension_enabled(
+                &chibi_companion::plugin_host::plugins_dir(),
+                &model.settings.enabled_plugins,
+                "chess",
+            );
+        chess_turns.reconfigure(chess_on, &model.settings.chess_com_username);
         let link = ChibiLinkClient::new(model.settings.chibi_link.clone());
         let updates = monitor_for_companion(&model.settings);
 
@@ -250,6 +260,7 @@ impl UnixApp {
             dnd,
             calendar,
             weather,
+            chess_turns,
             link,
             llm: LlmCompanionClient::new(),
             shared_preview_char: None,
@@ -270,7 +281,8 @@ impl UnixApp {
     }
 
     fn current_work_area(&self) -> WorkArea {
-        self.window
+        let cur = self
+            .window
             .as_ref()
             .and_then(|win| win.current_monitor().or_else(|| win.primary_monitor()))
             .map(|mon| monitor_work_area(&mon))
@@ -279,7 +291,39 @@ impl UnixApp {
                 top: 0,
                 right: 1280,
                 bottom: 720,
+            });
+        if matches!(
+            self.model.settings.movement_mode,
+            crate::config::MovementMode::SingleMonitor | crate::config::MovementMode::Stationary
+        ) {
+            return cur;
+        }
+        let all: Vec<(i32, i32, i32, i32)> = self
+            .window
+            .as_ref()
+            .map(|win| {
+                win.available_monitors()
+                    .map(|m| {
+                        let a = monitor_work_area(&m);
+                        (a.left, a.top, a.right, a.bottom)
+                    })
+                    .collect()
             })
+            .unwrap_or_default();
+        let cx = (self.model.pos_x + self.model.window_width() as f32 * 0.5).round() as i32;
+        let (left, top, right, bottom) = crate::config::resolve_movement_bounds(
+            self.model.settings.movement_mode,
+            self.model.settings.movement_zone,
+            (cur.left, cur.top, cur.right, cur.bottom),
+            &all,
+            cx,
+        );
+        WorkArea {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     fn on_peer_window_event(&mut self, index: usize, event: WindowEvent) {
@@ -604,6 +648,14 @@ impl UnixApp {
         }
         self.updates.set_config((&fresh).into());
         self.weather.update_config(fresh.weather.clone());
+        let chess_on = fresh.chess_turn_alerts
+            && chibi_companion::plugin_host::is_game_extension_enabled(
+                &chibi_companion::plugin_host::plugins_dir(),
+                &fresh.enabled_plugins,
+                "chess",
+            );
+        self.chess_turns
+            .reconfigure(chess_on, &fresh.chess_com_username);
         if fresh.active_character != self.character.id || self.character.changed_on_disk() {
             self.available_characters = discover_characters(&resolve_characters_dir());
             self.execute_menu_action(MenuAction::SelectCharacter(fresh.active_character));
@@ -1090,6 +1142,38 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         } else {
                             self.last_click_time = Some(now);
                             self.model.on_single_click(area, &self.character.manifest);
+                            if self.model.settings.llm.enabled
+                                && self.model.settings.llm.dynamic_bubbles
+                            {
+                                let llm_cfg = &self.model.settings.llm;
+                                let act_snap = self.activity.get_status();
+                                let screen_ctx = if llm_cfg.screen_awareness
+                                    && llm_cfg.screen_disclaimer_accepted
+                                {
+                                    crate::llm::sanitize_screen_context(
+                                        &act_snap.foreground_app,
+                                        &act_snap.foreground_title,
+                                    )
+                                } else {
+                                    None
+                                };
+                                let mut eff_manifest = self.character.manifest.clone();
+                                eff_manifest.personality = self
+                                    .model
+                                    .settings
+                                    .effective_personality(
+                                        &self.character.id,
+                                        &self.character.manifest,
+                                    );
+                                let act = self.model.current_link_activity_label();
+                                self.llm.request_reactive_bubble_with_context(
+                                    llm_cfg,
+                                    &eff_manifest,
+                                    &act,
+                                    screen_ctx,
+                                    "the user clicked or petted you affectionately",
+                                );
+                            }
                         }
                     }
                 }
@@ -1357,6 +1441,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
 
             if let Some(reply) = self.llm.pop_reply() {
                 if !self.model.should_dnd() {
+                    if let Some(pose) = reply.pose_hint.as_deref() {
+                        self.model
+                            .apply_llm_pose_hint(pose, area, &self.character.manifest);
+                    }
                     let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
                     let kind = if reply.from_user_chat {
                         ParticleKind::Heart
@@ -1365,6 +1453,27 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     };
                     self.model.show_important_bubble(&reply.text, dur, kind);
                 }
+            } else if !self.model.should_dnd() && self.model.settings.llm.enabled {
+                let llm_cfg = &self.model.settings.llm;
+                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
+                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
+                } else {
+                    None
+                };
+                let traits = self
+                    .model
+                    .settings
+                    .effective_personality(&self.character.id, &self.character.manifest);
+                let mut eff_manifest = self.character.manifest.clone();
+                eff_manifest.personality = traits;
+                let ctx_label = self.model.current_link_activity_label();
+                self.llm.maybe_comment_on_context(
+                    llm_cfg,
+                    &eff_manifest,
+                    &ctx_label,
+                    screen_ctx,
+                    traits.chattiness,
+                );
             }
 
             let act_label = self.model.current_link_activity_label();
@@ -1544,6 +1653,24 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
 
+            if let Some(turn_game) = self.chess_turns.pop_alert() {
+                if !self.model.should_dnd() {
+                    let msg = trf(
+                        "♟️ ¡Es tu turno en Chess.com contra {0}!",
+                        &[&turn_game.opponent],
+                    );
+                    self.model
+                        .show_important_bubble(&msg, 8.5, ParticleKind::Sparkle);
+                    self.model.trigger_squash(0.90, 1.14);
+                    play_event_sound_with_pack(
+                        self.model.settings.active_sound_pack.as_deref(),
+                        self.model.settings.alarm_sound,
+                        &self.model.settings.custom_alarm_path,
+                        self.model.settings.alarm_volume,
+                        SoundEvent::CalendarReminder,
+                    );
+                }
+            }
             if self.model.settings.weather.enabled {
                 if let Some(snap) = self.weather.latest() {
                     self.model.weather_kind = Some(snap.kind);

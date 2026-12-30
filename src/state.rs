@@ -42,6 +42,7 @@ pub enum CompanionState {
     Peeking,
     Studying,
     Gaming,
+    Hiding,
     Drag,
     Fall,
     HardLand,
@@ -200,6 +201,9 @@ pub struct CompanionModel {
     /// Specific game name currently detected (e.g. Steam `RunningAppID` / `steamapps/common`),
     /// empty when not gaming or when generic.
     pub active_game_name: String,
+    /// Currently playing song title & artist when in Music mode.
+    pub active_track_title: String,
+    pub active_track_artist: String,
 
     pub study_mode: StudyTimerMode,
     pub study_running: bool,
@@ -292,6 +296,8 @@ impl CompanionModel {
             manual_study_pose: false,
             manual_gaming_mode: false,
             active_game_name: String::new(),
+            active_track_title: String::new(),
+            active_track_artist: String::new(),
             study_mode: StudyTimerMode::Off,
             study_running: false,
             study_secs: 0.0,
@@ -348,6 +354,21 @@ impl CompanionModel {
 
     pub fn floor_y(&self, area: WorkArea) -> f32 {
         (area.bottom - self.window_height() + self.pad_bottom + 6) as f32
+    }
+
+    /// How far (1/3 of chibi height) the chibi can playfully tuck behind the bottom edge.
+    pub fn hide_depth_px(&self) -> f32 {
+        (self.settings.size as f32 / 3.0).round().max(32.0)
+    }
+
+    /// Updates dragged coordinates while preventing the chibi from getting buried off-screen.
+    pub fn set_drag_position(&mut self, x: f32, y: f32, area: WorkArea) {
+        let min_x = (area.left - self.pad_x + 8) as f32;
+        let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
+        let min_y = (area.top - self.pad_top) as f32;
+        let max_y = self.floor_y(area) + self.hide_depth_px() + 14.0;
+        self.pos_x = x.clamp(min_x, max_x.max(min_x));
+        self.pos_y = y.clamp(min_y, max_y.max(min_y));
     }
 
     pub fn place_in_home_corner(&mut self, area: WorkArea) {
@@ -472,6 +493,7 @@ impl CompanionModel {
                     PerformanceConfig::frame_ms(perf.idle_fps)
                 }
             }
+            CompanionState::Hiding => PerformanceConfig::frame_ms(perf.idle_fps),
             CompanionState::Music
             | CompanionState::Gaming
             | CompanionState::IntroWave
@@ -518,10 +540,19 @@ impl CompanionModel {
     }
 
     /// Activity label shared over Chibi Link and LLM context: includes the specific detected
-    /// game name (e.g. `"Jugando: Mewgenics"`) when playing a Steam or recognized PC game.
+    /// game name (e.g. `"Jugando: Mewgenics"`) or currently playing track & artist
+    /// (e.g. `"Escuchando: Blinding Lights de The Weeknd"`).
     pub fn current_link_activity_label(&self) -> String {
         if self.state == CompanionState::Gaming && !self.active_game_name.trim().is_empty() {
             return format!("Jugando: {}", self.active_game_name.trim());
+        }
+        if self.state == CompanionState::Music && !self.active_track_title.trim().is_empty() {
+            let song = self.active_track_title.trim();
+            let artist = self.active_track_artist.trim();
+            if !artist.is_empty() && !song.to_lowercase().contains(&artist.to_lowercase()) {
+                return format!("Escuchando: {song} de {artist}");
+            }
+            return format!("Escuchando: {song}");
         }
         self.current_activity_label().to_string()
     }
@@ -551,7 +582,7 @@ impl CompanionModel {
             return;
         }
         self.bubble_text = text.to_string();
-        self.bubble_timer = duration;
+        self.bubble_timer = self.settings.scaled_bubble_duration(duration, text);
         self.trigger_squash(0.90, 1.12);
         self.spawn_burst(burst, 5);
     }
@@ -1066,6 +1097,14 @@ impl CompanionModel {
             self.toggle_study_pause();
             return;
         }
+        if self.state == CompanionState::Hiding {
+            self.pos_y = self.floor_y(area);
+            self.enter_state(CompanionState::Surprised, 2.0, area);
+            self.trigger_squash(0.86, 1.18);
+            self.spawn_burst(ParticleKind::Sparkle, 5);
+            self.say_custom(tr("¡Me encontraste!"), 2.4);
+            return;
+        }
         if self.state == CompanionState::Music {
             self.music_hype_timer = 8.8;
             self.trigger_squash(0.88, 1.15);
@@ -1155,15 +1194,29 @@ impl CompanionModel {
         self.drag_shake_energy = 0.0;
         self.pendulum_angle = 0.0;
         self.pendulum_vel = 0.0;
+        let floor = self.floor_y(area);
+        let max_hide_y = floor + self.hide_depth_px();
+        // If pushed below the bottom edge, never stay buried: tuck playfully 1/3 down!
+        if self.pos_y > floor + 12.0 {
+            self.pos_y = max_hide_y;
+            self.vel_x = 0.0;
+            self.vel_y = 0.0;
+            self.tilt_deg = 0.0;
+            self.trigger_squash(1.10, 0.90);
+            self.enter_state(CompanionState::Hiding, 9999.0, area);
+            self.spawn_burst(ParticleKind::Sparkle, 4);
+            self.say_custom(tr("Shhh… me escondí~"), 2.5);
+            return;
+        }
         if self.settings.gravity
-            && (self.pos_y < self.floor_y(area) - 4.0 || carry_vx.abs() > 320.0)
+            && (self.pos_y < floor - 4.0 || carry_vx.abs() > 320.0)
         {
             self.fall_start_y = self.pos_y;
             self.dizzy_after_land = was_shaken;
             self.enter_state(CompanionState::Fall, 5.0, area);
             self.vel_x = carry_vx;
             self.tilt_deg = carry_tilt * 0.65;
-            if self.pos_y >= self.floor_y(area) - 4.0 {
+            if self.pos_y >= floor - 4.0 {
                 // Small toss arc if flung sideways along the floor
                 self.vel_y = -220.0;
             }
@@ -1171,6 +1224,11 @@ impl CompanionModel {
             self.enter_state(CompanionState::Angry, 2.6, area);
             self.say_custom(tr("¡Ey, me mareaste!"), 2.6);
         } else {
+            if self.settings.gravity {
+                self.pos_y = floor;
+            } else {
+                self.pos_y = self.pos_y.min(max_hide_y);
+            }
             self.trigger_squash(1.14, 0.86);
             if self.study_mode != StudyTimerMode::Off {
                 self.enter_state(CompanionState::Studying, 9999.0, area);
@@ -1230,10 +1288,16 @@ impl CompanionModel {
         let min_x = (area.left - self.pad_x + 8) as f32;
         let max_x = (area.right - self.window_width() + self.pad_x - 8) as f32;
         self.pos_x = self.pos_x.clamp(min_x, max_x.max(min_x));
-        if self.settings.gravity
+        let floor = self.floor_y(area);
+        let max_hide_y = floor + self.hide_depth_px();
+        if self.state == CompanionState::Hiding {
+            self.pos_y = max_hide_y;
+        } else if self.settings.gravity
             && !matches!(self.state, CompanionState::Drag | CompanionState::Fall)
         {
-            self.pos_y = self.floor_y(area);
+            self.pos_y = floor;
+        } else if self.state != CompanionState::Drag {
+            self.pos_y = self.pos_y.min(max_hide_y);
         }
     }
 
@@ -1324,6 +1388,13 @@ impl CompanionModel {
         } else if self.state != CompanionState::Gaming && !self.manual_gaming_mode {
             self.active_game_name.clear();
         }
+        if activity.kind == ActivityKind::Music && !activity.title.trim().is_empty() {
+            self.active_track_title = activity.title.trim().to_string();
+            self.active_track_artist = activity.artist.trim().to_string();
+        } else if self.state != CompanionState::Music && !self.manual_music_mode {
+            self.active_track_title.clear();
+            self.active_track_artist.clear();
+        }
 
         if !manual_locked
             && !matches!(
@@ -1373,6 +1444,9 @@ impl CompanionModel {
                 let protect_happy =
                     self.study_mode != StudyTimerMode::Off && self.state == CompanionState::Happy;
                 if self.state != desired && !protect_happy {
+                    if self.state == CompanionState::Hiding {
+                        self.pos_y = self.floor_y(area);
+                    }
                     self.enter_state(desired, 9999.0, area);
                     match desired {
                         CompanionState::Gaming => {
@@ -1709,6 +1783,13 @@ impl CompanionModel {
                     self.tilt_deg = self.walk_phase.sin() * if is_run { 7.2 } else { 5.2 };
                     self.target_squash_x = 1.0 + (1.0 - bounce) * 0.045;
                     self.target_squash_y = 1.0 - (1.0 - bounce) * 0.045;
+                    if self.settings.gravity {
+                        let floor = self.floor_y(area);
+                        let dy = floor - self.pos_y;
+                        if dy.abs() > 1.0 {
+                            self.pos_y += dy * (phys_dt * 10.0).min(1.0);
+                        }
+                    }
                     self.clamp_to_area(area);
                     moved = true;
                 }
@@ -1869,6 +1950,15 @@ impl CompanionModel {
                     let dur = self.next_idle_duration();
                     self.enter_state(CompanionState::Idle, dur, area);
                 }
+            }
+            CompanionState::Hiding => {
+                self.visual_opacity = 1.0;
+                self.slide_offset_y = 0.0;
+                self.target_squash_x = 1.02;
+                self.target_squash_y = 0.98;
+                self.tilt_deg = (self.anim_time * 1.6).sin() * 2.4;
+                self.hop_offset_y = (self.anim_time * 2.1).sin() * 2.2;
+                self.pos_y = self.floor_y(area) + self.hide_depth_px();
             }
             CompanionState::Idle => {
                 self.visual_opacity = 1.0;
@@ -2248,6 +2338,7 @@ impl CompanionModel {
                 (k, false)
             }
             CompanionState::Gaming => (SpriteKey::Gaming, false),
+            CompanionState::Hiding => (SpriteKey::Peek, false),
             CompanionState::Walk => (SpriteKey::Walk, !self.facing_right),
             CompanionState::Run => (SpriteKey::Run, !self.facing_right),
             CompanionState::Happy => (SpriteKey::Happy, false),
@@ -2279,41 +2370,100 @@ impl CompanionModel {
         }
     }
 
+    /// Applies an optional AI-selected pose hint (`[POSE:...]`) safely without interrupting
+    /// dragging, falling, Pomodoro focus, or hiding.
+    pub fn apply_llm_pose_hint(
+        &mut self,
+        pose_hint: &str,
+        area: WorkArea,
+        manifest: &CharacterManifest,
+    ) {
+        if self.closing
+            || self.should_dnd()
+            || matches!(
+                self.state,
+                CompanionState::Drag
+                    | CompanionState::Fall
+                    | CompanionState::HardLand
+                    | CompanionState::Hiding
+                    | CompanionState::IntroWave
+                    | CompanionState::OutroWave
+            )
+        {
+            return;
+        }
+        let target = match pose_hint.trim().to_ascii_lowercase().as_str() {
+            "happy" => CompanionState::Happy,
+            "shy" => CompanionState::Shy,
+            "curious" => CompanionState::Curious,
+            "surprised" => CompanionState::Surprised,
+            "pout" => CompanionState::Pout,
+            "wink" => CompanionState::Wink,
+            "dance" => CompanionState::Dance,
+            "jump" => CompanionState::Jump,
+            _ => return,
+        };
+        self.trigger_gesture(target, false, area, manifest);
+    }
+
+    /// Computes personality-weighted autonomous behavior probabilities so energetic chibis
+    /// walk/run/dance more often, cozy chibis nap/relax/sip tea, and curious chibis peek/explore.
+    pub fn behavior_weights(
+        traits: crate::character::PersonalityTraits,
+        allow_move: bool,
+    ) -> Vec<(CompanionState, u32)> {
+        let t = traits.clamped();
+        let e = t.energy as u32;
+        let p = t.playfulness as u32;
+        let a = t.affection as u32;
+        let c = t.curiosity as u32;
+        let calm = 100 - e;
+
+        let mut weights = vec![
+            (CompanionState::Idle, 10 + calm / 6),
+            (CompanionState::SittingIdle, 4 + calm / 5),
+            (CompanionState::Drinking, 4 + calm / 6),
+            (CompanionState::Snack, 4 + (p + calm) / 14),
+            (CompanionState::Relax, 3 + calm / 4),
+            (CompanionState::Sleep, 2 + calm / 4),
+            (CompanionState::Wave, 3 + a / 7),
+            (CompanionState::Happy, 3 + (a + p) / 12),
+            (CompanionState::Shy, 2 + a / 10),
+            (CompanionState::Wink, 3 + p / 7),
+            (CompanionState::Curious, 3 + c / 5),
+            (CompanionState::Dance, 2 + (e + p) / 10),
+            (CompanionState::Jump, 2 + (e + p) / 12),
+        ];
+        if allow_move {
+            weights.push((CompanionState::Walk, 8 + e / 3));
+            weights.push((CompanionState::Run, 2 + e / 5));
+        }
+        weights
+    }
+
     fn choose_next_autonomous_behavior(&mut self, area: WorkArea, manifest: &CharacterManifest) {
         let mut rng = rand::thread_rng();
-        let roll: u32 = rng.gen_range(0..100);
-        let choice = if !self.settings.auto_move {
-            match roll {
-                0..=28 => CompanionState::Idle,
-                29..=40 => CompanionState::SittingIdle,
-                41..=50 => CompanionState::Drinking,
-                51..=60 => CompanionState::Snack,
-                61..=70 => CompanionState::Relax,
-                71..=78 => CompanionState::Wave,
-                79..=86 => CompanionState::Wink,
-                87..=92 => CompanionState::Happy,
-                _ => CompanionState::Sleep,
+        let traits = self
+            .settings
+            .effective_personality(&self.settings.active_character, manifest);
+        let weights = Self::behavior_weights(traits, self.settings.effective_auto_move());
+        let total: u32 = weights.iter().map(|(_, w)| *w).sum::<u32>().max(1);
+        let mut pick = rng.gen_range(0..total);
+        let mut choice = CompanionState::Idle;
+        for (st, w) in weights {
+            if pick < w {
+                choice = st;
+                break;
             }
-        } else {
-            match roll {
-                0..=16 => CompanionState::Idle,
-                17..=42 => CompanionState::Walk,
-                43..=50 => CompanionState::Run,
-                51..=58 => CompanionState::SittingIdle,
-                59..=66 => CompanionState::Drinking,
-                67..=74 => CompanionState::Snack,
-                75..=81 => CompanionState::Relax,
-                82..=87 => CompanionState::Wink,
-                88..=92 => CompanionState::Dance,
-                _ => CompanionState::Sleep,
-            }
-        };
+            pick -= w;
+        }
 
         if choice == CompanionState::Idle {
             let dur = self.next_idle_duration();
             self.enter_state(CompanionState::Idle, dur, area);
         } else {
-            let show_bubble = rng.gen::<f32>() < 0.35;
+            let chat_prob = 0.08 + (traits.chattiness as f32 / 100.0) * 0.62;
+            let show_bubble = rng.gen::<f32>() < chat_prob;
             self.trigger_gesture(choice, show_bubble, area, manifest);
         }
     }
@@ -2323,8 +2473,9 @@ impl CompanionModel {
             return;
         }
         let idx = rand::thread_rng().gen_range(0..pool.len());
-        self.bubble_text = pool[idx].clone();
-        self.bubble_timer = duration;
+        let text = pool[idx].clone();
+        self.bubble_timer = self.settings.scaled_bubble_duration(duration, &text);
+        self.bubble_text = text;
         // Repeated pets and clicks change the bubble faster than a call lasts.
         if self.last_voice.map_or(true, |t| t.elapsed().as_secs() >= 2) {
             self.last_voice = Some(std::time::Instant::now());
@@ -2337,7 +2488,7 @@ impl CompanionModel {
             return;
         }
         self.bubble_text = text.to_string();
-        self.bubble_timer = duration;
+        self.bubble_timer = self.settings.scaled_bubble_duration(duration, text);
     }
 
     pub fn trigger_squash(&mut self, sx: f32, sy: f32) {
@@ -2909,5 +3060,97 @@ mod tests {
                 "local idle animation {local_only:?} should not spam relay presence"
             );
         }
+    }
+
+    #[test]
+    fn dragging_below_floor_clamps_and_enters_one_third_hiding_then_pops_up_on_click() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let manifest = CharacterManifest::default();
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+        let floor = model.floor_y(area);
+        let max_hide_y = floor + model.hide_depth_px();
+
+        // Start drag and push way below the monitor bottom
+        model.on_drag_start(area, &manifest);
+        model.set_drag_position(model.pos_x, floor + 450.0, area);
+        assert!(
+            model.pos_y <= max_hide_y + 20.0,
+            "drag Y ({}) must be clamped near 1/3 hide depth ({})",
+            model.pos_y,
+            max_hide_y
+        );
+
+        // Releasing below the floor smoothly tucks into Hiding at exact 1/3 depth
+        model.on_drag_release(area);
+        assert_eq!(model.state, CompanionState::Hiding);
+        assert!((model.pos_y - max_hide_y).abs() < 1.5);
+
+        // Clicking pops the chibi back up onto the floor!
+        model.on_single_click(area, &manifest);
+        assert_ne!(model.state, CompanionState::Hiding);
+        assert!((model.pos_y - floor).abs() < 1.5);
+    }
+
+    #[test]
+    fn music_activity_formats_song_and_artist_for_chibi_link() {
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let manifest = CharacterManifest::default();
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+        model.state = CompanionState::Idle;
+        let act = ActivityStatus {
+            kind: ActivityKind::Music,
+            is_playing: true,
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            ..ActivityStatus::default()
+        };
+        model.tick(0.05, area, &act, &manifest);
+        assert_eq!(
+            model.current_link_activity_label(),
+            "Escuchando: Blinding Lights de The Weeknd"
+        );
+    }
+
+    #[test]
+    fn personality_traits_shape_autonomous_behavior_weights() {
+        use crate::character::PersonalityTraits;
+
+        let energetic = CompanionModel::behavior_weights(PersonalityTraits::energetic(), true);
+        let cozy = CompanionModel::behavior_weights(PersonalityTraits::cozy(), true);
+
+        let weight = |list: &[(CompanionState, u32)], st: CompanionState| -> u32 {
+            list.iter().find(|(s, _)| *s == st).map(|(_, w)| *w).unwrap_or(0)
+        };
+        let active_sum = |list: &[(CompanionState, u32)]| {
+            weight(list, CompanionState::Walk)
+                + weight(list, CompanionState::Run)
+                + weight(list, CompanionState::Dance)
+                + weight(list, CompanionState::Jump)
+        };
+        let chill_sum = |list: &[(CompanionState, u32)]| {
+            weight(list, CompanionState::Sleep)
+                + weight(list, CompanionState::Relax)
+                + weight(list, CompanionState::SittingIdle)
+                + weight(list, CompanionState::Drinking)
+        };
+
+        assert!(
+            active_sum(&energetic) > active_sum(&cozy) * 2,
+            "energetic chibi must favor movement/dance strongly over cozy chibi"
+        );
+        assert!(
+            chill_sum(&cozy) > chill_sum(&energetic) * 2,
+            "cozy chibi must favor sleep/relax strongly over energetic chibi"
+        );
     }
 }

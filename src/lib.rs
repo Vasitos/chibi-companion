@@ -5,6 +5,7 @@ pub mod chibi_link;
 pub mod chibipack;
 pub mod config;
 pub mod extensions;
+pub mod games;
 pub mod guest_characters;
 pub mod http_client;
 pub mod i18n;

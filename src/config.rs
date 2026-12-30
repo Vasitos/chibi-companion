@@ -32,6 +32,7 @@ pub fn is_portable_mode() -> bool {
 }
 
 use crate::calendar::CustomImportantDate;
+use crate::character::{CharacterManifest, PersonalityTraits};
 use crate::chibi_link::LinkConfig;
 use crate::i18n::{tr, trf, Language};
 use crate::llm::LlmConfig;
@@ -249,6 +250,97 @@ impl ShortcutConfig {
     }
 }
 
+/// Controls where the chibi is allowed to walk, run, and hop on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementMode {
+    /// Stays within the current monitor's work area (default).
+    #[default]
+    SingleMonitor,
+    /// Walks and hops freely across all connected monitors.
+    MultiMonitor,
+    /// Confined to an invisible user-defined screen rectangle (`movement_zone`).
+    CustomZone,
+    /// Stays in place without autonomous walking or running.
+    Stationary,
+}
+
+/// Invisible user-defined screen rectangle (in desktop pixels) for `MovementMode::CustomZone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MovementZone {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Default for MovementZone {
+    fn default() -> Self {
+        Self {
+            left: 960,
+            top: 360,
+            right: 1900,
+            bottom: 1040,
+        }
+    }
+}
+
+/// Resolves the effective desktop movement bounds `(left, top, right, bottom)` for the active
+/// `MovementMode`. Guarantees a minimum 320x240 box and clamps custom zones inside available
+/// monitors so the chibi can never be trapped off-screen.
+pub fn resolve_movement_bounds(
+    mode: MovementMode,
+    zone: MovementZone,
+    current: (i32, i32, i32, i32),
+    all_monitors: &[(i32, i32, i32, i32)],
+    center_x: i32,
+) -> (i32, i32, i32, i32) {
+    match mode {
+        MovementMode::SingleMonitor | MovementMode::Stationary => current,
+        MovementMode::MultiMonitor => {
+            if all_monitors.len() <= 1 {
+                return current;
+            }
+            let min_l = all_monitors.iter().map(|m| m.0).min().unwrap_or(current.0);
+            let max_r = all_monitors.iter().map(|m| m.2).max().unwrap_or(current.2);
+            let active_mon = all_monitors
+                .iter()
+                .copied()
+                .find(|m| center_x >= m.0 && center_x <= m.2)
+                .unwrap_or(current);
+            (min_l, active_mon.1, max_r, active_mon.3)
+        }
+        MovementMode::CustomZone => {
+            let (bound_l, bound_t, bound_r, bound_b) = if all_monitors.is_empty() {
+                current
+            } else {
+                (
+                    all_monitors.iter().map(|m| m.0).min().unwrap_or(current.0),
+                    all_monitors.iter().map(|m| m.1).min().unwrap_or(current.1),
+                    all_monitors.iter().map(|m| m.2).max().unwrap_or(current.2),
+                    all_monitors.iter().map(|m| m.3).max().unwrap_or(current.3),
+                )
+            };
+            let mut l = zone.left.min(zone.right).clamp(bound_l, bound_r);
+            let mut r = zone.left.max(zone.right).clamp(bound_l, bound_r);
+            let mut t = zone.top.min(zone.bottom).clamp(bound_t, bound_b);
+            let mut b = zone.top.max(zone.bottom).clamp(bound_t, bound_b);
+            const MIN_W: i32 = 320;
+            const MIN_H: i32 = 240;
+            if r - l < MIN_W {
+                r = (l + MIN_W).min(bound_r);
+                l = (r - MIN_W).max(bound_l);
+            }
+            if b - t < MIN_H {
+                b = (t + MIN_H).min(bound_b);
+                t = (b - MIN_H).max(bound_t);
+            }
+            (l, t, r, b)
+        }
+    }
+}
+
 /// Maximum simultaneous extra local chibis on screen alongside the Primary Chibi.
 pub const MAX_EXTRA_CHIBIS: usize = 4;
 
@@ -264,10 +356,14 @@ pub struct Settings {
     pub use_character_theme: bool,
     pub size: i32,
     pub auto_move: bool,
+    pub movement_mode: MovementMode,
+    pub movement_zone: MovementZone,
     pub action_pace: ActionPace,
     pub always_on_top: bool,
     pub gravity: bool,
     pub show_bubbles: bool,
+    /// User-configurable reading-duration multiplier for speech bubbles & notifications (0.5..=3.0).
+    pub bubble_duration_scale: f32,
     pub auto_music: bool,
     pub auto_activity: bool,
     pub pomodoro_focus_mins: u32,
@@ -318,6 +414,14 @@ pub struct Settings {
     pub toys_enabled: bool,
     /// Active `.chibiext` plugin IDs (Microkernel Extension Host).
     pub enabled_plugins: Vec<String>,
+    /// Public Chess.com username for read-only Daily Game turn alerts & puzzle/stats (Chess extension).
+    pub chess_com_username: String,
+    /// Alert via chibi bubble when it becomes your turn in a Chess.com Daily game.
+    pub chess_turn_alerts: bool,
+    /// Personal best clear times (seconds) per Minesweeper difficulty (`beginner`, `intermediate`, `expert`).
+    pub minesweeper_best_secs: HashMap<String, u32>,
+    /// Optional per-character personality trait overrides (`char_id -> PersonalityTraits`).
+    pub personality_overrides: HashMap<String, PersonalityTraits>,
     /// User's birthday as `(month, day)` for `on_birthday` plugin rules. Never leaves this PC.
     pub birthday: Option<(u32, u32)>,
     /// User-configurable single-key shortcuts when the companion window has focus.
@@ -343,10 +447,13 @@ impl Default for Settings {
             use_character_theme: true,
             size: 190,
             auto_move: true,
+            movement_mode: MovementMode::SingleMonitor,
+            movement_zone: MovementZone::default(),
             action_pace: ActionPace::Normal,
             always_on_top: true,
             gravity: true,
             show_bubbles: true,
+            bubble_duration_scale: 1.0,
             auto_music: true,
             auto_activity: true,
             pomodoro_focus_mins: 25,
@@ -380,6 +487,10 @@ impl Default for Settings {
             weather: WeatherConfig::default(),
             toys_enabled: true,
             enabled_plugins: Vec::new(),
+            chess_com_username: String::new(),
+            chess_turn_alerts: true,
+            minesweeper_best_secs: HashMap::new(),
+            personality_overrides: HashMap::new(),
             birthday: None,
             shortcuts: ShortcutConfig::default(),
             onboarding_done: false,
@@ -436,6 +547,40 @@ impl Settings {
             }
         }
         out
+    }
+
+    /// Effective reading-duration scale for speech bubbles & notifications (clamped 0.5..=3.0).
+    pub fn effective_bubble_duration_scale(&self) -> f32 {
+        if self.bubble_duration_scale.is_finite() {
+            self.bubble_duration_scale.clamp(0.5, 3.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Computes a comfortable on-screen duration for `text`, scaling by the user's preferred
+    /// reading speed and giving longer messages extra reading time automatically.
+    pub fn scaled_bubble_duration(&self, base_secs: f32, text: &str) -> f32 {
+        let words = text.split_whitespace().count() as f32;
+        let reading_floor = if words > 4.0 {
+            2.4 + words * 0.38
+        } else {
+            0.0
+        };
+        (base_secs.max(reading_floor) * self.effective_bubble_duration_scale()).clamp(1.2, 24.0)
+    }
+
+    /// Effective personality traits for `char_id`, favoring user overrides over manifest defaults.
+    pub fn effective_personality(
+        &self,
+        char_id: &str,
+        manifest: &CharacterManifest,
+    ) -> PersonalityTraits {
+        self.personality_overrides
+            .get(char_id)
+            .copied()
+            .unwrap_or(manifest.personality)
+            .clamped()
     }
 
     /// Sets `id` as the Primary Chibi (synced to Chibi Link online) and removes it from extras.
@@ -526,9 +671,12 @@ impl Settings {
         self.use_character_theme = fresh.use_character_theme;
         self.size = fresh.size;
         self.auto_move = fresh.auto_move;
+        self.movement_mode = fresh.movement_mode;
+        self.movement_zone = fresh.movement_zone;
         self.always_on_top = fresh.always_on_top;
         self.gravity = fresh.gravity;
         self.show_bubbles = fresh.show_bubbles;
+        self.bubble_duration_scale = fresh.bubble_duration_scale;
         self.auto_music = fresh.auto_music;
         self.auto_activity = fresh.auto_activity;
         self.calendar_enabled = fresh.calendar_enabled;
@@ -541,6 +689,10 @@ impl Settings {
         self.weather = fresh.weather.clone();
         self.toys_enabled = fresh.toys_enabled;
         self.enabled_plugins = fresh.enabled_plugins.clone();
+        self.chess_com_username = fresh.chess_com_username.clone();
+        self.chess_turn_alerts = fresh.chess_turn_alerts;
+        self.minesweeper_best_secs = fresh.minesweeper_best_secs.clone();
+        self.personality_overrides = fresh.personality_overrides.clone();
         self.birthday = fresh.birthday;
         self.shortcuts = fresh.shortcuts.clone();
         self.action_pace = fresh.action_pace;
@@ -564,6 +716,12 @@ impl Settings {
         self.start_with_os = fresh.start_with_os;
         self.autostart_initialized = fresh.autostart_initialized;
         self.included_characters_restored = fresh.included_characters_restored;
+    }
+
+    /// True when the chibi is allowed to walk/run autonomously (respects both `auto_move`
+    /// and `MovementMode::Stationary`).
+    pub fn effective_auto_move(&self) -> bool {
+        self.auto_move && self.movement_mode != MovementMode::Stationary
     }
 
     /// True for new installs or users who just updated and still have the default nickname.
@@ -834,5 +992,72 @@ mod tests {
         s.chibi_link.nickname = "Mi Chibi".into();
         s.onboarding_done = true;
         assert!(!s.needs_nickname_welcome());
+    }
+
+    #[test]
+    fn scaled_bubble_duration_respects_user_scale_and_reading_length() {
+        let mut s = Settings::default();
+        assert!((s.bubble_duration_scale - 1.0).abs() < 0.01);
+
+        let short_default = s.scaled_bubble_duration(3.0, "Hola");
+        let long_default = s.scaled_bubble_duration(
+            3.0,
+            "¡Es tu turno en Chess.com contra GrandmasterBot en tu partida diaria!",
+        );
+        assert!(
+            long_default > short_default + 2.0,
+            "longer messages ({long_default}) must stay visible longer than short ones ({short_default})"
+        );
+
+        s.bubble_duration_scale = 2.0;
+        let long_slow = s.scaled_bubble_duration(3.0, "Hola amigo");
+        assert!(long_slow >= short_default * 1.8);
+
+        // Out-of-range values clamp cleanly
+        s.bubble_duration_scale = 99.0;
+        assert!(s.effective_bubble_duration_scale() <= 3.0);
+        s.bubble_duration_scale = 0.01;
+        assert!(s.effective_bubble_duration_scale() >= 0.5);
+    }
+
+    #[test]
+    fn movement_mode_constrains_single_multi_custom_zone_and_stationary() {
+        let mon1 = (0, 0, 1920, 1040);
+        let mon2 = (1920, 40, 3840, 1080);
+        let all = [mon1, mon2];
+
+        // SingleMonitor keeps the current monitor
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::SingleMonitor, MovementZone::default(), mon1, &all, 500),
+            mon1
+        );
+
+        // MultiMonitor spans horizontally across all screens while tracking vertical floor per monitor
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 500),
+            (0, 0, 3840, 1040)
+        );
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::MultiMonitor, MovementZone::default(), mon1, &all, 2400),
+            (0, 40, 3840, 1080)
+        );
+
+        // CustomZone clamps within desktop bounds and enforces a safe minimum 320x240 box
+        let tiny_zone = MovementZone { left: 100, top: 200, right: 120, bottom: 210 };
+        let resolved_tiny = resolve_movement_bounds(MovementMode::CustomZone, tiny_zone, mon1, &all, 110);
+        assert!(resolved_tiny.2 - resolved_tiny.0 >= 320);
+        assert!(resolved_tiny.3 - resolved_tiny.1 >= 240);
+
+        let valid_zone = MovementZone { left: 1200, top: 400, right: 1850, bottom: 1020 };
+        assert_eq!(
+            resolve_movement_bounds(MovementMode::CustomZone, valid_zone, mon1, &all, 1500),
+            (1200, 400, 1850, 1020)
+        );
+
+        // Stationary disables effective_auto_move even if auto_move flag is true
+        let mut s = Settings::default();
+        assert!(s.effective_auto_move());
+        s.movement_mode = MovementMode::Stationary;
+        assert!(!s.effective_auto_move());
     }
 }

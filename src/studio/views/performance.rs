@@ -3,8 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use chibi_companion::character::LoadedCharacter;
-use chibi_companion::config::{ActionPace, PerformanceConfig, PerformancePreset, Settings};
+use chibi_companion::character::{discover_characters, LoadedCharacter, PersonalityTraits};
+use chibi_companion::config::{
+    ActionPace, MovementMode, MovementZone, PerformanceConfig, PerformancePreset, Settings,
+};
 use chibi_companion::i18n::{self, tr, trf, Lang, Language};
 use chibi_companion::llm::{
     self, AiProviderKind, LlmConfig, ProviderProbeState, UserMemory, AI_WEB_GUIDE_URL,
@@ -75,6 +77,11 @@ pub struct Performance {
     llm_statuses: HashMap<String, (ProviderProbeState, String)>,
     llm_models: HashMap<String, Vec<String>>,
     llm_model_filters: HashMap<String, String>,
+    /// Modal privacy disclaimer shown when enabling AI or screen-context awareness.
+    ai_disclaimer_open: bool,
+    ai_disclaimer_enables_screen: bool,
+    /// Cached active character metadata for the personality slider card (0 disk I/O per frame).
+    cached_char_meta: Option<(String, String, PersonalityTraits)>,
 }
 
 impl Performance {
@@ -96,6 +103,9 @@ impl Performance {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
+            ai_disclaimer_open: false,
+            ai_disclaimer_enables_screen: false,
+            cached_char_meta: None,
         }
     }
 
@@ -345,6 +355,8 @@ impl Performance {
                     SettingsSection::General => {
                         card(&p).show(ui, |ui| language(ui, cx));
                         ui.add_space(8.0);
+                        card(&p).show(ui, |ui| bubble_duration_card(ui, cx));
+                        ui.add_space(8.0);
                         card(&p).show(ui, |ui| autostart_card(ui, cx));
                         ui.add_space(8.0);
                         card(&p).show(ui, |ui| shortcuts_card(ui, cx));
@@ -353,6 +365,8 @@ impl Performance {
                     }
                     SettingsSection::Appearance => {
                         card(&p).show(ui, |ui| behavior_and_window_card(ui, cx));
+                        ui.add_space(8.0);
+                        card(&p).show(ui, |ui| self.personality_traits_card(ui, cx));
                         ui.add_space(8.0);
                         card(&p).show(ui, |ui| theme_picker(ui, cx));
                         ui.add_space(8.0);
@@ -366,7 +380,99 @@ impl Performance {
                     }
                 }
             });
+
+        if self.ai_disclaimer_open {
+            self.ai_disclaimer_modal(ui, cx);
+        }
         open
+    }
+
+    fn ai_disclaimer_modal(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        let mut keep_open = self.ai_disclaimer_open;
+        let mut accept_with_screen = false;
+        let mut accept_ai_only = false;
+        let mut cancel = false;
+
+        egui::Window::new(tr("Aviso de privacidad de la IA y contexto de pantalla"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .max_width(480.0)
+            .open(&mut keep_open)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(tr(
+                        "Antes de activar las funciones de IA, ten en cuenta cómo funciona tu privacidad:",
+                    ))
+                    .strong(),
+                );
+                ui.add_space(6.0);
+                muted(
+                    ui,
+                    &p,
+                    tr("• Los mensajes y el contexto se envían únicamente al proveedor que tú elijas (o 100% local si usas Ollama)."),
+                );
+                muted(
+                    ui,
+                    &p,
+                    tr("• Si activas «Mirar contexto de pantalla», el chibi solo lee el nombre de la app y el título resumido de la ventana activa (nunca toma capturas de pantalla ni lee contraseñas)."),
+                );
+                muted(
+                    ui,
+                    &p,
+                    tr("• Protección automática: se bloquean bancos, gestores de contraseñas, pestañas incógnito y archivos .env, y se ocultan correos o números de 6+ dígitos."),
+                );
+                muted(
+                    ui,
+                    &p,
+                    tr("• Puedes desactivar el contexto de pantalla o la IA completa en cualquier momento desde esta pestaña."),
+                );
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary(
+                        ui,
+                        &p,
+                        if self.ai_disclaimer_enables_screen {
+                            tr("Aceptar y activar con contexto")
+                        } else {
+                            tr("Aceptar y activar IA")
+                        },
+                    )
+                    .clicked()
+                    {
+                        if self.ai_disclaimer_enables_screen {
+                            accept_with_screen = true;
+                        } else {
+                            accept_ai_only = true;
+                        }
+                    }
+                    if !self.ai_disclaimer_enables_screen
+                        && ui
+                            .button(tr("Activar IA + contexto de pantalla"))
+                            .clicked()
+                    {
+                        accept_with_screen = true;
+                    }
+                    if ui.button(tr("Cancelar")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if accept_with_screen || accept_ai_only {
+            self.llm_draft.enabled = true;
+            self.llm_draft.screen_disclaimer_accepted = true;
+            if accept_with_screen {
+                self.llm_draft.screen_awareness = true;
+            }
+            let to_save = self.llm_draft.normalized();
+            cx.update_settings(|s| s.llm = to_save);
+            self.ai_disclaimer_open = false;
+            cx.toast(tr("IA activada con preferencias de privacidad guardadas"));
+        } else if cancel || !keep_open {
+            self.ai_disclaimer_open = false;
+        }
     }
 
     fn alarm(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -475,9 +581,14 @@ impl Performance {
             .checkbox(&mut enabled, tr("Activar modelo IA (LLM)"))
             .changed()
         {
-            self.llm_draft.enabled = enabled;
-            let to_save = self.llm_draft.normalized();
-            cx.update_settings(|s| s.llm = to_save);
+            if enabled && !self.llm_draft.screen_disclaimer_accepted {
+                self.ai_disclaimer_open = true;
+                self.ai_disclaimer_enables_screen = false;
+            } else {
+                self.llm_draft.enabled = enabled;
+                let to_save = self.llm_draft.normalized();
+                cx.update_settings(|s| s.llm = to_save);
+            }
         }
 
         ui.add_enabled_ui(enabled, |ui| {
@@ -748,19 +859,87 @@ impl Performance {
 
             ui.separator();
             ui.add_space(4.0);
-            text_field(
+            ui.label(
+                RichText::new(tr("Personalidad detallada para la IA (opcional)"))
+                    .strong(),
+            );
+            muted(
                 ui,
                 &p,
-                tr("Personalidad extra (opcional)"),
-                &mut self.llm_draft.custom_persona,
+                tr("Describe cómo habla, sus gustos, humor o relación contigo. La IA usará esto junto a sus rasgos de personalidad y podrá expresar poses reales."),
             );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, snippet) in [
+                    (
+                        tr("Tsundere"),
+                        "Tsundere cariñosa: finge que no le importa pero siempre te anima y se preocupa por ti.",
+                    ),
+                    (
+                        tr("Gamer sarcástica"),
+                        "Sarcástica, divertida y muy gamer; bromea sobre tus partidas y celebra tus logros.",
+                    ),
+                    (
+                        tr("Tierna y tranquila"),
+                        "Dulce, serena y acogedora; te recuerda respirar, hidratarte y disfrutar el momento.",
+                    ),
+                    (
+                        tr("Entusiasta"),
+                        "Súper enérgica, curiosa y optimista; siempre busca celebrar cada avance pequeño.",
+                    ),
+                ] {
+                    if ui.small_button(label).clicked() {
+                        self.llm_draft.custom_persona = snippet.to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.llm_draft.custom_persona)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width())
+                    .hint_text(tr(
+                        "Ej: Habla con humor irónico, le encanta el café y los juegos indie, y siempre me recuerda descansar…",
+                    )),
+            );
+            ui.add_space(6.0);
             ui.checkbox(
                 &mut self.llm_draft.dynamic_bubbles,
                 tr("Usar IA para los globos de diálogo al interactuar"),
             );
             ui.checkbox(
+                &mut self.llm_draft.proactive_comments,
+                tr("Comentarios espontáneos cuando cambies de actividad"),
+            );
+            ui.checkbox(
                 &mut self.llm_draft.learn_from_user,
                 tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let mut screen_on = self.llm_draft.screen_awareness;
+                if ui
+                    .checkbox(
+                        &mut screen_on,
+                        tr("Mirar contexto de pantalla (ventana, juego y canción)"),
+                    )
+                    .changed()
+                {
+                    if screen_on && !self.llm_draft.screen_disclaimer_accepted {
+                        self.ai_disclaimer_open = true;
+                        self.ai_disclaimer_enables_screen = true;
+                    } else {
+                        self.llm_draft.screen_awareness = screen_on;
+                    }
+                }
+                if ui.small_button(tr("Aviso de privacidad")).clicked() {
+                    self.ai_disclaimer_open = true;
+                    self.ai_disclaimer_enables_screen = self.llm_draft.screen_awareness;
+                }
+            });
+            muted(
+                ui,
+                &p,
+                tr("Filtro automático: bloquea bancos, gestores de contraseñas, pestañas privadas y archivos .env, y oculta correos o números largos."),
             );
             ui.add_space(6.0);
 
@@ -969,11 +1148,91 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
 
     let mut auto_music = cx.settings.auto_music;
     let mut auto_activity = cx.settings.auto_activity;
-    let mut auto_move = cx.settings.auto_move;
+    let mut auto_move = cx.settings.effective_auto_move();
+    let mut movement_mode = cx.settings.movement_mode;
+    let mut zone = cx.settings.movement_zone;
     let mut always_on_top = cx.settings.always_on_top;
     let mut gravity = cx.settings.gravity;
     let mut show_bubbles = cx.settings.show_bubbles;
     let mut changed = false;
+
+    ui.label(RichText::new(tr("Modo de movimiento y pantallas")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (mode, label) in [
+            (MovementMode::SingleMonitor, tr("Esta pantalla")),
+            (MovementMode::MultiMonitor, tr("Saltar entre pantallas")),
+            (MovementMode::CustomZone, tr("Zona invisible")),
+            (MovementMode::Stationary, tr("Quieto (sin moverse)")),
+        ] {
+            let selected = movement_mode == mode;
+            if chip(ui, &p, label, selected, false).clicked() && !selected {
+                movement_mode = mode;
+                auto_move = mode != MovementMode::Stationary;
+                changed = true;
+            }
+        }
+    });
+    if movement_mode == MovementMode::MultiMonitor {
+        muted(
+            ui,
+            &p,
+            tr("El chibi puede caminar y saltar entre todos tus monitores conectados."),
+        );
+    } else if movement_mode == MovementMode::CustomZone {
+        muted(
+            ui,
+            &p,
+            tr("Limita el movimiento del chibi a un rectángulo invisible (en píxeles de escritorio)."),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button(tr("Esquina derecha")).clicked() {
+                zone = MovementZone {
+                    left: 1200,
+                    top: 400,
+                    right: 1920,
+                    bottom: 1080,
+                };
+                changed = true;
+            }
+            if ui.small_button(tr("Borde inferior")).clicked() {
+                zone = MovementZone {
+                    left: 0,
+                    top: 680,
+                    right: 1920,
+                    bottom: 1080,
+                };
+                changed = true;
+            }
+            if ui.small_button(tr("Centro")).clicked() {
+                zone = MovementZone {
+                    left: 480,
+                    top: 240,
+                    right: 1440,
+                    bottom: 840,
+                };
+                changed = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Izquierda"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.left).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Derecha"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.right).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Arriba"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.top).speed(8).suffix(" px"))
+                .changed();
+            ui.label(tr("Abajo"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut zone.bottom).speed(8).suffix(" px"))
+                .changed();
+        });
+    }
+    ui.add_space(6.0);
 
     changed |= ui
         .checkbox(&mut auto_music, tr("Detectar música"))
@@ -981,9 +1240,17 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
     changed |= ui
         .checkbox(&mut auto_activity, tr("Detectar juegos, series y estudio"))
         .changed();
-    changed |= ui
+    if ui
         .checkbox(&mut auto_move, tr("Movimiento automático"))
-        .changed();
+        .changed()
+    {
+        if !auto_move {
+            movement_mode = MovementMode::Stationary;
+        } else if movement_mode == MovementMode::Stationary {
+            movement_mode = MovementMode::SingleMonitor;
+        }
+        changed = true;
+    }
     changed |= ui
         .checkbox(&mut always_on_top, tr("Siempre encima"))
         .changed();
@@ -999,11 +1266,178 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
             s.auto_music = auto_music;
             s.auto_activity = auto_activity;
             s.auto_move = auto_move;
+            s.movement_mode = movement_mode;
+            s.movement_zone = zone;
             s.always_on_top = always_on_top;
             s.gravity = gravity;
             s.show_bubbles = show_bubbles;
         });
     }
+}
+
+impl Performance {
+    fn personality_traits_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        let char_id = cx.settings.active_character.clone();
+        if self
+            .cached_char_meta
+            .as_ref()
+            .is_none_or(|(id, _, _)| id != &char_id)
+        {
+            let found = discover_characters(&cx.characters_dir)
+                .into_iter()
+                .find(|c| c.id == char_id);
+            let meta = match found {
+                Some(entry) => {
+                    let traits = std::fs::read_to_string(entry.dir.join("character.toml"))
+                        .ok()
+                        .and_then(|raw| {
+                            toml::from_str::<chibi_companion::character::CharacterManifest>(&raw)
+                                .ok()
+                        })
+                        .map(|m| m.personality)
+                        .unwrap_or_default();
+                    (char_id.clone(), entry.name, traits)
+                }
+                None => (char_id.clone(), char_id.clone(), PersonalityTraits::default()),
+            };
+            self.cached_char_meta = Some(meta);
+        }
+        let (_, char_name, default_traits) = self
+            .cached_char_meta
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| (char_id.clone(), char_id.clone(), PersonalityTraits::default()));
+        let mut traits = cx
+            .settings
+            .personality_overrides
+            .get(&char_id)
+            .copied()
+            .unwrap_or(default_traits)
+            .clamped();
+
+        ui.horizontal_wrapped(|ui| {
+            section(ui, tr("Personalidad y dinamismo del chibi"));
+            muted(ui, &p, format!("· {char_name}"));
+        });
+        muted(
+            ui,
+            &p,
+            tr("Define qué acciones hace con más frecuencia este chibi (correr, descansar, bailar, curiosear o hablar) y también guía el tono de la IA."),
+        );
+        ui.add_space(6.0);
+
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for (label, preset) in [
+                (tr("Equilibrado"), PersonalityTraits::balanced()),
+                (tr("Energético"), PersonalityTraits::energetic()),
+                (tr("Tranquilo / Dormilón"), PersonalityTraits::cozy()),
+                (tr("Curioso"), PersonalityTraits::curious()),
+                (tr("Tsundere"), PersonalityTraits::tsundere()),
+            ] {
+                let selected = traits == preset;
+                if chip(ui, &p, label, selected, false).clicked() {
+                    traits = preset;
+                    changed = true;
+                }
+            }
+            if cx.settings.personality_overrides.contains_key(&char_id)
+                && ui.small_button(tr("Restablecer")).clicked()
+            {
+                cx.update_settings(|s| {
+                    s.personality_overrides.remove(&char_id);
+                });
+                return;
+            }
+        });
+        ui.add_space(6.0);
+
+        egui::Grid::new("personality_traits_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(tr("Energía (moverse, correr, saltar)"));
+                changed |= ui
+                    .add(Slider::new(&mut traits.energy, 0..=100).suffix("%"))
+                    .changed();
+                ui.end_row();
+
+                ui.label(tr("Juguetón (guiños, bailes, travesuras)"));
+                changed |= ui
+                    .add(Slider::new(&mut traits.playfulness, 0..=100).suffix("%"))
+                    .changed();
+                ui.end_row();
+
+                ui.label(tr("Cariño (saludos, sonrojos, mimos)"));
+                changed |= ui
+                    .add(Slider::new(&mut traits.affection, 0..=100).suffix("%"))
+                    .changed();
+                ui.end_row();
+
+                ui.label(tr("Curiosidad (espiar, observar actividad)"));
+                changed |= ui
+                    .add(Slider::new(&mut traits.curiosity, 0..=100).suffix("%"))
+                    .changed();
+                ui.end_row();
+
+                ui.label(tr("Conversador (frecuencia de frases e IA)"));
+                changed |= ui
+                    .add(Slider::new(&mut traits.chattiness, 0..=100).suffix("%"))
+                    .changed();
+                ui.end_row();
+            });
+
+        if changed {
+            let clamped = traits.clamped();
+            cx.update_settings(|s| {
+                s.personality_overrides.insert(char_id.clone(), clamped);
+            });
+        }
+    }
+}
+
+fn bubble_duration_card(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Duración de mensajes y notificaciones"));
+    muted(
+        ui,
+        &p,
+        tr("Ajusta cuánto tiempo permanecen en pantalla los globos del chibi y los avisos (los mensajes largos se extienden automáticamente para facilitar la lectura)."),
+    );
+    ui.add_space(6.0);
+    let mut scale = cx.settings.effective_bubble_duration_scale();
+    ui.horizontal_wrapped(|ui| {
+        for (val, label) in [
+            (0.7f32, tr("Rápido (0.7x)")),
+            (1.0, tr("Normal (1.0x)")),
+            (1.5, tr("Cómodo (1.5x)")),
+            (2.0, tr("Lento (2.0x)")),
+            (2.5, tr("Muy lento (2.5x)")),
+        ] {
+            let selected = (scale - val).abs() < 0.06;
+            if chip(ui, &p, label, selected, false).clicked() {
+                cx.update_settings(|s| s.bubble_duration_scale = val);
+                scale = val;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(tr("Velocidad de lectura"));
+        if ui
+            .add(
+                egui::Slider::new(&mut scale, 0.5..=3.0)
+                    .step_by(0.1)
+                    .suffix("x"),
+            )
+            .changed()
+        {
+            cx.update_settings(|s| s.bubble_duration_scale = scale);
+        }
+    });
 }
 
 fn autostart_card(ui: &mut Ui, cx: &mut Cx) {
@@ -1443,6 +1877,9 @@ mod tests {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
+            ai_disclaimer_open: false,
+            ai_disclaimer_enables_screen: false,
+            cached_char_meta: None,
         };
         view.sync(&base, &eco);
         assert_eq!(view.draft, eco);

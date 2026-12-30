@@ -61,6 +61,8 @@ pub struct ActivityStatus {
     pub peak: f32,
     pub source: String,
     pub title: String,
+    /// Artist name from the active music session (GSMTC / MPRIS), when available.
+    pub artist: String,
     /// Detected specific game name (e.g. from Steam `RunningAppID` / `appmanifest`, `steamapps/common`, or window title).
     pub game_name: String,
     pub foreground_app: String,
@@ -430,6 +432,25 @@ impl WindowsActivityDetector {
                     };
 
                     let is_music = effective_kind == ActivityKind::Music;
+                    let artist = if is_music {
+                        playing_sessions
+                            .iter()
+                            .find(|s| {
+                                !s.artist.trim().is_empty()
+                                    && ((s.title.eq_ignore_ascii_case(&title)
+                                        && !title.trim().is_empty())
+                                        || s.source.eq_ignore_ascii_case(&source))
+                            })
+                            .or_else(|| {
+                                playing_sessions
+                                    .iter()
+                                    .find(|s| !s.artist.trim().is_empty())
+                            })
+                            .map(|s| s.artist.trim().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     let effective_game = if effective_kind == ActivityKind::Gaming {
                         game_name
                     } else {
@@ -449,6 +470,7 @@ impl WindowsActivityDetector {
                         },
                         source,
                         title,
+                        artist,
                         game_name: effective_game,
                         foreground_app: fg_app,
                         foreground_title: fg_title,

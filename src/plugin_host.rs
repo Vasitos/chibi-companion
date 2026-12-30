@@ -121,6 +121,9 @@ pub struct PluginManifest {
     pub version: String,
     pub description: String,
     pub min_app_version: String,
+    /// Optional downloadable game tab unlocked by this extension (`"chess"` or `"minesweeper"`).
+    #[serde(default)]
+    pub game_id: Option<String>,
     pub capabilities: Vec<PluginCapability>,
     pub activation_events: Vec<String>,
     pub contributes: PluginContributions,
@@ -136,6 +139,7 @@ impl Default for PluginManifest {
             version: "1.0.0".to_string(),
             description: String::new(),
             min_app_version: "3.15.0".to_string(),
+            game_id: None,
             capabilities: vec![PluginCapability::Bubbles],
             activation_events: Vec::new(),
             contributes: PluginContributions::default(),
@@ -148,6 +152,22 @@ impl PluginManifest {
     pub fn has_capability(&self, cap: PluginCapability) -> bool {
         self.capabilities.contains(&cap)
     }
+}
+
+/// Returns `true` iff a downloadable game `.chibiext` extension providing `game_id`
+/// (e.g. `"chess"` or `"minesweeper"`) is installed in `dir` AND enabled in settings.
+pub fn is_game_extension_enabled(dir: &Path, enabled_plugins: &[String], game_id: &str) -> bool {
+    let target = game_id.trim();
+    if target.is_empty() {
+        return false;
+    }
+    discover_plugins(dir).into_iter().any(|p| {
+        p.manifest
+            .game_id
+            .as_deref()
+            .is_some_and(|g| g.eq_ignore_ascii_case(target))
+            && enabled_plugins.iter().any(|id| id == &p.manifest.id)
+    })
 }
 
 #[derive(Debug, Clone)]

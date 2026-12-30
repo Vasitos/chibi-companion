@@ -63,6 +63,17 @@ const IDENTITY_FILE: &str = "chibi_link_device";
 const DEVICE_SID_PREFIX: &str = "d-";
 const DEVICE_SID_LEN: usize = 18;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SavedRoom {
+    pub id: String,
+    pub label: String,
+    pub pairing_code: String,
+    pub relay_url: String,
+    pub favorite: bool,
+    pub last_used_unix: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LinkConfig {
@@ -81,6 +92,8 @@ pub struct LinkConfig {
     /// Opt-in: let linked friends see your private/custom chibi strictly in RAM (view-only,
     /// never saved to disk or exportable).
     pub share_private_preview: bool,
+    /// Locally saved rooms so users can switch between partner/friends groups in 1 click.
+    pub saved_rooms: Vec<SavedRoom>,
 }
 
 impl Default for LinkConfig {
@@ -96,6 +109,7 @@ impl Default for LinkConfig {
             announce_peer_activity: true,
             mini_games: true,
             share_private_preview: true,
+            saved_rooms: Vec::new(),
         }
     }
 }
@@ -110,6 +124,96 @@ impl LinkConfig {
         (self.max_group_peers as usize).clamp(1, MAX_GROUP_PEERS)
     }
 
+    /// Saves or updates the current pairing room in `saved_rooms` (deduplicated by pairing topic).
+    pub fn save_current_room(&mut self, raw_label: &str) -> Result<(), &'static str> {
+        let code = self.pairing_code.trim().to_string();
+        let (topic, _) = derive_topic_and_key(&code)?;
+        let label = sanitize_short(raw_label, 32);
+        let label = if label.is_empty() {
+            tr("Mi sala").to_string()
+        } else {
+            label
+        };
+        let relay = if self.relay_url.trim().is_empty() {
+            DEFAULT_RELAY_URL.to_string()
+        } else {
+            self.relay_url.trim().to_string()
+        };
+        let now = unix_now();
+        if let Some(existing) = self.saved_rooms.iter_mut().find(|r| {
+            r.id == topic
+                || derive_topic_and_key(&r.pairing_code)
+                    .map(|(t, _)| t == topic)
+                    .unwrap_or(false)
+        }) {
+            existing.id = topic;
+            existing.label = label;
+            existing.pairing_code = code;
+            existing.relay_url = relay;
+            existing.last_used_unix = now;
+        } else {
+            if self.saved_rooms.len() >= 24 {
+                if let Some(pos) = self.saved_rooms.iter().position(|r| !r.favorite) {
+                    self.saved_rooms.remove(pos);
+                } else {
+                    self.saved_rooms.remove(0);
+                }
+            }
+            self.saved_rooms.push(SavedRoom {
+                id: topic,
+                label,
+                pairing_code: code,
+                relay_url: relay,
+                favorite: false,
+                last_used_unix: now,
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns saved rooms with favorites pinned first, then most recently used.
+    pub fn sorted_saved_rooms(&self) -> Vec<SavedRoom> {
+        let mut out = self.saved_rooms.clone();
+        out.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.last_used_unix.cmp(&a.last_used_unix))
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn toggle_favorite_room(&mut self, room_id: &str) {
+        if let Some(r) = self.saved_rooms.iter_mut().find(|r| r.id == room_id) {
+            r.favorite = !r.favorite;
+        }
+    }
+
+    pub fn remove_saved_room(&mut self, room_id: &str) {
+        self.saved_rooms.retain(|r| r.id != room_id);
+    }
+
+    /// Switches active Chibi Link room to a saved entry and enables Chibi Link.
+    pub fn switch_to_room(&mut self, room_id: &str) -> bool {
+        let Some(idx) = self.saved_rooms.iter().position(|r| r.id == room_id) else {
+            return false;
+        };
+        let code = self.saved_rooms[idx].pairing_code.clone();
+        let relay = self.saved_rooms[idx].relay_url.clone();
+        if self.pairing_code != code {
+            self.forget_peer();
+        }
+        self.pairing_code = code;
+        self.relay_url = if relay.trim().is_empty() {
+            DEFAULT_RELAY_URL.to_string()
+        } else {
+            relay
+        };
+        self.enabled = true;
+        self.saved_rooms[idx].last_used_unix = unix_now();
+        true
+    }
+
     /// Whether switching between both configurations needs no reconnection.
     pub fn same_connection(&self, other: &LinkConfig) -> bool {
         let same_peer = LinkConfig {
@@ -119,6 +223,7 @@ impl LinkConfig {
             announce_peer_activity: other.announce_peer_activity,
             mini_games: other.mini_games,
             share_private_preview: other.share_private_preview,
+            saved_rooms: other.saved_rooms.clone(),
             ..self.clone()
         };
         same_peer == *other
@@ -445,6 +550,12 @@ struct NtfyEnvelope {
     time: i64,
     #[serde(default)]
     message: String,
+    /// Optional opaque per-room sender ID on Cloudflare Workers `"leave"` disconnect events.
+    #[serde(default)]
+    sid: String,
+    /// Advertised as `true` on `"open"` by duplex WebSocket relays (Cloudflare Workers).
+    #[serde(default)]
+    duplex: bool,
 }
 
 struct TxJob {
@@ -658,6 +769,26 @@ fn is_device_sid(sid: &str) -> bool {
     sid.len() == DEVICE_SID_LEN && sid.starts_with(DEVICE_SID_PREFIX)
 }
 
+/// Removes a peer immediately when a Cloudflare Workers Durable Object emits an instant
+/// server-side `"leave"` event upon WebSocket disconnect (eliminates ghost peers).
+fn apply_leave_event(
+    peers: &mut BTreeMap<String, PeerStatus>,
+    departed: &mut BTreeMap<String, i64>,
+    raw_sid: &str,
+    my_sid: &str,
+    ts: i64,
+) {
+    let sid = sanitize_short(raw_sid, 32);
+    if sid.is_empty() || sid == my_sid {
+        return;
+    }
+    let entry = departed.entry(sid.clone()).or_insert(ts);
+    if ts > *entry {
+        *entry = ts;
+    }
+    peers.remove(&sid);
+}
+
 /// Applies a decrypted packet to the list of friends. Returns the event to show, if any,
 /// and whether the sender needs a presence reply. `cached` packets were stored by the relay
 /// before we connected.
@@ -674,13 +805,7 @@ fn receive(
     let mut name = sanitize_short(&payload.name, 24);
     let text = sanitize_short(&payload.text, 160);
     if payload.kind == "bye" {
-        if sid != my_sid && !sid.is_empty() {
-            let entry = departed.entry(sid.clone()).or_insert(payload.ts);
-            if payload.ts > *entry {
-                *entry = payload.ts;
-            }
-            peers.remove(&sid);
-        }
+        apply_leave_event(peers, departed, &sid, my_sid, payload.ts);
         return (None, false);
     }
     let is_chat = payload.kind == "msg" && !text.is_empty();
@@ -692,7 +817,7 @@ fn receive(
         is_chat_message: is_chat,
         reaction: if is_reaction { text.clone() } else { String::new() },
         text: if is_chat { text } else { String::new() },
-        activity_label: sanitize_short(&payload.act, 36),
+        activity_label: sanitize_short(&payload.act, 96),
         char_id: sanitize_short(&payload.char_id, 40),
         state_key: sanitize_short(&payload.state, 24),
     };
@@ -769,6 +894,7 @@ pub struct ChibiLinkClient {
     preview_requests: Arc<Mutex<VecDeque<IncomingPreviewRequest>>>,
     tx_feedback: Arc<Mutex<VecDeque<TxFeedback>>>,
     rate_limited_until: Arc<Mutex<Option<Instant>>>,
+    ws_duplex_ready: Arc<AtomicBool>,
     stream_ready: Arc<AtomicBool>,
     stream_just_opened: Arc<AtomicBool>,
     peer_needs_reply: Arc<AtomicBool>,
@@ -806,6 +932,7 @@ impl ChibiLinkClient {
             preview_requests: Arc::new(Mutex::new(VecDeque::new())),
             tx_feedback: Arc::new(Mutex::new(VecDeque::new())),
             rate_limited_until: Arc::new(Mutex::new(None)),
+            ws_duplex_ready: Arc::new(AtomicBool::new(false)),
             stream_ready: Arc::new(AtomicBool::new(false)),
             stream_just_opened: Arc::new(AtomicBool::new(false)),
             peer_needs_reply: Arc::new(AtomicBool::new(false)),
@@ -1039,6 +1166,7 @@ impl ChibiLinkClient {
         if let Ok(mut rl) = self.rate_limited_until.lock() {
             *rl = None;
         }
+        self.ws_duplex_ready.store(false, Ordering::Relaxed);
         self.stream_ready.store(false, Ordering::Relaxed);
         self.stream_just_opened.store(false, Ordering::Relaxed);
         self.peer_needs_reply.store(false, Ordering::Relaxed);
@@ -1085,6 +1213,8 @@ impl ChibiLinkClient {
         let tx_path = format!("/{topic}");
         let tx_fb = Arc::clone(&self.tx_feedback);
         let tx_rl = Arc::clone(&self.rate_limited_until);
+        let tx_duplex = Arc::clone(&self.ws_duplex_ready);
+        let tx_cancel = Arc::clone(&self.cancel_handle);
         let tx_stop = Arc::clone(&self.stop_flag);
 
         self.tx_handle = thread::Builder::new()
@@ -1107,10 +1237,18 @@ impl ChibiLinkClient {
                             continue;
                         }
                     }
-                    let outcome = poster
-                        .as_mut()
-                        .map(|p| p.post_status(&tx_path, &job.wire))
-                        .unwrap_or(PostResult::Failed(0));
+                    // Prefer duplex WebSocket send on Cloudflare Workers (20:1 Free Plan quota,
+                    // ~20ms latency); seamlessly fall back to HTTPS POST for ntfy.sh / Unix.
+                    let outcome = if tx_duplex.load(Ordering::Relaxed)
+                        && tx_cancel.send_ws_text(&job.wire)
+                    {
+                        PostResult::Ok
+                    } else {
+                        poster
+                            .as_mut()
+                            .map(|p| p.post_status(&tx_path, &job.wire))
+                            .unwrap_or(PostResult::Failed(0))
+                    };
                     if let PostResult::RateLimited { retry_after_secs } = outcome {
                         let wait = Duration::from_secs(retry_after_secs.clamp(30, 3_600));
                         if let Ok(mut g) = tx_rl.lock() {
@@ -1148,6 +1286,7 @@ impl ChibiLinkClient {
         let preview_inbox_bg = Arc::clone(&self.preview_inbox);
         let preview_req_bg = Arc::clone(&self.preview_requests);
         let ready_bg = Arc::clone(&self.stream_ready);
+        let duplex_bg = Arc::clone(&self.ws_duplex_ready);
         let opened_bg = Arc::clone(&self.stream_just_opened);
         let reply_bg = Arc::clone(&self.peer_needs_reply);
         let joined_bg = Arc::clone(&self.peer_just_joined);
@@ -1176,7 +1315,7 @@ impl ChibiLinkClient {
                         Some(id) => format!("since={id}"),
                         None => "since=10m".to_string(),
                     };
-                    let ws_url = format!("{relay_ws}/{topic}/ws?{since_param}");
+                    let ws_url = format!("{relay_ws}/{topic}/ws?{since_param}&sid={my_sid}");
                     let https_url = format!("{relay_https}/{topic}/json?{since_param}");
 
                     let ok = crate::http_client::stream_realtime(
@@ -1192,10 +1331,28 @@ impl ChibiLinkClient {
                             };
                             if env.event == "open" {
                                 ready_bg.store(true, Ordering::Relaxed);
+                                duplex_bg.store(env.duplex, Ordering::Relaxed);
                                 opened_at = env.time;
                                 // Auto-send a fresh hello whenever the WebSocket opens/recovers
                                 // (e.g. after PC boot Wi-Fi comes up or user toggles online ON)
                                 opened_bg.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            if env.event == "leave" {
+                                if let Ok(mut peers) = peers_bg.lock() {
+                                    let ts = if env.time > 1_700_000_000 {
+                                        env.time
+                                    } else {
+                                        unix_now()
+                                    };
+                                    apply_leave_event(
+                                        &mut peers,
+                                        &mut departed,
+                                        &env.sid,
+                                        &my_sid,
+                                        ts,
+                                    );
+                                }
                                 return;
                             }
                             if !env.id.is_empty() && env.event == "message" {
@@ -1270,6 +1427,7 @@ impl ChibiLinkClient {
                         },
                     );
                     ready_bg.store(false, Ordering::Relaxed);
+                    duplex_bg.store(false, Ordering::Relaxed);
 
                     if stop_bg.load(Ordering::Relaxed) {
                         break;
@@ -1438,7 +1596,7 @@ impl ChibiLinkClient {
             sid: self.session_id.clone(),
             name: sanitize_short(&self.cfg.nickname, 24),
             kind: kind.to_string(),
-            act: sanitize_short(activity_label, 36),
+            act: sanitize_short(activity_label, 96),
             text: sanitize_short(text, 160),
             ts: unix_now(),
             char_id: sanitize_short(char_id, 40),
@@ -1797,6 +1955,74 @@ mod tests {
             "encrypted preview chunk ({} bytes) must fit inside ntfy 4096-byte message cap",
             wire.len()
         );
+    }
+
+    #[test]
+    fn saved_rooms_save_dedup_favorite_sort_and_switch_cleanly() {
+        let code_partner = generate_pairing_code();
+        let code_friends = generate_pairing_code();
+        let mut cfg = LinkConfig {
+            enabled: true,
+            pairing_code: code_partner.clone(),
+            ..Default::default()
+        };
+
+        cfg.save_current_room("Pareja").expect("saves partner room");
+        assert_eq!(cfg.saved_rooms.len(), 1);
+        // Saving the same pairing code again updates label without duplicating
+        cfg.save_current_room("Mi Pareja").expect("dedups partner room");
+        assert_eq!(cfg.saved_rooms.len(), 1);
+        assert_eq!(cfg.saved_rooms[0].label, "Mi Pareja");
+
+        // Switch to a second room and save it, then favorite it
+        cfg.pairing_code = code_friends.clone();
+        cfg.save_current_room("Amigos").expect("saves friends room");
+        assert_eq!(cfg.saved_rooms.len(), 2);
+        let friends_id = cfg.saved_rooms[1].id.clone();
+        cfg.toggle_favorite_room(&friends_id);
+        let sorted = cfg.sorted_saved_rooms();
+        assert_eq!(sorted[0].label, "Amigos");
+        assert!(sorted[0].favorite);
+
+        // Switch back to partner room with 1 click
+        let partner_id = cfg
+            .saved_rooms
+            .iter()
+            .find(|r| r.pairing_code == code_partner)
+            .unwrap()
+            .id
+            .clone();
+        assert!(cfg.switch_to_room(&partner_id));
+        assert_eq!(cfg.pairing_code, code_partner);
+        assert!(cfg.enabled);
+
+        cfg.remove_saved_room(&friends_id);
+        assert_eq!(cfg.saved_rooms.len(), 1);
+    }
+
+    #[test]
+    fn leave_event_removes_peer_immediately_without_waiting_for_timeout() {
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let now = unix_now();
+        let mut hello = packet("d-friend99", "Aina", "hello", "", "Disponible");
+        hello.ts = now - 5;
+        receive(&mut peers, &mut departed, &hello, "d-me000001", "Lenis", false, 4);
+        assert!(peers.contains_key("d-friend99"));
+
+        apply_leave_event(&mut peers, &mut departed, "d-friend99", "d-me000001", now);
+        assert!(!peers.contains_key("d-friend99"));
+        assert_eq!(departed.get("d-friend99"), Some(&now));
+    }
+
+    #[test]
+    fn long_activity_labels_preserve_game_and_song_titles() {
+        let long_game = "Jugando: The Binding of Isaac: Repentance";
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let p = packet("d-friend88", "UeboRight", "presence", "", long_game);
+        receive(&mut peers, &mut departed, &p, "d-me000001", "Lenis", false, 4);
+        assert_eq!(peers["d-friend88"].activity_label, long_game);
     }
 
     #[test]
