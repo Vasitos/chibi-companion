@@ -1091,8 +1091,12 @@ unsafe fn on_mouse_move(lparam: LPARAM) {
                 }
                 if rt.drag_moved {
                     rt.last_drag_x = pt.x;
-                    rt.model.pos_x = (pt.x - rt.drag_offset_x) as f32;
-                    rt.model.pos_y = (pt.y - rt.drag_offset_y) as f32;
+                    let area = current_work_area(&rt.model);
+                    rt.model.set_drag_position(
+                        (pt.x - rt.drag_offset_x) as f32,
+                        (pt.y - rt.drag_offset_y) as f32,
+                        area,
+                    );
                     present_frame(rt);
                 }
             } else {
@@ -2382,8 +2386,12 @@ unsafe extern "system" fn peer_wnd_proc(
                     slot.model.on_drag_start();
                 }
                 if slot.view.drag_moved {
-                    slot.model.pos_x = (pt.x - slot.view.drag_offset_x) as f32;
-                    slot.model.pos_y = (pt.y - slot.view.drag_offset_y) as f32;
+                    let area = peer_work_area(&slot.model);
+                    slot.model.set_drag_position(
+                        (pt.x - slot.view.drag_offset_x) as f32,
+                        (pt.y - slot.view.drag_offset_y) as f32,
+                        area,
+                    );
                     present_peer_frame(slot, &rt.model.settings, &rt.character);
                 }
                 if starts {

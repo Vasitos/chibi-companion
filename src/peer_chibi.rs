@@ -640,6 +640,20 @@ impl PeerChibiModel {
         (area.bottom - self.window_height() + self.pad_bottom + 6) as f32
     }
 
+    /// Max depth (1/3 of chibi height) a peer/extra chibi can be dragged below the floor.
+    pub fn hide_depth_px(&self) -> f32 {
+        (self.size as f32 / 3.0).round().max(32.0)
+    }
+
+    /// Updates dragged coordinates while preventing the peer chibi from getting buried off-screen.
+    pub fn set_drag_position(&mut self, x: f32, y: f32, area: WorkArea) {
+        let (min_x, max_x) = self.x_bounds(area);
+        let min_y = (area.top - self.pad_top) as f32;
+        let max_y = self.floor_y(area) + self.hide_depth_px() + 14.0;
+        self.pos_x = x.clamp(min_x, max_x);
+        self.pos_y = y.clamp(min_y, max_y.max(min_y));
+    }
+
     pub fn set_size(&mut self, new_size: i32, area: WorkArea) {
         if self.size == new_size {
             return;
@@ -716,6 +730,12 @@ impl PeerChibiModel {
     pub fn clamp_to_area(&mut self, area: WorkArea) {
         let (min_x, max_x) = self.x_bounds(area);
         self.pos_x = self.pos_x.clamp(min_x, max_x);
+        if !self.dragging {
+            let max_y = self.floor_y(area) + self.hide_depth_px();
+            if self.pos_y > max_y {
+                self.pos_y = max_y;
+            }
+        }
     }
 
     fn stop_falling(&mut self) {
@@ -730,6 +750,39 @@ impl PeerChibiModel {
             Some(activity) => format!("{} · {activity}", self.name),
             None => self.name.clone(),
         }
+    }
+
+    /// Structured 1-line or 2-line nameplate so long game names or song+artist titles never
+    /// stretch into one giant truncated pill:
+    /// - `("UeboRight · Jugando:", Some("The Binding of Isaac: Repentance"))`
+    /// - `("UeboRight · Escuchando:", Some("Blinding Lights de The Weeknd"))`
+    pub fn nameplate_lines(&self) -> (String, Option<String>) {
+        let trimmed = self.activity_label.trim();
+        if let Some(game) = trimmed
+            .strip_prefix("Jugando: ")
+            .or_else(|| trimmed.strip_prefix("Playing: "))
+        {
+            let detail = game.trim();
+            if !detail.is_empty() {
+                return (
+                    format!("{} · {}:", self.name, tr("Jugando")),
+                    Some(detail.to_string()),
+                );
+            }
+        }
+        if let Some(song) = trimmed
+            .strip_prefix("Escuchando: ")
+            .or_else(|| trimmed.strip_prefix("Listening: "))
+        {
+            let detail = song.trim();
+            if !detail.is_empty() {
+                return (
+                    format!("{} · {}:", self.name, tr("Escuchando")),
+                    Some(detail.to_string()),
+                );
+            }
+        }
+        (self.nameplate(), None)
     }
 
     /// Frame interval for both chibis: the companion's own adaptive one, raised to the
@@ -908,13 +961,20 @@ impl PeerChibiModel {
         self.pendulum_vel = 0.0;
         self.clamp_to_area(area);
 
-        let above_floor = self.pos_y < self.floor_y(area) - 4.0;
+        let floor = self.floor_y(area);
+        let max_hide_y = floor + self.hide_depth_px();
+        let above_floor = self.pos_y < floor - 4.0;
         if gravity && (above_floor || carry_vx.abs() > 320.0) {
             self.falling = true;
             self.vel_x = carry_vx;
             // Small toss arc if flung sideways along the floor
             self.vel_y = if above_floor { 0.0 } else { -220.0 };
         } else {
+            if gravity {
+                self.pos_y = floor;
+            } else {
+                self.pos_y = self.pos_y.min(max_hide_y);
+            }
             self.tilt_deg = 0.0;
             self.squash_x = 1.14;
             self.squash_y = 0.86;
@@ -1494,5 +1554,47 @@ mod tests {
             (my_feet_y - peer_feet_y).abs() < 0.01,
             "peer feet ({peer_feet_y}) must align with main companion feet ({my_feet_y})"
         );
+    }
+
+    #[test]
+    fn peer_chibi_never_gets_buried_below_one_third_edge() {
+        let mut p = PeerChibiModel::new(190);
+        p.visible = true;
+        p.pos_x = 400.0;
+        let floor = p.floor_y(AREA);
+        let max_hide_y = floor + p.hide_depth_px();
+
+        p.on_drag_start();
+        p.set_drag_position(400.0, floor + 500.0, AREA);
+        assert!(p.pos_y <= max_hide_y + 20.0);
+
+        p.on_drag_release(AREA, false);
+        assert!(
+            p.pos_y <= max_hide_y + 0.5,
+            "peer must never remain buried below 1/3 edge (got {}, max {})",
+            p.pos_y,
+            max_hide_y
+        );
+    }
+
+    #[test]
+    fn nameplate_lines_splits_long_game_and_music_into_two_clean_lines() {
+        let mut p = PeerChibiModel::new(190);
+        p.name = "UeboRight".into();
+
+        p.activity_label = "Jugando: The Binding of Isaac: Repentance".into();
+        let (l1, l2) = p.nameplate_lines();
+        assert_eq!(l1, "UeboRight · Jugando:");
+        assert_eq!(l2.as_deref(), Some("The Binding of Isaac: Repentance"));
+
+        p.activity_label = "Escuchando: Blinding Lights de The Weeknd".into();
+        let (m1, m2) = p.nameplate_lines();
+        assert_eq!(m1, "UeboRight · Escuchando:");
+        assert_eq!(m2.as_deref(), Some("Blinding Lights de The Weeknd"));
+
+        p.activity_label = "Disponible".into();
+        let (i1, i2) = p.nameplate_lines();
+        assert_eq!(i1, "UeboRight");
+        assert!(i2.is_none());
     }
 }

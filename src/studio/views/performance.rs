@@ -345,6 +345,8 @@ impl Performance {
                     SettingsSection::General => {
                         card(&p).show(ui, |ui| language(ui, cx));
                         ui.add_space(8.0);
+                        card(&p).show(ui, |ui| bubble_duration_card(ui, cx));
+                        ui.add_space(8.0);
                         card(&p).show(ui, |ui| autostart_card(ui, cx));
                         ui.add_space(8.0);
                         card(&p).show(ui, |ui| shortcuts_card(ui, cx));
@@ -1004,6 +1006,48 @@ fn behavior_and_window_card(ui: &mut Ui, cx: &mut Cx) {
             s.show_bubbles = show_bubbles;
         });
     }
+}
+
+fn bubble_duration_card(ui: &mut Ui, cx: &mut Cx) {
+    let p = cx.palette();
+    ui.set_width(ui.available_width());
+    section(ui, tr("Duración de mensajes y notificaciones"));
+    muted(
+        ui,
+        &p,
+        tr("Ajusta cuánto tiempo permanecen en pantalla los globos del chibi y los avisos (los mensajes largos se extienden automáticamente para facilitar la lectura)."),
+    );
+    ui.add_space(6.0);
+    let mut scale = cx.settings.effective_bubble_duration_scale();
+    ui.horizontal_wrapped(|ui| {
+        for (val, label) in [
+            (0.7f32, tr("Rápido (0.7x)")),
+            (1.0, tr("Normal (1.0x)")),
+            (1.5, tr("Cómodo (1.5x)")),
+            (2.0, tr("Lento (2.0x)")),
+            (2.5, tr("Muy lento (2.5x)")),
+        ] {
+            let selected = (scale - val).abs() < 0.06;
+            if chip(ui, &p, label, selected, false).clicked() {
+                cx.update_settings(|s| s.bubble_duration_scale = val);
+                scale = val;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(tr("Velocidad de lectura"));
+        if ui
+            .add(
+                egui::Slider::new(&mut scale, 0.5..=3.0)
+                    .step_by(0.1)
+                    .suffix("x"),
+            )
+            .changed()
+        {
+            cx.update_settings(|s| s.bubble_duration_scale = scale);
+        }
+    });
 }
 
 fn autostart_card(ui: &mut Ui, cx: &mut Cx) {

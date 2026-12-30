@@ -268,6 +268,8 @@ pub struct Settings {
     pub always_on_top: bool,
     pub gravity: bool,
     pub show_bubbles: bool,
+    /// User-configurable reading-duration multiplier for speech bubbles & notifications (0.5..=3.0).
+    pub bubble_duration_scale: f32,
     pub auto_music: bool,
     pub auto_activity: bool,
     pub pomodoro_focus_mins: u32,
@@ -347,6 +349,7 @@ impl Default for Settings {
             always_on_top: true,
             gravity: true,
             show_bubbles: true,
+            bubble_duration_scale: 1.0,
             auto_music: true,
             auto_activity: true,
             pomodoro_focus_mins: 25,
@@ -436,6 +439,27 @@ impl Settings {
             }
         }
         out
+    }
+
+    /// Effective reading-duration scale for speech bubbles & notifications (clamped 0.5..=3.0).
+    pub fn effective_bubble_duration_scale(&self) -> f32 {
+        if self.bubble_duration_scale.is_finite() {
+            self.bubble_duration_scale.clamp(0.5, 3.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Computes a comfortable on-screen duration for `text`, scaling by the user's preferred
+    /// reading speed and giving longer messages extra reading time automatically.
+    pub fn scaled_bubble_duration(&self, base_secs: f32, text: &str) -> f32 {
+        let words = text.split_whitespace().count() as f32;
+        let reading_floor = if words > 4.0 {
+            2.4 + words * 0.38
+        } else {
+            0.0
+        };
+        (base_secs.max(reading_floor) * self.effective_bubble_duration_scale()).clamp(1.2, 24.0)
     }
 
     /// Sets `id` as the Primary Chibi (synced to Chibi Link online) and removes it from extras.
@@ -834,5 +858,31 @@ mod tests {
         s.chibi_link.nickname = "Mi Chibi".into();
         s.onboarding_done = true;
         assert!(!s.needs_nickname_welcome());
+    }
+
+    #[test]
+    fn scaled_bubble_duration_respects_user_scale_and_reading_length() {
+        let mut s = Settings::default();
+        assert!((s.bubble_duration_scale - 1.0).abs() < 0.01);
+
+        let short_default = s.scaled_bubble_duration(3.0, "Hola");
+        let long_default = s.scaled_bubble_duration(
+            3.0,
+            "¡Es tu turno en Chess.com contra GrandmasterBot en tu partida diaria!",
+        );
+        assert!(
+            long_default > short_default + 2.0,
+            "longer messages ({long_default}) must stay visible longer than short ones ({short_default})"
+        );
+
+        s.bubble_duration_scale = 2.0;
+        let long_slow = s.scaled_bubble_duration(3.0, "Hola amigo");
+        assert!(long_slow >= short_default * 1.8);
+
+        // Out-of-range values clamp cleanly
+        s.bubble_duration_scale = 99.0;
+        assert!(s.effective_bubble_duration_scale() <= 3.0);
+        s.bubble_duration_scale = 0.01;
+        assert!(s.effective_bubble_duration_scale() >= 0.5);
     }
 }
