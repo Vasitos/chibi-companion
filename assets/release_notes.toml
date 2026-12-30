@@ -5,29 +5,29 @@
 [es]
 title = "Novedades en esta versión"
 highlights = [
-  "Nueva IA multi-proveedor inspirada en AchievementHelper: Pollinations listo por defecto gratis y sin API key, respaldo automático si un proveedor se agota, soporte para agregar N proveedores OpenAI-compatible y enlace a guías interactivas web.",
-  "Detección automática de juegos de Steam (y juegos en ventana/sin bordes) mostrando exactamente qué juego estás jugando en tu chibi y en Chibi Link.",
-  "Corrección definitiva del envío de mensajes en Chibi Link: reduce en >90% el tráfico de fondo hacia el servidor de retransmisión para evitar bloqueos temporales (HTTP 429), comprime vistas previas privadas a menos paquetes, mantiene tu borrador si falla el envío y muestra el tiempo de espera exacto si ocurre un límite temporal.",
-  "Correcciones en Chibi Link: conexiones bidireccionales fiables, sincronización correcta de poses de acción (ver videos, estudiar, espiar), chibis privados compartidos por defecto en RAM, botón único Activar/Desactivar y todos los chibis alineados a ras de suelo con el nombre arriba.",
-  "Nuevo menú independiente «Calidad de vida» (agua, descansos, estiramientos, clima, calendario y juguetes) separado de Extensiones, y Ajustes organizados por secciones (General, Apariencia, IA, Sonido)."
+  "Nuevo servidor de retransmisión E2EE propio para Chibi Link sobre Cloudflare Workers (plan gratuito, sin registros) con reconexión instantánea, desaparición inmediata al desconectarse y salas guardadas/favoritas para cambiar entre tu pareja o amigos en 1 clic.",
+  "Juegos renovados en Chibi Studio: 3 en raya (con IA adaptable), ¿Dónde está la bolita? animado y Pelota interactiva con combos, además de extensiones descargables opcionales de Ajedrez (+ avisos de turno en Chess.com) y Buscaminas con pistas lógicas.",
+  "Personalidad y dinamismo configurable por chibi (Energía, Juguetón, Cariño, Curiosidad y Conversador) e IA mejorada con poses reales, personalidad detallada y contexto de pantalla opcional protegido por aviso de privacidad y filtro automático.",
+  "Nuevo modo multimonitor (salta entre pantallas), zona invisible personalizable y modo quieto; además, arrastrar al chibi hacia abajo ya nunca lo entierra: ahora se esconde un tercio de forma adorable.",
+  "Etiquetas compactas en 2 líneas (mostrando también canción y artista en modo música) y nuevo ajuste de duración de mensajes y notificaciones para leer siempre a tu ritmo."
 ]
 
 [en]
 title = "What's New in this release"
 highlights = [
-  "New multi-provider AI inspired by AchievementHelper: Pollinations ready out of the box (free, no API key), automatic fallback when a provider runs out of quota, unlimited custom OpenAI-compatible providers, and interactive web setup guides.",
-  "Automatic Steam game detection (including windowed/borderless games) showing the exact game you are playing on your chibi and across Chibi Link.",
-  "Fixed Chibi Link message delivery failures: cuts background relay traffic by >90% to avoid temporary rate limits (HTTP 429), shrinks RAM-only private previews into fewer packets, keeps your typed message draft on send error, and shows exact cooldown feedback when rate-limited.",
-  "Chibi Link fixes: reliable two-way connections, accurate action pose sync (watching, studying, peeking), private chibis shared in RAM by default, clean Enable/Disable toggle button, and all chibis aligned flush on the same floor line with nameplates above their heads.",
-  "New dedicated “Quality of Life” menu (water, breaks, stretches, weather, calendar, and toys) moved outside Extensions, plus neatly sectioned Settings (General, Appearance, AI, Sound)."
+  "Dedicated zero-knowledge E2EE Chibi Link relay on Cloudflare Workers (free plan) with instant presence replay, immediate disconnect cleanup, and Saved/Favorite rooms to switch between partner or friend groups in 1 click.",
+  "Rebuilt mini-games in Chibi Studio: Tic-Tac-Toe (adaptive AI), animated Shell Game, and interactive Ball Rally with combos — plus optional downloadable Chess (+ read-only Chess.com Daily turn alerts) and Minesweeper extensions.",
+  "Configurable per-chibi behavioral personality traits (Energy, Playfulness, Affection, Curiosity, Chattiness) and upgraded AI with live pose hints, rich custom persona, and opt-in screen context protected by a privacy disclaimer and automatic redaction filter.",
+  "New Multi-Monitor hopping, customizable invisible movement zone, and Stationary mode; dragging below the bottom edge no longer buries your chibi — it now playfully tucks 1/3 down in a cute hiding pose.",
+  "Compact 2-line activity badges (including song & artist in music mode) plus a new reading-duration slider for chibi speech bubbles and notifications."
 ]
 
 [ja]
 title = "このバージョンの新機能"
 highlights = [
-  "AchievementHelper に着想を得た複数プロバイダーAI：APIキー不要で無料利用可能な Pollinations を標準搭載し、上限時の自動フォールバック、OpenAI互換プロバイダーの自由追加、Web設定ガイド連携に対応しました。",
-  "Steamゲームの自動検出に対応（ウィンドウ／ボーダーレス含む）。プレイ中の正確なゲーム名をちびや Chibi Link 上に表示します。",
-  "Chibi Link のメッセージ送信失敗を修正：中継サーバーへの背景通信を90%以上削減して一時制限（HTTP 429）を防ぎ、非公開プレビューのパケット数を削減。送信失敗時に入力文を保持し、制限時は待機時間を明確に表示します。",
-  "Chibi Link の修正：双方向接続の安定化、アクションポーズ（視聴・勉強・覗き見）の同期修正、非公開ちびのRAM共有を標準ON、ワンボタン切替、全員の足元を同じ高さに揃えた頭上ネームプレートに変更しました。",
-  "水分補給・休憩・ストレッチ・天気・カレンダー・おもちゃを拡張機能から独立させた「生活サポート」メニューを新設し、設定画面もセクション別（一般・外観・AI・サウンド）に整理しました。"
+  "Cloudflare Workers 無料プラン対応の専用ゼロ知識E2EE Chibi Linkリレーを追加。入室時の即時同期、切断時の即座な消去、お気に入りルーム保存でパートナーや友達の部屋をワンクリック切替できます。",
+  "Chibi Studio のミニゲームを刷新：三目並べ、アニメーション付きカップ当て、コンボ対応ボールラリーに加え、任意で追加できる「チェス（Chess.com手番通知付き）」と「マインスイーパー」拡張に対応しました。",
+  "ちびごとの性格・行動バランス調整（元気・遊び心・甘えん坊・好奇心・おしゃべり）と強化されたAI（ポーズ連動、詳細な性格設定、プライバシー同意＋自動フィルター付きの画面コンテキスト認識）を追加しました。",
+  "マルチモニター移動、指定エリア内移動、その場待機モードを新設。さらに画面下へドラッグしても埋もれず、3分の1だけひょっこり隠れる可愛いポーズになります。",
+  "2行のコンパクトな活動バッジ（音楽モードの曲名・アーティスト表示対応）と、吹き出し・通知の表示時間を自分の読書ペースに合わせる設定を追加しました。"
 ]
