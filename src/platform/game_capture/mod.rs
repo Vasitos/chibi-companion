@@ -461,7 +461,7 @@ pub fn create_game_capture_service() -> GameCaptureService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -558,6 +558,18 @@ mod tests {
             }
         }
         RawWindowPixels::new(w, h, rgba).unwrap()
+    }
+
+    /// A successful capture followed by the supplied foreground identities.
+    pub(crate) fn service_for_dispatch(pids: &[u32]) -> GameCaptureService {
+        let probes = [5555, 5555].into_iter().chain(pids.iter().copied())
+            .map(|pid| Ok(sample_game_window(0x2001, pid))).collect();
+        GameCaptureService::with_backend(Box::new(MockBackend {
+            capability: supported_capability(),
+            sys_perm: Arc::new(Mutex::new(SystemPermissionStatus::Granted)),
+            probes: Mutex::new(probes),
+            on_capture: None,
+        }))
     }
 
     #[test]

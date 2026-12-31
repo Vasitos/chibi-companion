@@ -1,10 +1,14 @@
 use super::*;
+use crate::platform::game_capture::{
+    self, CapturedGameFrame, FrameEncoding, GameCaptureService, PermissionState,
+};
 use crate::{
     character::LoadedCharacter,
     music::{ActivityKind, ActivityStatus},
     state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea},
 };
 use rand::Rng;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 const TRACK_SETTLE: Duration = Duration::from_secs(5);
@@ -104,7 +108,79 @@ impl Request {
     }
 }
 
+// A service belongs to a single capture and its provider attempts. Cancelling
+// during an OS permission check must also prevent a late grant from being used.
+struct CaptureAccess {
+    service: GameCaptureService,
+    cancelled: AtomicBool,
+}
+
+impl CaptureAccess {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.service.revoke_permission();
+    }
+
+    fn capture(&self, game: &str) -> Option<CapturedGameFrame> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.service.request_permission().ok()?;
+        if self.cancelled.load(Ordering::Acquire) {
+            self.service.revoke_permission();
+            return None;
+        }
+        let mut request = game_capture::CaptureRequest::for_game(game);
+        request.constraints.encoding = FrameEncoding::Jpeg;
+        self.service.capture_foreground_game(&request).ok()
+    }
+}
+
+struct CaptureJob {
+    access: Arc<CaptureAccess>,
+    result: Receiver<Option<CapturedGameFrame>>,
+    character: String,
+}
+
+struct VisionFrame {
+    access: Arc<CaptureAccess>,
+    frame: CapturedGameFrame,
+    expires: Instant,
+}
+
+impl VisionFrame {
+    // Runs on the provider worker immediately before each network attempt,
+    // including failover. The game detector can continue reporting Steam in
+    // the background after focus has moved to another window.
+    fn still_current(&self, game: &str) -> bool {
+        if self.access.cancelled.load(Ordering::Acquire) || Instant::now() >= self.expires {
+            return false;
+        }
+        let mut policy = game_capture::CaptureRequest::for_game(game).policy;
+        let original = &self.frame.window;
+        policy.expected_window_id = Some(original.window_id);
+        let Ok(current) = self.access.service.probe_verified_foreground_game(&policy) else {
+            return false;
+        };
+        current.window_id == original.window_id
+            && current.pid == original.pid
+            && current.executable_path == original.executable_path
+            && current.game_name == original.game_name
+            && sanitize_screen_context(&current.process_name, &current.window_title).is_some()
+            && self.access.service.permission_state() == PermissionState::Granted
+            && !self.access.cancelled.load(Ordering::Acquire)
+            && Instant::now() < self.expires
+    }
+}
+
+pub fn game_capture_capability() -> &'static game_capture::CaptureCapability {
+    static CAPABILITY: std::sync::OnceLock<game_capture::CaptureCapability> =
+        std::sync::OnceLock::new();
+    CAPABILITY.get_or_init(game_capture::platform_capture_capability)
+}
+
 struct Pending {
+    access: Option<Arc<CaptureAccess>>,
     result: Receiver<Option<LlmReply>>,
     request: Request,
     started: Instant,
@@ -166,7 +242,12 @@ impl CaptureSchedule {
             game: game.clone(),
             config: cfg.clone(),
             manual,
-            expires: now + Duration::from_secs(10),
+            expires: now
+                + if manual {
+                    Duration::from_millis(850)
+                } else {
+                    Duration::from_secs(10)
+                },
         });
         Some(game)
     }
@@ -183,7 +264,21 @@ pub struct LlmCompanionClient {
     track: Track,
     game: String,
     opinion: bool,
-    capture: std::cell::RefCell<CaptureSchedule>,
+    capture: CaptureSchedule,
+    job: Option<CaptureJob>,
+}
+
+impl Drop for LlmCompanionClient {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.access.cancel();
+        }
+        for request in [&self.manual, &self.automatic].into_iter().flatten() {
+            if let Some(access) = &request.access {
+                access.cancel();
+            }
+        }
+    }
 }
 
 impl LlmCompanionClient {
@@ -261,17 +356,80 @@ impl LlmCompanionClient {
         true
     }
 
-    /// A frame must come from the verified foreground game window. Never accept
-    /// a desktop fallback. Recheck permissions when consuming an async result.
-    pub fn requested_game(&self, model: &CompanionModel, act: &ActivityStatus) -> Option<String> {
-        let now = Instant::now();
-        if !self.opinion && self.capture.borrow().next.is_some_and(|next| now < next) {
-            return None;
+    fn poll_capture(
+        &mut self,
+        model: &CompanionModel,
+        character: &LoadedCharacter,
+        act: &ActivityStatus,
+        now: Instant,
+    ) -> Option<(String, VisionFrame)> {
+        let cfg = &model.settings.llm;
+        if self.job.is_none() {
+            if !cfg.visual_games
+                || !Self::can_speak(model)
+                || act.kind != ActivityKind::Gaming
+                || (!self.opinion && self.capture.next.is_some_and(|next| now < next))
+                || !game_capture_capability().is_supported()
+            {
+                return None;
+            }
+            let game = self.eligible_game(model, act)?;
+            let game = self.capture.reserve(now, self.opinion, game, cfg)?;
+            let access = Arc::new(CaptureAccess {
+                service: game_capture::create_game_capture_service(),
+                cancelled: AtomicBool::new(false),
+            });
+            let worker = access.clone();
+            let (tx, result) = channel();
+            let _ = std::thread::Builder::new()
+                .name("chibi-game-capture".into())
+                .spawn(move || {
+                    let _ = tx.send(worker.capture(&game));
+                });
+            self.job = Some(CaptureJob {
+                access,
+                result,
+                character: character.id.clone(),
+            });
         }
-        let game = self.eligible_game(model, act)?;
-        self.capture
-            .borrow_mut()
-            .reserve(now, self.opinion, game, &model.settings.llm)
+        let job = self.job.as_ref()?;
+        let valid = self.capture.pending.as_ref().is_some_and(|r| {
+            now < r.expires
+                && r.manual == self.opinion
+                && r.config == *cfg
+                && job.character == character.id
+                && self.eligible_game(model, act).as_ref() == Some(&r.game)
+        });
+        if !valid && !job.access.cancelled.load(Ordering::Acquire) {
+            job.access.cancel();
+            self.capture.pending = None;
+        }
+        // Retain even cancelled jobs until the worker exits, so a slow OS call
+        // never permits a second concurrent capture.
+        let result = match job.result.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+            Ok(frame) => frame,
+        };
+        let job = self.job.take()?;
+        let request = self.capture.pending.take();
+        if let (Some(ticket), Some(frame)) = (request, result) {
+            if valid
+                && frame.encoding == FrameEncoding::Jpeg
+                && !job.access.cancelled.load(Ordering::Acquire)
+            {
+                return Some((
+                    ticket.game,
+                    VisionFrame {
+                        access: job.access,
+                        frame,
+                        expires: ticket.expires,
+                    },
+                ));
+            }
+        }
+        job.access.cancel();
+        None
     }
 
     fn eligible_game(&self, model: &CompanionModel, act: &ActivityStatus) -> Option<String> {
@@ -299,45 +457,11 @@ impl LlmCompanionClient {
         act: &ActivityStatus,
         area: WorkArea,
     ) {
-        self.tick_with_frame(model, character, act, area, None);
-    }
-
-    /// Optional game name and in-memory JPEG. The normal text path needs neither.
-    pub fn tick_with_frame(
-        &mut self,
-        model: &mut CompanionModel,
-        character: &LoadedCharacter,
-        act: &ActivityStatus,
-        area: WorkArea,
-        frame: Option<(String, Vec<u8>)>,
-    ) {
         let now = Instant::now();
-        let pending = &mut self.capture.get_mut().pending;
-        if pending.as_ref().is_some_and(|r| {
-            now >= r.expires
-                || r.manual != self.opinion
-                || r.config != model.settings.llm
-                || !Self::can_speak(model)
-                || (!r.manual && !Self::automatic_allowed(model))
-                || !model.settings.auto_activity
-                || act.kind != ActivityKind::Gaming
-                || r.game != clean_line(&act.game_name, 80)
-        }) {
-            *pending = None;
-        }
-        let frame = frame.filter(|(game, jpeg)| {
-            !jpeg.is_empty()
-                && jpeg.len() <= 1024 * 1024
-                && self
-                    .capture
-                    .borrow()
-                    .pending
-                    .as_ref()
-                    .is_some_and(|r| r.game == *game)
-                && self.eligible_game(model, act).as_ref() == Some(game)
-        });
+        let frame = self.poll_capture(model, character, act, now);
         let speak = Self::can_speak(model);
-        let ask = std::mem::take(&mut self.opinion);
+        let waiting = self.capture.pending.as_ref().is_some_and(|r| r.manual);
+        let ask = !waiting && std::mem::take(&mut self.opinion);
         if !speak && self.manual.is_none() && self.automatic.is_none() {
             self.game.clear();
             self.track = Track::default();
@@ -399,12 +523,23 @@ impl LlmCompanionClient {
                         || sanitize_screen_context(&act.foreground_app, &act.foreground_title)
                             .is_none()))
                 || (!p.track.is_empty() && p.track != self.track.key);
+            if p.stale {
+                if let Some(access) = p.access.take() {
+                    access.cancel();
+                }
+            }
             let result = match p.result.try_recv() {
                 Err(TryRecvError::Empty) => continue,
                 Err(TryRecvError::Disconnected) => None,
                 Ok(reply) => reply,
             };
             let p = slot.take().unwrap();
+            if let Some(access) = &p.access {
+                if access.cancelled.load(Ordering::Acquire) {
+                    continue;
+                }
+                access.cancel();
+            }
             if p.stale || (!p.request.manual() && model.bubble_timer > 0.) {
                 continue;
             }
@@ -431,7 +566,11 @@ impl LlmCompanionClient {
             }
         }
         let cfg = &model.settings.llm;
-        if !Self::automatic_allowed(model) || model.bubble_timer > 0. || !self.auto_ready(cfg) {
+        if self.capture.pending.is_some()
+            || !Self::automatic_allowed(model)
+            || model.bubble_timer > 0.
+            || !self.auto_ready(cfg)
+        {
             return;
         }
         if act.kind == ActivityKind::Music {
@@ -451,7 +590,10 @@ impl LlmCompanionClient {
             || !cfg.proactive_comments
             || !model.settings.auto_activity
             || act.kind == ActivityKind::None
-            || (act.kind == ActivityKind::Gaming && cfg.visual_games)
+            || (act.kind == ActivityKind::Gaming
+                && cfg.visual_games
+                && game_capture_capability().is_supported()
+                && cfg.allows_game(&self.game))
         {
             return;
         }
@@ -481,7 +623,7 @@ impl LlmCompanionClient {
         label: String,
         screen: Option<String>,
         prompt: String,
-        jpeg: Option<Vec<u8>>,
+        jpeg: Option<VisionFrame>,
     ) {
         let mut manifest = character.manifest.clone();
         manifest.personality = model
@@ -497,6 +639,7 @@ impl LlmCompanionClient {
             String::new()
         };
         let pending = Pending {
+            access: jpeg.as_ref().map(|v| v.access.clone()),
             result,
             game: if jpeg.is_some() {
                 label.clone()
@@ -513,6 +656,9 @@ impl LlmCompanionClient {
         if manual {
             if let Some(auto) = &mut self.automatic {
                 auto.stale = true;
+                if let Some(access) = auto.access.take() {
+                    access.cancel();
+                }
             }
             self.manual = Some(pending);
         } else {
@@ -521,7 +667,7 @@ impl LlmCompanionClient {
         let now = Instant::now();
         self.last_auto = Some(now);
         if cfg.visual_games {
-            self.capture.get_mut().defer_after_comment(now, &cfg);
+            self.capture.defer_after_comment(now, &cfg);
         }
         let cooldowns = self.cooldowns.clone();
         let _ = std::thread::Builder::new()
@@ -541,10 +687,18 @@ impl LlmCompanionClient {
                     &memory,
                     chat,
                 );
-                use base64::Engine;
-                let image = jpeg.map(|data| base64::engine::general_purpose::STANDARD.encode(data));
+                let image = jpeg.as_ref().map(|v| v.frame.encode_base64());
                 let mut snapshot = cooldowns.lock().unwrap().clone();
                 let outcome = run_with_fallback(&cfg.providers, &mut snapshot, |p| {
+                    if let Some(vision) = &jpeg {
+                        if !p.allows_images() {
+                            return Err(CallFailure::Unconfigured);
+                        }
+                        if !cfg.allows_game(&label) || !vision.still_current(&label) {
+                            vision.access.cancel();
+                            return Err(CallFailure::Unconfigured);
+                        }
+                    }
                     call_provider_chat(p, &sys, history, &prompt, image.as_deref())
                 });
                 {
@@ -587,6 +741,80 @@ fn screen_context(cfg: &LlmConfig, act: &ActivityStatus) -> Option<String> {
 mod tests {
     use super::*;
     use crate::state::StudyTimerMode;
+
+    #[test]
+    fn vision_rechecks_pid_before_each_provider_and_rejects_expired_frames() {
+        let access = Arc::new(CaptureAccess {
+            service: game_capture::tests::service_for_dispatch(&[5555, 6666]),
+            cancelled: AtomicBool::new(false),
+        });
+        let game = "Hollow Knight";
+        let frame = access.capture(game).unwrap();
+        assert_eq!(frame.encoding, FrameEncoding::Jpeg);
+        assert!(frame.encoded_bytes().starts_with(&[0xff, 0xd8]));
+        let mut vision = VisionFrame {
+            access,
+            frame,
+            expires: Instant::now(),
+        };
+        assert!(!vision.still_current(game));
+        vision.expires = Instant::now() + Duration::from_secs(10);
+        assert!(vision.still_current(game));
+        assert!(!vision.still_current(game));
+    }
+
+    #[test]
+    fn outstanding_capture_blocks_duplicates_and_revocation_discards_late_pixels() {
+        let character = crate::character::fallback_builtin_character();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        let mut model = CompanionModel::new(Default::default(), area, &character.manifest);
+        model.visual_opacity = 1.;
+        model.settings.show_bubbles = true;
+        model.settings.auto_activity = true;
+        model.bubble_timer = 0.; // Intro speech suppresses automatic requests.
+        model.settings.llm.enabled = true;
+        model.settings.llm.visual_games = true;
+        model.settings.llm.providers[0].set_vision(true);
+        let game = "Hollow Knight";
+        let act = ActivityStatus {
+            kind: ActivityKind::Gaming,
+            game_name: game.into(),
+            foreground_app: "hollow_knight.x86_64".into(),
+            foreground_title: game.into(),
+            ..Default::default()
+        };
+        let access = Arc::new(CaptureAccess {
+            service: game_capture::tests::service_for_dispatch(&[5555]),
+            cancelled: AtomicBool::new(false),
+        });
+        let frame = access.capture(game).unwrap();
+        let mut client = LlmCompanionClient::new();
+        let (tx, result) = channel();
+        client.job = Some(CaptureJob {
+            access: access.clone(),
+            result,
+            character: character.id.clone(),
+        });
+        let now = Instant::now();
+        client.capture.next = Some(now);
+        client
+            .capture
+            .reserve(now, false, game.into(), &model.settings.llm);
+        assert!(client.poll_capture(&model, &character, &act, now).is_none());
+        assert!(client.capture.pending.is_some());
+        model.settings.llm.providers[0].model = "different".into();
+        assert!(client.poll_capture(&model, &character, &act, now).is_none());
+        assert_eq!(access.service.permission_state(), PermissionState::Revoked);
+        assert!(client.job.is_some());
+        tx.send(Some(frame)).unwrap();
+        assert!(client.poll_capture(&model, &character, &act, now).is_none());
+        assert!(client.job.is_none() && client.capture.pending.is_none());
+    }
 
     #[test]
     fn capture_reserves_a_retry_even_without_a_frame_and_manual_skips_the_wait() {
@@ -667,13 +895,7 @@ mod tests {
         let mut client = LlmCompanionClient::new();
         client.last_auto = Some(Instant::now());
         client.ask_opinion();
-        client.tick_with_frame(
-            &mut model,
-            &character,
-            &ActivityStatus::default(),
-            area,
-            None,
-        );
+        client.tick(&mut model, &character, &ActivityStatus::default(), area);
         // Even an immediate provider failure is an attempted manual response.
         assert!(client.manual.is_some() || client.last_failure.is_some());
         assert!(client.automatic.is_none());
@@ -770,6 +992,7 @@ mod tests {
         assert!(client.track.key.contains("New"));
         let (tx, result) = channel();
         client.automatic = Some(Pending {
+            access: None,
             result,
             request: Request::Music,
             started: Instant::now(),

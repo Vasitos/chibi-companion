@@ -5,10 +5,6 @@
 //! - `FramePresenter` / `OverlayDecorator` / `create_unix_backend` (Unix only):
 //!   decouples software rendering and overlay behaviors from Linux Wayland / X11 / macOS.
 
-// `src/main.rs` also compiles `mod platform;` privately on Unix for `window_unix.rs`;
-// allow dead_code here so the binary target stays warning-free while `lib.rs` exports
-// `chibi_companion::platform::game_capture` publicly for the AI core.
-#[allow(dead_code, unused_imports)]
 pub mod game_capture;
 
 #[cfg(not(windows))]

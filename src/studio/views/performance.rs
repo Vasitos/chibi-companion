@@ -575,6 +575,18 @@ impl Performance {
             });
         });
 
+        use chibi_companion::platform::game_capture::DisplayServer;
+        let capability = llm::game_capture_capability();
+        let supported = capability.is_supported();
+        if !supported {
+            let message = match capability.display_server {
+                DisplayServer::Wayland => tr("Wayland no permite capturar juegos aquí. Puedes seguir usando la IA de texto."),
+                DisplayServer::Quartz => tr("La captura de juegos aún no está disponible en macOS. Puedes seguir usando la IA de texto."),
+                _ => tr("La captura de juegos no está disponible en esta sesión. Puedes seguir usando la IA de texto."),
+            };
+            muted(ui, &p, message);
+        }
+
         // Clear live status banner so users instantly know if AI is active, ready, or off
         let mut enabled = cx.settings.llm.enabled;
         let active_chain = self.llm_draft.active_chain();
@@ -925,7 +937,9 @@ impl Performance {
                                 };
                                 muted(ui, &p, format!("{destination} · {host} · {}", provider.effective_model()));
                                 let mut vision = provider.allows_images();
-                                if ui.checkbox(&mut vision, tr("Permitir imágenes de juegos con este modelo visual")).changed()
+                                if ui.add_enabled(supported || vision, egui::Checkbox::new(
+                                    &mut vision, tr("Permitir imágenes de juegos con este modelo visual")
+                                )).changed()
                                     || provider.vision != vision
                                 {
                                     provider.set_vision(vision);
@@ -1094,7 +1108,10 @@ impl Performance {
                 ui.add_space(6.0);
 
                 ui.separator();
-                ui.checkbox(&mut self.llm_draft.visual_games, tr("Enviar imágenes de juegos a modelos visuales autorizados"));
+                ui.add_enabled(supported || self.llm_draft.visual_games, egui::Checkbox::new(
+                    &mut self.llm_draft.visual_games,
+                    tr("Enviar imágenes de juegos a modelos visuales autorizados"),
+                ));
                 muted(ui, &p, tr("Al activar esta opción se incluyen todos los juegos. Solo se guardan los últimos 32 nombres en este PC, sin imágenes."));
                 if self.llm_draft.visual_games {
                     if ui.button(tr("Actualizar")).clicked() {
