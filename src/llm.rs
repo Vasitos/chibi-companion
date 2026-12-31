@@ -86,7 +86,7 @@ pub struct AiProviderConfig {
     pub api_key: String,
     /// Built-in default provider slots cannot be deleted (only disabled/reordered).
     pub builtin: bool,
-    /// Explicit permission to send game frames to this model.
+    /// Verified image input support for this exact model and endpoint.
     pub vision: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub vision_target: String,
@@ -133,9 +133,9 @@ impl AiProviderConfig {
         (host, local)
     }
 
-    fn target_id(&self) -> String {
+    pub fn target_id(&self) -> String {
         use sha2::{Digest, Sha256};
-        let target = format!("{:?}\0{}\0{}", self.kind, self.destination(), self.effective_model());
+        let target = format!("vision-check-v1\0{:?}\0{}\0{}\0{}", self.kind, self.destination(), self.effective_model(), self.api_key.trim());
         format!("{:x}", Sha256::digest(target))
     }
 
@@ -571,6 +571,8 @@ pub enum ProviderProbeState {
 #[derive(Debug, Clone)]
 pub struct LlmProbeResult {
     pub provider_id: String,
+    pub target_id: String,
+    pub vision_verified: bool,
     pub state: ProviderProbeState,
     pub status_text: String,
     pub models: Vec<String>,
@@ -1225,18 +1227,14 @@ pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
     if !provider.is_configured() {
         return LlmProbeResult {
             provider_id: provider.id.clone(),
+            target_id: provider.target_id(),
+            vision_verified: false,
             state: ProviderProbeState::Unconfigured,
             status_text: tr("Sin configurar (opcional): añade tu API Key cuando quieras usarlo.")
                 .to_string(),
             models,
             models_error,
         };
-    }
-    let mut test_p = provider.clone();
-    if (test_p.model.trim().is_empty() || test_p.model.trim() == "local-model")
-        && !models.is_empty()
-    {
-        test_p.model = models[0].clone();
     }
     let dummy_cfg = LlmConfig::default();
     let dummy_manifest = CharacterManifest {
@@ -1251,7 +1249,7 @@ pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
         false,
     );
     match call_provider_chat(
-        &test_p,
+        provider,
         &sys,
         &[],
         "Say a tiny cheerful 5-word hello confirming the connection works.",
@@ -1269,6 +1267,8 @@ pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
             };
             LlmProbeResult {
                 provider_id: provider.id.clone(),
+                target_id: provider.target_id(),
+                vision_verified: probe_vision(provider),
                 state: ProviderProbeState::Connected,
                 status_text,
                 models,
@@ -1277,12 +1277,58 @@ pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
         }
         Err(err) => LlmProbeResult {
             provider_id: provider.id.clone(),
+            target_id: provider.target_id(),
+            vision_verified: false,
             state: ProviderProbeState::Error,
             status_text: err.message(),
             models,
             models_error,
         },
     }
+}
+
+/// Tests the transport with a generated four-color JPEG. A text-only endpoint
+/// that silently ignores image parts must also identify the randomly chosen colors.
+fn probe_vision(provider: &AiProviderConfig) -> bool {
+    use base64::Engine;
+    use rand::seq::SliceRandom;
+
+    let mut colors = [
+        ("red", [230, 12, 12]),
+        ("green", [12, 190, 12]),
+        ("blue", [12, 35, 230]),
+        ("yellow", [245, 225, 12]),
+        ("white", [250, 250, 250]),
+        ("black", [10, 10, 10]),
+    ];
+    colors.shuffle(&mut rand::thread_rng());
+    let img = image::RgbImage::from_fn(128, 32, |x, _| {
+        image::Rgb(colors[(x / 32) as usize].1)
+    });
+    let mut jpeg = Vec::new();
+    if image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).is_err() {
+        return false;
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+    let mut probe = provider.clone();
+    probe.set_vision(true); // This request can carry only the generated test image.
+    let answer = call_provider_chat(
+        &probe,
+        "You are testing image input. Follow the requested response format.",
+        &[],
+        "Identify the four vertical color bands from left to right. Reply with exactly four English color words, or UNKNOWN if no image is visible.",
+        Some(&data),
+    );
+    answer.is_ok_and(|reply| {
+        let words: Vec<_> = reply
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.len() == 4
+            && words.iter().zip(colors.iter()).all(|(word, color)| {
+                word.eq_ignore_ascii_case(color.0)
+            })
+    })
 }
 
 /// Executes a chat request across an ordered chain of providers using `invoke`, skipping

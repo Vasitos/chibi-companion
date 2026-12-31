@@ -75,7 +75,9 @@ pub struct Performance {
     llm_draft: LlmConfig,
     llm_show_keys: HashSet<String>,
     llm_expanded: HashSet<String>,
-    llm_statuses: HashMap<String, (ProviderProbeState, String)>,
+    llm_statuses: HashMap<String, (String, ProviderProbeState, String)>,
+    llm_pending: std::collections::VecDeque<String>,
+    llm_checking: Option<String>,
     llm_models: HashMap<String, Vec<String>>,
     llm_model_filters: HashMap<String, String>,
     ai_character: bool,
@@ -104,6 +106,8 @@ impl Performance {
             llm_show_keys: HashSet::new(),
             llm_expanded,
             llm_statuses: HashMap::new(),
+            llm_pending: Default::default(),
+            llm_checking: None,
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
             ai_character: true,
@@ -115,21 +119,41 @@ impl Performance {
     }
 
     pub fn apply_llm_probe(&mut self, res: llm::LlmProbeResult, cx: &mut Cx) {
-        let pid = res.provider_id.clone();
-        if !res.models.is_empty() {
-            if let Some(p) = self.llm_draft.providers.iter_mut().find(|p| p.id == pid) {
-                if p.model.trim().is_empty() || p.model.trim() == "local-model" {
-                    p.model = res.models[0].clone();
-                }
-            }
-            self.llm_models.insert(pid.clone(), res.models);
+        self.llm_checking = None;
+        let Some(provider) = self.llm_draft.providers.iter_mut().find(|p| p.id == res.provider_id) else {
+            return;
+        };
+        if provider.target_id() != res.target_id {
+            return;
         }
-        self.llm_statuses
-            .insert(pid, (res.state, res.status_text.clone()));
-        match res.state {
-            ProviderProbeState::Connected => cx.toast(res.status_text),
-            ProviderProbeState::Unconfigured => cx.toast(res.status_text),
-            ProviderProbeState::Error => cx.error(res.status_text),
+        if !res.models.is_empty() {
+            self.llm_models.insert(res.provider_id.clone(), res.models);
+        }
+        provider.set_vision(res.vision_verified);
+        if cx.settings.llm.providers.iter().any(|p| {
+            p.id == res.provider_id && p.target_id() == res.target_id
+                && p.allows_images() != res.vision_verified
+        }) {
+            cx.update_settings(|s| {
+                if let Some(p) = s.llm.providers.iter_mut().find(|p| {
+                    p.id == res.provider_id && p.target_id() == res.target_id
+                }) {
+                    p.set_vision(res.vision_verified);
+                }
+            });
+        }
+        self.llm_statuses.insert(res.provider_id, (res.target_id, res.state, res.status_text));
+    }
+
+    fn llm_status(&self, provider: &llm::AiProviderConfig) -> Option<(ProviderProbeState, String)> {
+        self.llm_statuses.get(&provider.id)
+            .filter(|(target, _, _)| *target == provider.target_id())
+            .map(|(_, state, message)| (*state, message.clone()))
+    }
+
+    fn queue_llm_probe(&mut self, id: String) {
+        if !self.llm_pending.contains(&id) {
+            self.llm_pending.push_back(id);
         }
     }
 
@@ -579,7 +603,7 @@ impl Performance {
         let primary_prov = active_chain.first().cloned();
         let primary_probe = primary_prov
             .as_ref()
-            .and_then(|prov| self.llm_statuses.get(&prov.id).cloned());
+            .and_then(|prov| self.llm_status(prov));
         let mut quick_probe: Option<llm::AiProviderConfig> = None;
 
         if ui
@@ -697,6 +721,7 @@ impl Performance {
         }
         if let Some(prov) = quick_probe {
             if !cx.is_busy() {
+                self.llm_checking = Some(prov.id.clone());
                 cx.background(tr("Comprobando conexión y modelos IA…"), move || {
                     Event::LlmProbed(llm::probe_provider_entry(&prov))
                 });
@@ -751,7 +776,7 @@ impl Performance {
                     let is_configured = self.llm_draft.providers[idx].is_configured();
                     let is_builtin = self.llm_draft.providers[idx].builtin;
                     let kind = self.llm_draft.providers[idx].kind;
-                    let probe_info = self.llm_statuses.get(&pid).cloned();
+                    let probe_info = self.llm_status(&self.llm_draft.providers[idx]);
                     let models_for_p = self.llm_models.get(&pid).cloned().unwrap_or_default();
 
                     egui::Frame::new()
@@ -779,7 +804,9 @@ impl Performance {
                                 );
                                 muted(ui, &p, format!("· {}", kind.label()));
 
-                                if let Some((st, _)) = &probe_info {
+                                if self.llm_checking.as_ref() == Some(&pid) || self.llm_pending.contains(&pid) {
+                                    badge(ui, tr("Comprobando modelo…"), color(p.text_muted));
+                                } else if let Some((st, _)) = &probe_info {
                                     match st {
                                         ProviderProbeState::Connected => {
                                             badge(ui, tr("Conectado"), success(&p));
@@ -823,7 +850,7 @@ impl Performance {
                                         if ui
                                             .add_enabled(
                                                 !cx.is_busy(),
-                                                egui::Button::new(tr("Probar")).small(),
+                                                egui::Button::new(tr("Verificar modelo")).small(),
                                             )
                                             .clicked()
                                         {
@@ -857,62 +884,72 @@ impl Performance {
                                     );
                                 }
 
-                                text_field(
-                                    ui,
-                                    &p,
-                                    tr("Modelo (puedes escribir uno o elegir de la lista)"),
-                                    &mut self.llm_draft.providers[idx].model,
+                                muted(ui, &p, tr("Modelo (puedes escribir uno o elegir de la lista)"));
+                                let model_entry = ui.add(
+                                    egui::TextEdit::singleline(&mut self.llm_draft.providers[idx].model)
+                                        .desired_width(f32::INFINITY),
                                 );
-
-                                ui.horizontal_wrapped(|ui| {
-                                    if !models_for_p.is_empty() {
-                                        let combo_label = trf(
-                                            "Modelos disponibles ({0})",
-                                            &[&models_for_p.len()],
-                                        );
-                                        let filter = self
-                                            .llm_model_filters
-                                            .entry(pid.clone())
-                                            .or_default();
-                                        egui::ComboBox::from_id_salt(format!("llm_models_{pid}"))
-                                            .selected_text(&combo_label)
+                                let mut select_model = None;
+                                if !models_for_p.is_empty() {
+                                    let filter = self.llm_model_filters.entry(pid.clone()).or_default();
+                                    ui.label(tr("Buscar modelos"));
+                                    ui.add(egui::TextEdit::singleline(filter)
+                                        .hint_text(tr("Filtrar modelo…"))
+                                        .desired_width(f32::INFINITY));
+                                    let needle = filter.trim().to_lowercase();
+                                    let matches: Vec<_> = models_for_p.iter()
+                                        .filter(|m| m.to_lowercase().contains(&needle))
+                                        .collect();
+                                    let label = if matches.is_empty() {
+                                        tr("No hay modelos que coincidan").to_string()
+                                    } else {
+                                        trf("Modelos disponibles ({0})", &[&matches.len()])
+                                    };
+                                    ui.add_enabled_ui(!matches.is_empty(), |ui| {
+                                        egui::ComboBox::from_id_salt(("llm_models", &pid))
+                                            .selected_text(label)
                                             .width(260.0)
                                             .show_ui(ui, |ui| {
-                                                if models_for_p.len() > 10 {
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(filter)
-                                                            .hint_text(tr("Filtrar modelo…")),
-                                                    );
-                                                }
-                                                let needle = filter.trim().to_lowercase();
-                                                for m in &models_for_p {
-                                                    if !needle.is_empty()
-                                                        && !m.to_lowercase().contains(&needle)
-                                                    {
-                                                        continue;
-                                                    }
-                                                    let is_sel =
-                                                        self.llm_draft.providers[idx].model.trim()
-                                                            == m;
-                                                    if ui.selectable_label(is_sel, m).clicked() {
-                                                        self.llm_draft.providers[idx].model =
-                                                            m.clone();
+                                                for model in matches {
+                                                    let selected = self.llm_draft.providers[idx].model.trim() == model;
+                                                    if ui.selectable_label(selected, model).clicked() {
+                                                        select_model = Some(model.clone());
                                                     }
                                                 }
                                             });
+                                    });
+                                }
+                                let picked = select_model.is_some();
+                                if let Some(model) = select_model {
+                                    self.llm_draft.providers[idx].model = model;
+                                }
+                                let provider = &self.llm_draft.providers[idx];
+                                let target = provider.target_id();
+                                if (picked || model_entry.lost_focus())
+                                    && !provider.model.trim().is_empty()
+                                    && self.llm_status(provider).is_none()
+                                {
+                                    let model = provider.model.clone();
+                                    let mut save_model = false;
+                                    if let Some(saved) = cx.settings.llm.providers.iter().find(|p| p.id == pid) {
+                                        let mut candidate = saved.clone();
+                                        candidate.model = model.clone();
+                                        save_model = saved.model != model && candidate.target_id() == target;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            !cx.is_busy(),
-                                            egui::Button::new(tr("Cargar modelos")),
-                                        )
-                                        .clicked()
-                                    {
-                                        probe_provider = Some(self.llm_draft.providers[idx].clone());
+                                    if save_model {
+                                        cx.update_settings(|s| {
+                                            if let Some(p) = s.llm.providers.iter_mut().find(|p| p.id == pid) {
+                                                p.model = model;
+                                                p.set_vision(false);
+                                            }
+                                        });
                                     }
-                                });
+                                    probe_provider = Some(provider.clone());
+                                }
 
-                                let provider = &mut self.llm_draft.providers[idx];
+                                if ui.button(tr("Cargar modelos")).clicked() {
+                                    probe_provider = Some(provider.clone());
+                                }
                                 let (host, local) = provider.image_destination();
                                 let destination = if local {
                                     tr("Destino local (puede reenviar datos)")
@@ -920,14 +957,11 @@ impl Performance {
                                     tr("Destino potencialmente remoto")
                                 };
                                 muted(ui, &p, format!("{destination} · {host} · {}", provider.effective_model()));
-                                let mut vision = provider.allows_images();
-                                if ui.add_enabled(supported || vision, egui::Checkbox::new(
-                                    &mut vision, tr("Permitir imágenes de juegos con este modelo visual")
-                                )).changed()
-                                    || provider.vision != vision
-                                {
-                                    provider.set_vision(vision);
-                                }
+                                muted(ui, &p, if provider.allows_images() {
+                                    tr("Visión verificada")
+                                } else {
+                                    tr("Visión sin verificar")
+                                });
 
                                 if kind != AiProviderKind::Ollama {
                                     let key_label = if self.llm_draft.providers[idx].requires_api_key()
@@ -1010,11 +1044,8 @@ impl Performance {
                 muted(ui, &p, tr("Usa el título y el artista de la canción."));
                 let games_changed = ui.checkbox(&mut games, tr("Comentar el juego detectado")).changed();
                 muted(ui, &p, tr("Usa el nombre del juego."));
-                let vision_changed = ui.add_enabled(
-                    supported || vision,
-                    egui::Checkbox::new(&mut vision, tr("Comentar capturas de juegos")),
-                ).changed();
-                muted(ui, &p, tr("Envía capturas de la ventana del juego a los modelos visuales que autorices en Proveedores."));
+                let vision_changed = ui.checkbox(&mut vision, tr("Comentar capturas de juegos")).changed();
+                muted(ui, &p, tr("Comparte imágenes de la ventana del juego con los modelos activos que pasen la prueba de visión. Los servicios remotos reciben las imágenes."));
                 if !supported {
                     let message = match capability.display_server {
                         DisplayServer::Wayland => tr("Wayland no permite capturar juegos aquí. Puedes seguir usando la IA de texto."),
@@ -1022,6 +1053,24 @@ impl Performance {
                         _ => tr("La captura de juegos no está disponible en esta sesión. Puedes seguir usando la IA de texto."),
                     };
                     muted(ui, &p, message);
+                }
+                let active = cx.settings.llm.active_chain();
+                let visual: Vec<_> = active.iter().filter(|p| p.allows_images()).collect();
+                if visual.is_empty() {
+                    muted(ui, &p, tr("Ningún modelo activo tiene visión verificada. La captura se mantiene en pausa."));
+                    if !active.is_empty() && ui.add_enabled(
+                        self.llm_pending.is_empty() && self.llm_checking.is_none(),
+                        egui::Button::new(tr("Comprobar visión con una imagen de prueba")),
+                    ).clicked() {
+                        for provider in active {
+                            self.queue_llm_probe(provider.id.clone());
+                        }
+                    }
+                } else {
+                    for provider in visual {
+                        let (host, _) = provider.image_destination();
+                        muted(ui, &p, format!("{} · {} · {host}", tr("Visión verificada"), provider.effective_model()));
+                    }
                 }
                 if (music_changed || games_changed || vision_changed) && cx.update_settings(|s| {
                     if music_changed { s.llm.music_comments = music; }
@@ -1161,7 +1210,7 @@ impl Performance {
             }
 
             let normalized_saved = cx.settings.llm.normalized();
-            let dirty = self.llm_draft != normalized_saved;
+            let dirty = self.llm_draft.clone().normalized() != normalized_saved;
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled_ui(dirty, |ui| primary(ui, &p, tr("Guardar IA")))
@@ -1197,10 +1246,17 @@ impl Performance {
             });
 
             if let Some(prov) = probe_provider {
-                if !cx.is_busy() {
-                    cx.background(tr("Comprobando conexión y modelos IA…"), move || {
-                        Event::LlmProbed(llm::probe_provider_entry(&prov))
-                    });
+                self.queue_llm_probe(prov.id);
+            }
+            if !cx.is_busy() {
+                while let Some(id) = self.llm_pending.pop_front() {
+                    if let Some(prov) = self.llm_draft.providers.iter().find(|p| p.id == id).cloned() {
+                        self.llm_checking = Some(prov.id.clone());
+                        cx.background(tr("Comprobando conexión y modelos IA…"), move || {
+                            Event::LlmProbed(llm::probe_provider_entry(&prov))
+                        });
+                        break;
+                    }
                 }
             }
         });
@@ -2275,6 +2331,8 @@ mod tests {
             llm_show_keys: HashSet::new(),
             llm_expanded: HashSet::new(),
             llm_statuses: HashMap::new(),
+            llm_pending: Default::default(),
+            llm_checking: None,
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
             ai_character: true,
