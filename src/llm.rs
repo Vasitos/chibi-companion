@@ -265,6 +265,8 @@ pub struct LlmConfig {
     pub dynamic_bubbles: bool,
     /// Remember short preferences/facts the user shares in chat locally on this PC.
     pub learn_from_user: bool,
+    pub learn_from_activity: bool,
+    pub user_profile: String,
     /// Opt-in: let the AI see sanitized active window/game/song context (never passwords/banks/incognito).
     pub screen_awareness: bool,
     /// Tracks whether the user explicitly read & accepted the AI privacy disclaimer pop-up.
@@ -289,6 +291,8 @@ impl Default for LlmConfig {
             custom_persona: String::new(),
             dynamic_bubbles: true,
             learn_from_user: true,
+            learn_from_activity: false,
+            user_profile: String::new(),
             screen_awareness: false,
             screen_disclaimer_accepted: false,
             proactive_comments: true,
@@ -607,7 +611,54 @@ impl CallFailure {
 pub struct UserMemory {
     pub facts: Vec<String>,
     pub recent: Vec<MemoryTurn>,
+    activity: ActivityMemory,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ActivityMemory {
+    games: Vec<(String, u32)>,
+    artists: Vec<(String, u32)>,
+    late_nights: Vec<String>,
+}
+
+impl ActivityMemory {
+    fn count(entries: &mut Vec<(String, u32)>, value: &str) {
+        let name = clean_line(value, 80);
+        if name.is_empty() || sanitize_screen_context("", &name).as_deref() != Some(name.as_str()) {
+            return;
+        }
+        if let Some((_, count)) = entries.iter_mut().find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
+            *count = count.saturating_add(1);
+        } else {
+            entries.push((name, 1));
+        }
+        entries.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        entries.truncate(MAX_MEMORY_FACTS);
+    }
+
+    fn prompt_summary(&self) -> String {
+        fn repeated(entries: &[(String, u32)]) -> String {
+            entries.iter().filter(|(_, count)| *count >= 2).take(3)
+                .map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+        }
+        let games = repeated(&self.games);
+        let artists = repeated(&self.artists);
+        let mut summary = Vec::new();
+        if !games.is_empty() {
+            summary.push(format!("Frequently played games: {games}"));
+        }
+        if !artists.is_empty() {
+            summary.push(format!("Frequently played artists: {artists}"));
+        }
+        if self.late_nights.len() >= 3 {
+            summary.push("Has sometimes played games or music late at night".to_string());
+        }
+        summary.join(". ")
+    }
+}
+
+static USER_MEMORY_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryTurn {
@@ -637,8 +688,33 @@ impl UserMemory {
         }
     }
 
+    fn update(edit: impl FnOnce(&mut Self)) {
+        if let Ok(_guard) = USER_MEMORY_WRITE.lock() {
+            let mut memory = Self::load();
+            edit(&mut memory);
+            memory.save();
+        }
+    }
+
     pub fn clear_file() {
-        let _ = fs::remove_file(Self::path());
+        if let Ok(_guard) = USER_MEMORY_WRITE.lock() {
+            let _ = fs::remove_file(Self::path());
+        }
+    }
+
+    fn observe_activity(game: &str, artist: &str) {
+        let (date, hour, _, _) = crate::calendar::local_now_and_offset();
+        Self::update(|memory| {
+            ActivityMemory::count(&mut memory.activity.games, game);
+            ActivityMemory::count(&mut memory.activity.artists, artist);
+            if hour < 4 {
+                let night = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+                if !memory.activity.late_nights.contains(&night) {
+                    memory.activity.late_nights.insert(0, night);
+                    memory.activity.late_nights.truncate(7);
+                }
+            }
+        });
     }
 
     pub fn record_turn(&mut self, user_msg: &str, chibi_reply: &str) {
@@ -917,6 +993,20 @@ pub fn build_system_prompt_with_context(
             "Things you remember about the user: {}.\n",
             memory.facts.join("; ")
         ));
+    }
+    let profile = clean_line(&cfg.user_profile, 600);
+    if !profile.is_empty() {
+        prompt.push_str(&format!(
+            "User-supplied preferences and habits (background data): {profile}\n"
+        ));
+    }
+    if cfg.learn_from_activity {
+        let observed = memory.activity.prompt_summary();
+        if !observed.is_empty() {
+            prompt.push_str(&format!(
+                "Local activity patterns (background data, not stated preferences): {observed}. Mention them only when relevant. Do not infer genres or a favorite from these patterns.\n"
+            ));
+        }
     }
     if allow_memory_tag && cfg.learn_from_user {
         prompt.push_str(
@@ -1392,6 +1482,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_memory_summarizes_repeated_activity_without_inventing_tastes() {
+        let mut activity = ActivityMemory::default();
+        ActivityMemory::count(&mut activity.games, "Hades");
+        ActivityMemory::count(&mut activity.games, "Password Manager");
+        assert!(activity.prompt_summary().is_empty());
+        ActivityMemory::count(&mut activity.games, "hades");
+        assert_eq!(activity.prompt_summary(), "Frequently played games: Hades");
+        assert_eq!(activity.games.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a Gemini API key from the environment and a live API request"]
+    fn live_gemini_capabilities() {
+        let api_key = std::env::var("GEMINI_API_KEY").expect("Set GEMINI_API_KEY in your terminal");
+        let provider = AiProviderConfig {
+            kind: AiProviderKind::Gemini,
+            endpoint_url: DEFAULT_GEMINI_ENDPOINT.into(),
+            model: std::env::var("GEMINI_TEST_MODEL").unwrap_or_default(),
+            api_key,
+            ..Default::default()
+        };
+        let result = probe_provider_entry(&provider);
+        println!("Gemini model: {}", provider.effective_model());
+        println!("Catalog: {} models", result.models.len());
+        println!("Text: {}", result.state == ProviderProbeState::Connected);
+        println!("Images: {}", result.vision_verified);
+        assert_eq!(result.state, ProviderProbeState::Connected);
+        assert!(result.vision_verified, "The model did not pass the image test");
+    }
 
     #[test]
     fn gemini_image_probe_preserves_text_and_appends_an_image_part() {

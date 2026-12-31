@@ -175,6 +175,7 @@ struct UnixApp {
     cursor_local: (f32, f32),
     left_down: bool,
     drag_active: bool,
+    direct_drag_delta: Option<(f32, f32)>,
     drag_start_local: (f32, f32),
     last_outer_pos: (i32, i32),
 }
@@ -268,8 +269,24 @@ impl UnixApp {
             cursor_local: (0.0, 0.0),
             left_down: false,
             drag_active: false,
+            direct_drag_delta: None,
             drag_start_local: (0.0, 0.0),
             last_outer_pos: (0, 0),
+        }
+    }
+
+    fn apply_direct_drag(&mut self, area: WorkArea) {
+        let Some((dx, dy)) = self.direct_drag_delta.take() else { return };
+        let Some(backend) = self.backend.as_mut() else { return };
+        self.model.set_drag_position(
+            self.model.pos_x + dx,
+            (self.model.pos_y + dy).min(self.model.floor_y(area) + 12.0),
+            area,
+        );
+        let target = (self.model.pos_x.round() as i32, self.model.pos_y.round() as i32);
+        if target != self.last_outer_pos {
+            backend.overlay.set_position(target.0, target.1);
+            self.last_outer_pos = target;
         }
     }
 
@@ -921,6 +938,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 self.model.request_graceful_exit(&self.character.manifest);
             }
             WindowEvent::Moved(pos) => {
+                if self.drag_active && self.backend.as_ref().is_some_and(|backend| backend.overlay.supports_direct_drag()) {
+                    return;
+                }
                 self.last_outer_pos = (pos.x, pos.y);
                 if self.drag_active {
                     self.model.pos_x = pos.x as f32;
@@ -982,18 +1002,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
                         if direct_drag {
-                            if let Some(backend) = self.backend.as_mut() {
-                                let dx = self.cursor_local.0 - self.drag_start_local.0;
-                                let dy = self.cursor_local.1 - self.drag_start_local.1;
-                                self.model.pos_x += dx;
-                                self.model.pos_y += dy;
-                                let nx = self.model.pos_x.round() as i32;
-                                let ny = self.model.pos_y.round() as i32;
-                                if (nx, ny) != self.last_outer_pos {
-                                    backend.overlay.set_position(nx, ny);
-                                    self.last_outer_pos = (nx, ny);
-                                }
-                            }
+                            self.direct_drag_delta = Some((
+                                self.cursor_local.0 - self.drag_start_local.0,
+                                self.cursor_local.1 - self.drag_start_local.1,
+                            ));
                         } else if let Some(win) = &self.window {
                             let _ = win.drag_window();
                         }
@@ -1002,23 +1014,11 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         }
                     }
                 } else if self.left_down && self.drag_active {
-                    if let Some(backend) = self.backend.as_mut() {
-                        if backend.overlay.supports_direct_drag() {
-                            let dx = self.cursor_local.0 - self.drag_start_local.0;
-                            let dy = self.cursor_local.1 - self.drag_start_local.1;
-                            if dx.abs() > 0.25 || dy.abs() > 0.25 {
-                                self.model.pos_x += dx;
-                                self.model.pos_y += dy;
-                                self.model.drag_vel_x =
-                                    self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
-                                let nx = self.model.pos_x.round() as i32;
-                                let ny = self.model.pos_y.round() as i32;
-                                if (nx, ny) != self.last_outer_pos {
-                                    backend.overlay.set_position(nx, ny);
-                                    self.last_outer_pos = (nx, ny);
-                                }
-                            }
-                        }
+                    if self.backend.as_ref().is_some_and(|backend| backend.overlay.supports_direct_drag()) {
+                        self.direct_drag_delta = Some((
+                            self.cursor_local.0 - self.drag_start_local.0,
+                            self.cursor_local.1 - self.drag_start_local.1,
+                        ));
                     }
                 } else if !self.left_down {
                     let area = self.current_work_area();
@@ -1075,7 +1075,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             .as_ref()
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
-                        if !direct_drag {
+                        if direct_drag {
+                            self.apply_direct_drag(area);
+                        } else {
                             if let Some(win) = &self.window {
                                 if let Ok(pos) = win.outer_position() {
                                     self.model.pos_x = pos.x as f32;
@@ -1340,6 +1342,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             }
 
             let area = self.current_work_area();
+            if self.drag_active {
+                self.apply_direct_drag(area);
+            }
             let act = self.activity.get_status();
             self.model
                 .tick(dt, area, &act, &self.character.manifest);

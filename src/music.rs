@@ -68,6 +68,7 @@ pub struct ActivityStatus {
     pub foreground_app: String,
     pub foreground_title: String,
     pub sessions_found: u32,
+    pub music_track: Option<MediaSessionSnapshot>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -80,6 +81,7 @@ pub struct MediaSessionSnapshot {
 
 const DEDICATED_MUSIC_APPS: &[&str] = &[
     "ytm-rs",
+    "ytm_rs",
     "spotify",
     "applemusic",
     "itunes",
@@ -450,6 +452,12 @@ impl WindowsActivityDetector {
                     } else {
                         String::new()
                     };
+                    let music_track = playing_sessions.iter().find(|session| {
+                            !session.title.trim().is_empty() && (
+                                DEDICATED_MUSIC_APPS.iter().any(|app| session.source.to_lowercase().contains(app))
+                                || (raw_kind == ActivityKind::Music && session.source == source && session.title == title)
+                            )
+                        }).cloned();
                     let next = ActivityStatus {
                         kind: effective_kind,
                         is_playing: is_music,
@@ -473,6 +481,7 @@ impl WindowsActivityDetector {
                         game_name: effective_game,
                         foreground_app: fg_app,
                         foreground_title: fg_title,
+                        music_track,
                         sessions_found,
                     };
 
@@ -1217,7 +1226,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
             "-a",
             "metadata",
             "--format",
-            "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}",
+            "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}\t{{album}}",
         ])
         .output()
     {
@@ -1236,7 +1245,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
                     source: parts[1].to_string(),
                     title: parts.get(2).copied().unwrap_or_default().to_string(),
                     artist: parts.get(3).copied().unwrap_or_default().to_string(),
-                    album: String::new(),
+                    album: parts.get(4).copied().unwrap_or_default().to_string(),
                 });
             }
         }

@@ -997,10 +997,27 @@ impl Performance {
                                     tr("Destino potencialmente remoto")
                                 };
                                 muted(ui, &p, format!("{destination} · {host} · {}", provider.effective_model()));
-                                muted(ui, &p, if provider.allows_images() {
-                                    tr("Visión verificada")
-                                } else {
-                                    tr("Visión sin verificar")
+                                ui.horizontal_wrapped(|ui| {
+                                    let (text_icon, text_status) = match self.llm_statuses.get(&pid)
+                                        .filter(|(checked, _, _)| *checked == target)
+                                        .map(|(_, state, _)| *state)
+                                    {
+                                        Some(ProviderProbeState::Connected) => ("✓", tr("Texto verificado")),
+                                        Some(ProviderProbeState::Error) => ("×", tr("Falló la prueba de texto")),
+                                        _ if provider.allows_images() => ("✓", tr("Texto verificado")),
+                                        _ => ("○", tr("Texto sin verificar")),
+                                    };
+                                    muted(ui, &p, format!("{text_icon} {text_status}"));
+                                    let (image_icon, image_status) = if provider.allows_images() {
+                                        ("✓", tr("Visión verificada"))
+                                    } else if self.llm_statuses.get(&pid).is_some_and(|(checked, state, _)| {
+                                        *checked == target && *state == ProviderProbeState::Connected
+                                    }) {
+                                        ("×", tr("No pasó la prueba de imágenes"))
+                                    } else {
+                                        ("○", tr("Visión sin verificar"))
+                                    };
+                                    muted(ui, &p, format!("{image_icon} {image_status}"));
                                 });
 
                                 if kind != AiProviderKind::Ollama {
@@ -1203,7 +1220,7 @@ impl Performance {
                 );
                 ui.add_space(6.0);
                 ui.add(egui::Slider::new(&mut self.llm_draft.comment_interval_secs, 30..=600)
-                    .text(tr("Intervalo mínimo entre comentarios (s)")));
+                    .text(tr("Intervalo de comentarios de actividad (s)")));
                 ui.checkbox(
                     &mut self.llm_draft.dynamic_bubbles,
                     tr("Usar IA al interactuar y permitir comentarios de actividad"),
@@ -1218,6 +1235,20 @@ impl Performance {
                     &mut self.llm_draft.learn_from_user,
                     tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
                 );
+                ui.add_space(8.0);
+                section(ui, tr("Memoria del usuario"));
+                muted(ui, &p, tr("Los recuerdos se guardan en este PC. El modelo activo recibe un resumen para personalizar las respuestas."));
+                ui.checkbox(
+                    &mut self.llm_draft.learn_from_activity,
+                    tr("Aprender de los juegos, artistas y sesiones nocturnas"),
+                );
+                let label = ui.label(tr("Lo que quieres que el chibi recuerde de ti"));
+                ui.add(egui::TextEdit::multiline(&mut self.llm_draft.user_profile)
+                    .hint_text(tr("Ej.: Me gustan los roguelikes, suelo jugar Hades y escucho jazz."))
+                    .char_limit(600)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY))
+                    .labelled_by(label.id);
                 ui.horizontal_wrapped(|ui| {
                     let mut screen_on = self.llm_draft.screen_awareness;
                     if ui
@@ -1279,8 +1310,11 @@ impl Performance {
                         }
                     }
                 }
-                if ui.button(tr("Borrar memoria local")).clicked() {
+                if self.ai_character && ui.button(tr("Borrar memoria local")).clicked() {
                     UserMemory::clear_file();
+                    if cx.update_settings(|s| s.llm.user_profile.clear()) {
+                        self.llm_draft.user_profile.clear();
+                    }
                     cx.toast(tr("Memoria local de IA borrada"));
                 }
             });

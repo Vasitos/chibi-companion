@@ -7,9 +7,10 @@ title = "Tu chibi opina"
 highlights = [
   "En Windows y Linux con X11, tu chibi puede comentar imágenes de la ventana del juego si lo autorizas. En Wayland y macOS sigue disponible la IA de texto.",
   "Filtra y elige modelos desde un solo campo en Proveedores. Gemini puede completar la prueba de visión y comentar capturas si lo activas.",
-  "Activa los comentarios musicales para que tu chibi hable de la canción y su artista cuando cambie la pista.",
-  "Haz clic derecho y elige «¿Qué opinas?» en Windows o Linux.",
-  "En Personaje, activa por separado la música, los comentarios de juego y las capturas. Configura tus modelos en Proveedores."
+  "Chibi reacciona a los cambios de canción aunque estés jugando y espera a que se libere la burbuja.",
+  "La memoria local puede aprender qué juegos y artistas frecuentas y usar los gustos que le indiques.",
+  "Proveedores muestra por separado si el modelo pasó las pruebas de texto e imagen.",
+  "En Linux, el chibi se mantiene visible al arrastrarlo cerca de los bordes."
 ]
 
 [en]
@@ -17,9 +18,10 @@ title = "Hear what your chibi thinks"
 highlights = [
   "On Windows and Linux with X11, you can let your chibi comment on images of your game window. Text AI remains available on Wayland and macOS.",
   "Filter and select models in one field in Providers. Gemini can complete the vision test and comment on screenshots when enabled.",
-  "Turn on music comments for a reaction to the song and artist when the track changes.",
-  "Right-click and choose “What do you think?” on Windows or Linux.",
-  "In Character, turn music, game comments and screenshots on or off independently. Set up your models in Providers."
+  "Chibi reacts to track changes while you play and waits for any current bubble to finish.",
+  "Local memory can learn which games and artists you spend time with and use the preferences you enter.",
+  "Providers shows which text and image tests your model passed.",
+  "On Linux, Chibi stays visible when dragged near screen edges."
 ]
 
 [ja]
@@ -27,7 +29,8 @@ title = "ちびの感想を聞いてみよう"
 highlights = [
   "Windows と Linux の X11 では、許可するとちびがゲームウィンドウの画像にコメントします。Wayland と macOS でもテキスト AI を利用できます。",
   "「プロバイダー」の一つの欄でモデルを絞り込んで選べます。Gemini の画像対応テストに成功すると、有効化したゲーム画面にコメントできます。",
-  "音楽コメントを有効にすると、曲が変わったときにちびが曲やアーティストについて話します。",
-  "Windows と Linux で右クリックして「どう思う？」を選べます。",
-  "「キャラクター」で音楽、ゲームへのコメント、ゲーム画面の撮影を個別に切り替えられます。モデルは「プロバイダー」で設定できます。"
+  "ゲーム中でも曲が変わると、表示中の吹き出しが消えてから、ちびがコメントします。",
+  "ローカルの記憶に、よく遊ぶゲームや聴くアーティスト、入力した好みを残せます。",
+  "「プロバイダー」でモデルのテキストと画像のテスト結果を個別に確認できます。",
+  "Linux で画面の端までドラッグしても、ちびが見える位置に留まります。"
 ]
