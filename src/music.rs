@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use windows::core::PWSTR;
 #[cfg(target_os = "windows")]
+use windows::Media::MediaPlaybackType;
+#[cfg(target_os = "windows")]
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -77,6 +79,8 @@ pub struct MediaSessionSnapshot {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// Media type reported by the OS or inferred from the MPRIS resource type.
+    pub media_kind: ActivityKind,
 }
 
 const DEDICATED_MUSIC_APPS: &[&str] = &[
@@ -99,10 +103,70 @@ const DEDICATED_MUSIC_APPS: &[&str] = &[
     "winamp",
     "musicbee",
     "music.ui",
+    "zunemusic",
+    "wmplayer",
+    "mediamonkey",
+    "dopamine",
+    "audacious",
+    "rhythmbox",
+    "elisa",
+    "lollypop",
+    "amberol",
+    "gnomemusic",
+    "gnome.music",
+    "quodlibet",
+    "amarok",
+    "cmus",
+    "mopidy",
+    "mpd",
+    "tauon",
+    "netease",
+    "tidal-hifi",
     "clementine",
     "strawberry",
     "qobuz",
 ];
+
+fn is_music_app(source: &str) -> bool {
+    DEDICATED_MUSIC_APPS.iter().any(|name| source.contains(name))
+        || source.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "aeri")
+}
+
+#[derive(Default)]
+struct MusicSessionSelector {
+    last_titles: std::collections::HashMap<String, (String, String)>,
+    selected: Option<String>,
+}
+
+impl MusicSessionSelector {
+    fn select<'a>(
+        &mut self,
+        sessions: &'a [MediaSessionSnapshot],
+        source: &str,
+        title: &str,
+        detected_music: bool,
+    ) -> Option<&'a MediaSessionSnapshot> {
+        let candidates: Vec<_> = sessions.iter().filter(|session| {
+            !session.title.trim().is_empty() && session.media_kind != ActivityKind::Watching
+                && (session.media_kind == ActivityKind::Music
+                    || is_music_app(&session.source.to_ascii_lowercase())
+                    || (detected_music && session.source == source && session.title == title))
+        }).collect();
+        let changed = candidates.iter().find(|session| {
+            self.last_titles.get(&session.source).is_none_or(|(title, artist)| {
+                *title != session.title || *artist != session.artist
+            })
+        }).copied();
+        let picked = changed.or_else(|| candidates.iter().find(|session| {
+            self.selected.as_deref() == Some(session.source.as_str())
+        }).copied()).or_else(|| candidates.first().copied());
+        self.last_titles = candidates.into_iter().map(|session| {
+            (session.source.clone(), (session.title.clone(), session.artist.clone()))
+        }).collect();
+        self.selected = picked.map(|session| session.source.clone());
+        picked
+    }
+}
 
 const BROWSER_IDENTIFIERS: &[&str] = &[
     "chrome", "msedge", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "zen",
@@ -390,8 +454,14 @@ impl WindowsActivityDetector {
                 let mut last_media_kind: ActivityKind = ActivityKind::None;
                 let mut last_media_ts: Option<Instant> = None;
                 let mut steam_cache = SteamGameCache::default();
+                let mut music_selector = MusicSessionSelector::default();
+                #[cfg(target_os = "linux")]
+                let mut media = mpris::Monitor::default();
 
                 while !wake_bg.0.lock().map(|g| *g).unwrap_or(true) {
+                    #[cfg(target_os = "linux")]
+                    let (playing_sessions, sessions_found) = media.poll();
+                    #[cfg(not(target_os = "linux"))]
                     let (playing_sessions, sessions_found) = probe_media_sessions();
                     let peak = probe_audio_peak();
                     let (fg_app, fg_path, fg_title) = probe_foreground_window();
@@ -452,12 +522,17 @@ impl WindowsActivityDetector {
                     } else {
                         String::new()
                     };
-                    let music_track = playing_sessions.iter().find(|session| {
-                            !session.title.trim().is_empty() && (
-                                DEDICATED_MUSIC_APPS.iter().any(|app| session.source.to_lowercase().contains(app))
-                                || (raw_kind == ActivityKind::Music && session.source == source && session.title == title)
-                            )
-                        }).cloned();
+                    let classified_music = if raw_kind == ActivityKind::Gaming {
+                        // Reuse the media rules so a background browser music session remains
+                        // eligible even when the foreground activity is a game.
+                        classify_non_gaming_activity(&playing_sessions, 0.0, "", "", false, "", "")
+                    } else {
+                        (raw_kind, source.clone(), title.clone())
+                    };
+                    let music_track = music_selector.select(
+                        &playing_sessions, &classified_music.1, &classified_music.2,
+                        classified_music.0 == ActivityKind::Music,
+                    ).cloned();
                     let next = ActivityStatus {
                         kind: effective_kind,
                         is_playing: is_music,
@@ -927,7 +1002,7 @@ fn classify_non_gaming_activity(
 ) -> (ActivityKind, String, String) {
 
     let is_whatsapp_fg = fg_app_l.contains("whatsapp") || fg_title_l.contains("whatsapp");
-    let is_dedicated_music_fg = DEDICATED_MUSIC_APPS.iter().any(|k| fg_app_l.contains(k));
+    let is_dedicated_music_fg = is_music_app(fg_app_l);
 
     // 1. Inspect active GSMTC media sessions FIRST (fixes Spotify + WhatsApp chat,
     //    Spotify Web in Chrome/Edge, Spotify PWA, and background browser video tabs!).
@@ -943,13 +1018,15 @@ fn classify_non_gaming_activity(
         let album_l = s.album.to_lowercase();
 
         // Dedicated music apps (Spotify Desktop/Store, ytm-rs, Apple Music, Tidal, etc.) -> ALWAYS Music
-        if DEDICATED_MUSIC_APPS.iter().any(|k| src_l.contains(k)) {
+        if s.media_kind == ActivityKind::Music
+            || (s.media_kind != ActivityKind::Watching && is_music_app(&src_l))
+        {
             dedicated_music_candidate = Some((s.source.clone(), s.title.clone()));
             continue;
         }
 
         // Dedicated video/chat apps (WhatsApp, Netflix, VLC, Crunchyroll, etc.) -> ALWAYS Watching
-        if DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| src_l.contains(k)) {
+        if s.media_kind == ActivityKind::Watching || DEDICATED_VIDEO_OR_CHAT_APPS.iter().any(|k| src_l.contains(k)) {
             dedicated_video_candidate = Some((s.source.clone(), s.title.clone()));
             continue;
         }
@@ -1121,11 +1198,15 @@ fn read_playing_session(
         .SourceAppUserModelId()
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let mut media_kind = info.PlaybackType().ok().and_then(|value| value.Value().ok());
     let (title, artist, album) = session
         .TryGetMediaPropertiesAsync()
         .ok()
         .and_then(|op| op.get().ok())
         .map(|props| {
+            if media_kind.is_none_or(|kind| kind == MediaPlaybackType::Unknown) {
+                media_kind = props.PlaybackType().ok().and_then(|value| value.Value().ok());
+            }
             let t = props.Title().map(|s| s.to_string()).unwrap_or_default();
             let a = props.Artist().map(|s| s.to_string()).unwrap_or_default();
             let al = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
@@ -1138,6 +1219,11 @@ fn read_playing_session(
         title,
         artist,
         album,
+        media_kind: match media_kind {
+            Some(MediaPlaybackType::Music) => ActivityKind::Music,
+            Some(MediaPlaybackType::Video | MediaPlaybackType::Image) => ActivityKind::Watching,
+            _ => ActivityKind::None,
+        },
     })
 }
 
@@ -1220,38 +1306,7 @@ fn probe_audio_peak() -> f32 {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
-    let out = match std::process::Command::new("playerctl")
-        .args([
-            "-a",
-            "metadata",
-            "--format",
-            "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}\t{{album}}",
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => return (Vec::new(), 0),
-    };
-
-    let mut sessions = Vec::new();
-    let mut total = 0u32;
-    for line in out.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() >= 2 {
-            total += 1;
-            if parts[0].eq_ignore_ascii_case("Playing") {
-                sessions.push(MediaSessionSnapshot {
-                    source: parts[1].to_string(),
-                    title: parts.get(2).copied().unwrap_or_default().to_string(),
-                    artist: parts.get(3).copied().unwrap_or_default().to_string(),
-                    album: parts.get(4).copied().unwrap_or_default().to_string(),
-                });
-            }
-        }
-    }
-    (sessions, total)
-}
+mod mpris;
 
 #[cfg(target_os = "linux")]
 fn probe_foreground_window() -> (String, String, String) {
@@ -1312,6 +1367,7 @@ fn probe_media_sessions() -> (Vec<MediaSessionSnapshot>, u32) {
                         title: split.next().unwrap_or_default().to_string(),
                         artist: split.next().unwrap_or_default().to_string(),
                         album: String::new(),
+                        media_kind: ActivityKind::Music,
                     });
                 }
             }
@@ -1376,12 +1432,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_music_and_video_types_override_app_name_guesses() {
+        for (source, media_kind) in [
+            ("Aeri.exe", ActivityKind::None),
+            ("org.gnome.Music", ActivityKind::None),
+            ("WMPlayer.exe", ActivityKind::None),
+            ("SomePlayer!App", ActivityKind::Music),
+            ("vlc", ActivityKind::Music),
+            ("Microsoft.ZuneMusic!App", ActivityKind::Watching),
+        ] {
+            let session = MediaSessionSnapshot {
+                source: source.into(),
+                title: "Test media".into(),
+                media_kind,
+                ..Default::default()
+            };
+            let expected = if media_kind == ActivityKind::None { ActivityKind::Music } else { media_kind };
+            assert_eq!(classify_activity(&[session], 0.0, "", "").0, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn music_selection_follows_the_player_that_changed_tracks() {
+        let mut selector = MusicSessionSelector::default();
+        let mut sessions = [
+            MediaSessionSnapshot { source: "Aeri.exe".into(), title: "First".into(), ..Default::default() },
+            MediaSessionSnapshot { source: "Spotify".into(), title: "Second".into(), ..Default::default() },
+        ];
+        assert_eq!(selector.select(&sessions, "", "", false).unwrap().source, "Aeri.exe");
+        sessions[1].title = "Changed".into();
+        assert_eq!(selector.select(&sessions, "", "", false).unwrap().source, "Spotify");
+        assert_eq!(selector.select(&sessions, "", "", false).unwrap().title, "Changed");
+    }
+
+    #[test]
     fn chrome_series_triggers_watching_not_music() {
         let sessions = vec![MediaSessionSnapshot {
             source: "Chrome".into(),
             title: "E1 - La reencarnación".into(),
             artist: "Dead Mount Death Play".into(),
             album: String::new(),
+            ..Default::default()
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.2, "chrome.exe", "AnimeFLV - Chrome");
         assert_eq!(kind, ActivityKind::Watching);
@@ -1394,6 +1485,7 @@ mod tests {
             title: "WhatsApp".into(),
             artist: "".into(),
             album: String::new(),
+            ..Default::default()
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.15, "chrome.exe", "WhatsApp - Chrome");
         assert_eq!(kind, ActivityKind::Watching);
@@ -1409,6 +1501,7 @@ mod tests {
             title: "The Weekend".into(),
             artist: "Michael Gray".into(),
             album: String::new(),
+            ..Default::default()
         }];
         let (kind, _, _) = classify_activity(&sessions, 0.3, "code.exe", "main.rs - VS Code");
         assert_eq!(kind, ActivityKind::Music);
@@ -1422,6 +1515,7 @@ mod tests {
             title: "Blinding Lights".into(),
             artist: "The Weeknd".into(),
             album: "After Hours".into(),
+            ..Default::default()
         }];
         let (k1, _, _) = classify_activity(&spotify_desktop, 0.25, "WhatsApp.exe", "WhatsApp");
         assert_eq!(k1, ActivityKind::Music);
@@ -1433,12 +1527,14 @@ mod tests {
                 title: "Starboy".into(),
                 artist: "The Weeknd".into(),
                 album: "Starboy".into(),
+            ..Default::default()
             },
             MediaSessionSnapshot {
                 source: "Chrome".into(),
                 title: "Some background video".into(),
                 artist: "".into(),
                 album: "".into(),
+            ..Default::default()
             },
         ];
         let (k2, _, _) = classify_activity(&spotify_plus_bg_tab, 0.22, "Code.exe", "main.rs - VS Code");
@@ -1450,6 +1546,7 @@ mod tests {
             title: "Bohemian Rhapsody".into(),
             artist: "Queen".into(),
             album: "A Night At The Opera".into(),
+            ..Default::default()
         }];
         let (k3, _, _) = classify_activity(
             &spotify_web,

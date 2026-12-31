@@ -88,6 +88,7 @@ memmap2 = "0.9"
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", default-features = false, features = ["composite"] }
+zbus = "5"
 
 [dev-dependencies]
 gif = "0.13"

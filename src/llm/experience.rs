@@ -785,6 +785,72 @@ mod tests {
     use super::*;
     use crate::state::StudyTimerMode;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "uses live Gemini and the current local MPRIS track"]
+    fn live_gemini_music_and_game_bubbles() {
+        use crate::music::WindowsActivityDetector;
+        let provider = AiProviderConfig {
+            kind: AiProviderKind::Gemini,
+            endpoint_url: DEFAULT_GEMINI_ENDPOINT.into(),
+            model: std::env::var("GEMINI_TEST_MODEL").unwrap_or_default(),
+            api_key: std::env::var("GEMINI_API_KEY").expect("Set GEMINI_API_KEY"),
+            ..Default::default()
+        };
+        let area = WorkArea { left: 0, top: 0, right: 1280, bottom: 720 };
+        let character = crate::character::fallback_builtin_character();
+        let mut model = CompanionModel::new(Default::default(), area, &character.manifest);
+        model.state = CompanionState::Idle;
+        model.visual_opacity = 1.0;
+        model.settings.show_bubbles = true;
+        model.settings.auto_activity = true;
+        model.settings.llm = LlmConfig {
+            enabled: true,
+            game_comments: true,
+            music_comments: true,
+            learn_from_user: false,
+            proactive_comments: false,
+            providers: vec![provider],
+            ..Default::default()
+        };
+
+        let detector = WindowsActivityDetector::start(Duration::from_millis(300), Duration::ZERO);
+        let mut client = LlmCompanionClient::new();
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(40);
+        while model.bubble_timer == 0.0 && Instant::now() < deadline {
+            let current = detector.get_status();
+            client.tick(&mut model, &character, &current, area);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(model.bubble_timer > 0.0, "No reaction to the current MPRIS track");
+        assert!(!model.bubble_text.is_empty());
+        assert_ne!(model.bubble_text, tr("IA no disponible. Revisa Proveedores en Studio."));
+        println!("Live Gemini music bubble from Linux MPRIS: passed");
+
+        let mut activity = detector.get_status();
+        let detected_game = activity.kind == ActivityKind::Gaming && !activity.game_name.is_empty();
+        if !detected_game {
+            activity = ActivityStatus {
+                kind: ActivityKind::Gaming,
+                game_name: "Hades".into(),
+                ..Default::default()
+            };
+        }
+        model.bubble_timer = 0.0;
+        model.settings.llm.music_comments = false;
+        let mut client = LlmCompanionClient::new();
+        let deadline = Instant::now() + Duration::from_secs(35);
+        while model.bubble_timer == 0.0 && Instant::now() < deadline {
+            client.tick(&mut model, &character, &activity, area);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(model.bubble_timer > 0.0, "No reaction to game activity");
+        assert!(!model.bubble_text.is_empty());
+        assert_ne!(model.bubble_text, tr("IA no disponible. Revisa Proveedores en Studio."));
+        println!("Live Gemini game bubble ({}): passed", if detected_game { "real game" } else { "controlled game event" });
+    }
+
     #[test]
     fn music_reaction_can_follow_a_track_while_gaming() {
         let now = Instant::now();
