@@ -437,14 +437,8 @@ impl WindowsActivityDetector {
                             .iter()
                             .find(|s| {
                                 !s.artist.trim().is_empty()
-                                    && ((s.title.eq_ignore_ascii_case(&title)
-                                        && !title.trim().is_empty())
-                                        || s.source.eq_ignore_ascii_case(&source))
-                            })
-                            .or_else(|| {
-                                playing_sessions
-                                    .iter()
-                                    .find(|s| !s.artist.trim().is_empty())
+                                    && s.title.eq_ignore_ascii_case(&title)
+                                    && s.source.eq_ignore_ascii_case(&source)
                             })
                             .map(|s| s.artist.trim().to_string())
                             .unwrap_or_default()
@@ -469,7 +463,12 @@ impl WindowsActivityDetector {
                             peak
                         },
                         source,
-                        title,
+                        // The stop grace preserves the dance, never unrelated window metadata.
+                        title: if is_music && raw_kind != ActivityKind::Music {
+                            String::new()
+                        } else {
+                            title
+                        },
                         artist,
                         game_name: effective_game,
                         foreground_app: fg_app,

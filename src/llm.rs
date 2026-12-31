@@ -19,7 +19,9 @@
 //!   on this PC and clearable in one click.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+mod experience;
+pub use experience::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,7 +46,7 @@ pub const AI_WEB_GUIDE_URL: &str = "https://vasitos.github.io/chibi-companion/do
 const USER_AGENT: &str = "ChibiCompanion/3.23 (Optional-LLM)";
 const MAX_RESPONSE_BYTES: usize = 768 * 1024;
 const TIMEOUT_MS: i32 = 14_000;
-const AUTO_COOLDOWN: Duration = Duration::from_secs(28);
+
 const QUOTA_COOLDOWN: Duration = Duration::from_secs(180);
 const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(45);
 const MAX_MEMORY_FACTS: usize = 12;
@@ -84,6 +86,8 @@ pub struct AiProviderConfig {
     pub api_key: String,
     /// Built-in default provider slots cannot be deleted (only disabled/reordered).
     pub builtin: bool,
+    /// Explicit permission to send game frames to this model.
+    pub vision: bool,
 }
 
 impl Default for AiProviderConfig {
@@ -97,6 +101,7 @@ impl Default for AiProviderConfig {
             model: DEFAULT_POLLINATIONS_MODEL.to_string(),
             api_key: String::new(),
             builtin: false,
+            vision: false,
         }
     }
 }
@@ -149,6 +154,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             model: DEFAULT_POLLINATIONS_MODEL.to_string(),
             api_key: String::new(),
             builtin: true,
+            vision: false,
         },
         AiProviderConfig {
             id: "openrouter".to_string(),
@@ -159,6 +165,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             model: DEFAULT_OPENROUTER_MODEL.to_string(),
             api_key: String::new(),
             builtin: true,
+            vision: false,
         },
         AiProviderConfig {
             id: "gemini".to_string(),
@@ -169,6 +176,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             model: DEFAULT_GEMINI_MODEL.to_string(),
             api_key: String::new(),
             builtin: true,
+            vision: false,
         },
         AiProviderConfig {
             id: "ollama".to_string(),
@@ -179,6 +187,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             model: DEFAULT_OLLAMA_MODEL.to_string(),
             api_key: String::new(),
             builtin: true,
+            vision: false,
         },
     ]
 }
@@ -210,6 +219,10 @@ pub struct LlmConfig {
     pub screen_disclaimer_accepted: bool,
     /// Allow gentle proactive AI comments when your activity or screen context changes meaningfully.
     pub proactive_comments: bool,
+    pub music_comments: bool,
+    pub comment_interval_secs: u64,
+    pub visual_games: bool,
+    pub excluded_games: Vec<String>,
 }
 
 impl Default for LlmConfig {
@@ -226,6 +239,10 @@ impl Default for LlmConfig {
             screen_awareness: false,
             screen_disclaimer_accepted: false,
             proactive_comments: true,
+            music_comments: false,
+            comment_interval_secs: 120,
+            visual_games: false,
+            excluded_games: Vec::new(),
         }
     }
 }
@@ -294,6 +311,7 @@ impl LlmConfig {
                         },
                         api_key: legacy_key,
                         builtin: false,
+                        vision: false,
                     },
                 );
             }
@@ -323,6 +341,7 @@ impl LlmConfig {
             model: "gpt-4o-mini".to_string(),
             api_key: String::new(),
             builtin: false,
+            vision: false,
         });
         id
     }
@@ -905,7 +924,11 @@ fn call_provider_chat(
     system_prompt: &str,
     history: &[MemoryTurn],
     user_prompt: &str,
+    image: Option<&str>,
 ) -> Result<String, CallFailure> {
+    if image.is_some() && !provider.vision {
+        return Err(CallFailure::Unconfigured);
+    }
     if !provider.is_configured() {
         return Err(CallFailure::Unconfigured);
     }
@@ -939,6 +962,11 @@ fn call_provider_chat(
                 "role": "user",
                 "parts": [{ "text": user_prompt }]
             }));
+            if let Some(data) = image {
+                contents.last_mut().unwrap()["parts"][1] = serde_json::json!({
+                    "inline_data": {"mime_type": "image/jpeg", "data": data}
+                });
+            }
             let body = serde_json::json!({
                 "systemInstruction": { "parts": [{ "text": system_prompt }] },
                 "contents": contents,
@@ -983,12 +1011,15 @@ fn call_provider_chat(
                 role: "user",
                 content: user_prompt.to_string(),
             });
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "model": model,
                 "messages": messages,
                 "stream": false
-            })
-            .to_string();
+            });
+            if let Some(data) = image {
+                body["messages"][messages.len() - 1]["images"] = serde_json::json!([data]);
+            }
+            let body = body.to_string();
             let (status, raw) =
                 post_json(&url, None, USER_AGENT, &body, MAX_RESPONSE_BYTES, TIMEOUT_MS)
                     .map_err(CallFailure::Other)?;
@@ -1039,7 +1070,17 @@ fn call_provider_chat(
                 messages,
                 max_tokens,
             };
-            let body = serde_json::to_string(&req).map_err(|e| CallFailure::Other(e.to_string()))?;
+            let body = if let Some(data) = image {
+                let mut payload = serde_json::to_value(&req)
+                    .map_err(|e| CallFailure::Other(e.to_string()))?;
+                payload["messages"][req.messages.len() - 1]["content"] = serde_json::json!([
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{data}")}}
+                ]);
+                payload.to_string()
+            } else {
+                serde_json::to_string(&req).map_err(|e| CallFailure::Other(e.to_string()))?
+            };
             let (status, raw) = post_json(
                 &endpoint,
                 (!provider.api_key.trim().is_empty()).then_some(provider.api_key.as_str()),
@@ -1160,6 +1201,7 @@ pub fn probe_provider_entry(provider: &AiProviderConfig) -> LlmProbeResult {
         &sys,
         &[],
         "Say a tiny cheerful 5-word hello confirming the connection works.",
+        None,
     ) {
         Ok(raw) => {
             let (reply, _) = split_reply_and_memory(&raw);
@@ -1211,20 +1253,9 @@ where
         return Err(tr("No hay proveedores de IA configurados y activos.").to_string());
     }
 
-    // Try ready (non-cooled) providers first; if all are in cooldown, still attempt them in order.
-    let mut ordered: Vec<&AiProviderConfig> = candidates
-        .iter()
-        .copied()
-        .filter(|p| !cooldowns.contains_key(&p.id))
-        .collect();
-    for p in candidates {
-        if !ordered.iter().any(|x| x.id == p.id) {
-            ordered.push(p);
-        }
-    }
-
     let mut last_err = tr("No se pudo conectar con ningún proveedor IA.").to_string();
-    for provider in ordered {
+    for provider in candidates {
+        if cooldowns.contains_key(&provider.id) { continue; }
         match invoke(provider) {
             Ok(text) if !text.trim().is_empty() => {
                 cooldowns.remove(&provider.id);
@@ -1246,228 +1277,6 @@ where
         }
     }
     Err(last_err)
-}
-
-/// Non-blocking companion-side multi-provider LLM bridge with automatic failover & cooldowns.
-/// Spawns ZERO background threads when `enabled == false`.
-pub struct LlmCompanionClient {
-    inbox: Arc<Mutex<VecDeque<LlmReply>>>,
-    in_flight: Arc<Mutex<bool>>,
-    cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
-    last_auto_request: Option<Instant>,
-    last_context_sig: String,
-    last_context_comment: Option<Instant>,
-}
-
-impl Default for LlmCompanionClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl LlmCompanionClient {
-    pub fn new() -> Self {
-        Self {
-            inbox: Arc::new(Mutex::new(VecDeque::new())),
-            in_flight: Arc::new(Mutex::new(false)),
-            cooldowns: Arc::new(Mutex::new(HashMap::new())),
-            last_auto_request: None,
-            last_context_sig: String::new(),
-            last_context_comment: None,
-        }
-    }
-
-    pub fn pop_reply(&self) -> Option<LlmReply> {
-        self.inbox.lock().ok()?.pop_front()
-    }
-
-    pub fn request_reactive_bubble(
-        &mut self,
-        cfg: &LlmConfig,
-        manifest: &CharacterManifest,
-        activity_label: &str,
-        event_hint: &str,
-    ) {
-        self.request_reactive_bubble_with_context(cfg, manifest, activity_label, None, event_hint);
-    }
-
-    pub fn request_reactive_bubble_with_context(
-        &mut self,
-        cfg: &LlmConfig,
-        manifest: &CharacterManifest,
-        activity_label: &str,
-        screen_ctx: Option<String>,
-        event_hint: &str,
-    ) {
-        if !cfg.enabled || !cfg.dynamic_bubbles {
-            return;
-        }
-        if let Some(last) = self.last_auto_request {
-            if last.elapsed() < AUTO_COOLDOWN {
-                return;
-            }
-        }
-        if !self.try_begin_flight() {
-            return;
-        }
-        self.last_auto_request = Some(Instant::now());
-        self.spawn_request(
-            cfg.normalized(),
-            manifest.clone(),
-            activity_label.to_string(),
-            screen_ctx,
-            format!("React naturally in character to this moment: {event_hint}."),
-            false,
-        );
-    }
-
-    /// Gently comments when the user's activity, song, game, or (if opted-in) sanitized active
-    /// window context changes meaningfully. Cooldown scales with `chattiness` (120–240s).
-    pub fn maybe_comment_on_context(
-        &mut self,
-        cfg: &LlmConfig,
-        manifest: &CharacterManifest,
-        activity_label: &str,
-        screen_ctx: Option<String>,
-        chattiness: u8,
-    ) {
-        if !cfg.enabled || !cfg.dynamic_bubbles || !cfg.proactive_comments {
-            return;
-        }
-        let sig = match &screen_ctx {
-            Some(ctx) if cfg.screen_awareness && cfg.screen_disclaimer_accepted => {
-                format!("{activity_label}|{ctx}")
-            }
-            _ => activity_label.to_string(),
-        };
-        if sig.trim().is_empty() || sig == "Disponible" || sig == self.last_context_sig {
-            return;
-        }
-        // Cooldown: chatty (100) -> 110s, balanced (50) -> 175s, quiet (0) -> 240s
-        let cd_secs = (240.0 - (chattiness.min(100) as f32) * 1.3).clamp(110.0, 240.0) as u64;
-        if let Some(last) = self.last_context_comment {
-            if last.elapsed() < Duration::from_secs(cd_secs) {
-                return;
-            }
-        }
-        if !self.try_begin_flight() {
-            return;
-        }
-        self.last_context_sig = sig;
-        self.last_context_comment = Some(Instant::now());
-        self.last_auto_request = Some(Instant::now());
-        self.spawn_request(
-            cfg.normalized(),
-            manifest.clone(),
-            activity_label.to_string(),
-            screen_ctx,
-            "Make a brief, charming, in-character remark about what the user is currently doing or viewing on screen.".to_string(),
-            false,
-        );
-    }
-
-    pub fn send_user_chat(
-        &mut self,
-        cfg: &LlmConfig,
-        manifest: &CharacterManifest,
-        activity_label: &str,
-        user_message: &str,
-    ) -> bool {
-        if !cfg.enabled {
-            return false;
-        }
-        let clean = clean_line(user_message, 240);
-        if clean.is_empty() || !self.try_begin_flight() {
-            return false;
-        }
-        self.spawn_request(
-            cfg.normalized(),
-            manifest.clone(),
-            activity_label.to_string(),
-            None,
-            clean,
-            true,
-        );
-        true
-    }
-
-    fn try_begin_flight(&self) -> bool {
-        let Ok(mut busy) = self.in_flight.lock() else {
-            return false;
-        };
-        if *busy {
-            return false;
-        }
-        *busy = true;
-        true
-    }
-
-    fn spawn_request(
-        &self,
-        cfg: LlmConfig,
-        manifest: CharacterManifest,
-        activity_label: String,
-        screen_ctx: Option<String>,
-        user_prompt: String,
-        is_user_chat: bool,
-    ) {
-        let inbox = Arc::clone(&self.inbox);
-        let in_flight = Arc::clone(&self.in_flight);
-        let cooldowns = Arc::clone(&self.cooldowns);
-        let _ = std::thread::Builder::new()
-            .name("chibi-llm".to_string())
-            .spawn(move || {
-                let mut memory = if cfg.learn_from_user {
-                    UserMemory::load()
-                } else {
-                    UserMemory::default()
-                };
-                let history = if is_user_chat && cfg.learn_from_user {
-                    memory.recent.clone()
-                } else {
-                    Vec::new()
-                };
-                let sys = build_system_prompt_with_context(
-                    &cfg,
-                    &manifest,
-                    &activity_label,
-                    screen_ctx.as_deref(),
-                    &memory,
-                    is_user_chat,
-                );
-                let mut cd_snapshot = cooldowns.lock().map(|g| g.clone()).unwrap_or_default();
-                let outcome = run_with_fallback(&cfg.providers, &mut cd_snapshot, |p| {
-                    call_provider_chat(p, &sys, &history, &user_prompt)
-                });
-                if let Ok(mut g) = cooldowns.lock() {
-                    *g = cd_snapshot;
-                }
-                if let Ok((raw, _used_id)) = outcome {
-                    let (reply, maybe_fact, pose_hint) = parse_reply_tags(&raw);
-                    if !reply.is_empty() {
-                        if is_user_chat && cfg.learn_from_user {
-                            memory.record_turn(&user_prompt, &reply);
-                            if let Some(fact) = maybe_fact {
-                                memory.add_fact(&fact);
-                            }
-                            memory.save();
-                        }
-                        if let Ok(mut q) = inbox.lock() {
-                            if q.len() < 4 {
-                                q.push_back(LlmReply {
-                                    text: reply,
-                                    from_user_chat: is_user_chat,
-                                    pose_hint,
-                                });
-                            }
-                        }
-                    }
-                }
-                if let Ok(mut busy) = in_flight.lock() {
-                    *busy = false;
-                }
-            });
-    }
 }
 
 #[cfg(test)]

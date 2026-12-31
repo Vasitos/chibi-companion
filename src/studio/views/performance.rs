@@ -78,6 +78,8 @@ pub struct Performance {
     llm_statuses: HashMap<String, (ProviderProbeState, String)>,
     llm_models: HashMap<String, Vec<String>>,
     llm_model_filters: HashMap<String, String>,
+    ai_character: bool,
+    ai_games: Vec<String>,
     /// Modal privacy disclaimer shown when enabling AI or screen-context awareness.
     ai_disclaimer_open: bool,
     ai_disclaimer_enables_screen: bool,
@@ -104,6 +106,8 @@ impl Performance {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
+            ai_character: false,
+            ai_games: Vec::new(),
             ai_disclaimer_open: false,
             ai_disclaimer_enables_screen: false,
             cached_char_meta: None,
@@ -417,7 +421,7 @@ impl Performance {
                 muted(
                     ui,
                     &p,
-                    tr("• Si activas «Mirar contexto de pantalla», el chibi solo lee el nombre de la app y el título resumido de la ventana activa (nunca toma capturas de pantalla ni lee contraseñas)."),
+                    tr("• El contexto de texto comparte el nombre de la app y el título de la ventana. Las imágenes de juegos requieren permisos aparte y pueden incluir chats o datos personales."),
                 );
                 muted(
                     ui,
@@ -629,8 +633,6 @@ impl Performance {
                                     let pol = self.llm_draft.providers.remove(pos);
                                     self.llm_draft.providers.insert(0, pol);
                                 }
-                                self.llm_draft.dynamic_bubbles = true;
-                                self.llm_draft.proactive_comments = true;
                                 if !self.llm_draft.screen_disclaimer_accepted {
                                     self.ai_disclaimer_open = true;
                                     self.ai_disclaimer_enables_screen = false;
@@ -700,369 +702,411 @@ impl Performance {
 
         ui.add_enabled_ui(enabled, |ui| {
             ui.add_space(6.0);
-            let mut move_up: Option<usize> = None;
-            let mut move_down: Option<usize> = None;
-            let mut remove_idx: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.ai_character, false, tr("Proveedores"));
+                if ui.selectable_value(&mut self.ai_character, true, tr("Personaje")).clicked() {
+                    self.ai_games = llm::GameHistory::load().names;
+                }
+            });
             let mut probe_provider: Option<llm::AiProviderConfig> = None;
+            if !self.ai_character {
+                let mut move_up: Option<usize> = None;
+                let mut move_down: Option<usize> = None;
+                let mut remove_idx: Option<usize> = None;
 
-            ui.collapsing(
-                trf(
-                    "Proveedores avanzados, modelos y API keys ({0} listos)",
-                    &[&self.llm_draft.active_chain().len()],
-                ),
-                |ui| {
-                    muted(
-                        ui,
-                        &p,
-                        tr("Pollinations viene listo por defecto gratis y sin API key. Si un proveedor no está configurado se omite sin fallar, y si uno se agota pasa automáticamente al siguiente en orden de prioridad."),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let active_count = self.llm_draft.active_chain().len();
-                        badge(
+                ui.collapsing(
+                    trf(
+                        "Proveedores avanzados, modelos y API keys ({0} listos)",
+                        &[&self.llm_draft.active_chain().len()],
+                    ),
+                    |ui| {
+                        muted(
                             ui,
-                            &trf("{0} proveedores listos", &[&active_count]),
-                            if active_count > 0 {
-                                success(&p)
-                            } else {
-                                color(p.text_muted)
-                            },
+                            &p,
+                            tr("Pollinations viene listo por defecto gratis y sin API key. Si un proveedor no está configurado se omite sin fallar, y si uno se agota pasa automáticamente al siguiente en orden de prioridad."),
                         );
-                        if ui
-                            .button(tr("+ Agregar proveedor compatible con OpenAI"))
-                            .clicked()
-                        {
-                            let new_id = self.llm_draft.add_custom_openai_provider();
-                            self.llm_expanded.insert(new_id);
-                        }
-                    });
-                    ui.add_space(8.0);
-
-                    let total = self.llm_draft.providers.len();
-
-                    for idx in 0..total {
-                let pid = self.llm_draft.providers[idx].id.clone();
-                let is_expanded = self.llm_expanded.contains(&pid);
-                let is_configured = self.llm_draft.providers[idx].is_configured();
-                let is_builtin = self.llm_draft.providers[idx].builtin;
-                let kind = self.llm_draft.providers[idx].kind;
-                let probe_info = self.llm_statuses.get(&pid).cloned();
-                let models_for_p = self.llm_models.get(&pid).cloned().unwrap_or_default();
-
-                egui::Frame::new()
-                    .fill(color(p.bg))
-                    .stroke(egui::Stroke::new(1.0_f32, color(p.border)))
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .inner_margin(egui::Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut self.llm_draft.providers[idx].enabled, "");
-                            muted(ui, &p, format!("#{}", idx + 1));
-                            let header_btn = ui.button(if is_expanded { "▾" } else { "▸" });
-                            if header_btn.clicked() {
-                                if is_expanded {
-                                    self.llm_expanded.remove(&pid);
+                            let active_count = self.llm_draft.active_chain().len();
+                            badge(
+                                ui,
+                                &trf("{0} proveedores listos", &[&active_count]),
+                                if active_count > 0 {
+                                    success(&p)
                                 } else {
-                                    self.llm_expanded.insert(pid.clone());
-                                }
-                            }
-                            ui.label(
-                                RichText::new(&self.llm_draft.providers[idx].name)
-                                    .strong()
-                                    .color(color(p.text)),
+                                    color(p.text_muted)
+                                },
                             );
-                            muted(ui, &p, format!("· {}", kind.label()));
+                            if ui
+                                .button(tr("+ Agregar proveedor compatible con OpenAI"))
+                                .clicked()
+                            {
+                                let new_id = self.llm_draft.add_custom_openai_provider();
+                                self.llm_expanded.insert(new_id);
+                            }
+                        });
+                        ui.add_space(8.0);
 
-                            if let Some((st, _)) = &probe_info {
-                                match st {
-                                    ProviderProbeState::Connected => {
-                                        badge(ui, tr("Conectado"), success(&p));
-                                    }
-                                    ProviderProbeState::Unconfigured => {
-                                        badge(ui, tr("Sin configurar"), color(p.text_muted));
-                                    }
-                                    ProviderProbeState::Error => {
-                                        badge(ui, tr("Error de conexión"), warning(&p));
+                        let total = self.llm_draft.providers.len();
+
+                        for idx in 0..total {
+                    let pid = self.llm_draft.providers[idx].id.clone();
+                    let is_expanded = self.llm_expanded.contains(&pid);
+                    let is_configured = self.llm_draft.providers[idx].is_configured();
+                    let is_builtin = self.llm_draft.providers[idx].builtin;
+                    let kind = self.llm_draft.providers[idx].kind;
+                    let probe_info = self.llm_statuses.get(&pid).cloned();
+                    let models_for_p = self.llm_models.get(&pid).cloned().unwrap_or_default();
+
+                    egui::Frame::new()
+                        .fill(color(p.bg))
+                        .stroke(egui::Stroke::new(1.0_f32, color(p.border)))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut self.llm_draft.providers[idx].enabled, "");
+                                muted(ui, &p, format!("#{}", idx + 1));
+                                let header_btn = ui.button(if is_expanded { "▾" } else { "▸" });
+                                if header_btn.clicked() {
+                                    if is_expanded {
+                                        self.llm_expanded.remove(&pid);
+                                    } else {
+                                        self.llm_expanded.insert(pid.clone());
                                     }
                                 }
-                            } else if !is_configured {
-                                badge(ui, tr("Sin configurar"), color(p.text_muted));
-                            } else if self.llm_draft.providers[idx].enabled {
-                                badge(ui, tr("Listo"), color(p.accent));
-                            }
+                                ui.label(
+                                    RichText::new(&self.llm_draft.providers[idx].name)
+                                        .strong()
+                                        .color(color(p.text)),
+                                );
+                                muted(ui, &p, format!("· {}", kind.label()));
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if !is_builtin && ui.small_button(tr("Quitar")).clicked() {
-                                        remove_idx = Some(idx);
+                                if let Some((st, _)) = &probe_info {
+                                    match st {
+                                        ProviderProbeState::Connected => {
+                                            badge(ui, tr("Conectado"), success(&p));
+                                        }
+                                        ProviderProbeState::Unconfigured => {
+                                            badge(ui, tr("Sin configurar"), color(p.text_muted));
+                                        }
+                                        ProviderProbeState::Error => {
+                                            badge(ui, tr("Error de conexión"), warning(&p));
+                                        }
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            idx + 1 < total,
-                                            egui::Button::new("↓").small(),
-                                        )
-                                        .on_hover_text(tr("Bajar prioridad de respaldo"))
-                                        .clicked()
-                                    {
-                                        move_down = Some(idx);
-                                    }
-                                    if ui
-                                        .add_enabled(idx > 0, egui::Button::new("↑").small())
-                                        .on_hover_text(tr("Subir prioridad"))
-                                        .clicked()
-                                    {
-                                        move_up = Some(idx);
+                                } else if !is_configured {
+                                    badge(ui, tr("Sin configurar"), color(p.text_muted));
+                                } else if self.llm_draft.providers[idx].enabled {
+                                    badge(ui, tr("Listo"), color(p.accent));
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if !is_builtin && ui.small_button(tr("Quitar")).clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                idx + 1 < total,
+                                                egui::Button::new("↓").small(),
+                                            )
+                                            .on_hover_text(tr("Bajar prioridad de respaldo"))
+                                            .clicked()
+                                        {
+                                            move_down = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                            .on_hover_text(tr("Subir prioridad"))
+                                            .clicked()
+                                        {
+                                            move_up = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !cx.is_busy(),
+                                                egui::Button::new(tr("Probar")).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.llm_expanded.insert(pid.clone());
+                                            probe_provider =
+                                                Some(self.llm_draft.providers[idx].clone());
+                                        }
+                                    },
+                                );
+                            });
+
+                            if is_expanded {
+                                ui.add_space(6.0);
+                                ui.checkbox(&mut self.llm_draft.providers[idx].vision,
+                                    tr("Permitir imágenes de juegos con este modelo visual"));
+                                if !is_builtin {
+                                    text_field(
+                                        ui,
+                                        &p,
+                                        tr("Nombre del proveedor"),
+                                        &mut self.llm_draft.providers[idx].name,
+                                    );
+                                }
+                                if matches!(
+                                    kind,
+                                    AiProviderKind::OpenAiCompatible | AiProviderKind::Ollama
+                                ) {
+                                    text_field(
+                                        ui,
+                                        &p,
+                                        tr("URL de API (OpenAI-compatible, local o HTTPS)"),
+                                        &mut self.llm_draft.providers[idx].endpoint_url,
+                                    );
+                                }
+
+                                text_field(
+                                    ui,
+                                    &p,
+                                    tr("Modelo (puedes escribir uno o elegir de la lista)"),
+                                    &mut self.llm_draft.providers[idx].model,
+                                );
+
+                                ui.horizontal_wrapped(|ui| {
+                                    if !models_for_p.is_empty() {
+                                        let combo_label = trf(
+                                            "Modelos disponibles ({0})",
+                                            &[&models_for_p.len()],
+                                        );
+                                        let filter = self
+                                            .llm_model_filters
+                                            .entry(pid.clone())
+                                            .or_default();
+                                        egui::ComboBox::from_id_salt(format!("llm_models_{pid}"))
+                                            .selected_text(&combo_label)
+                                            .width(260.0)
+                                            .show_ui(ui, |ui| {
+                                                if models_for_p.len() > 10 {
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(filter)
+                                                            .hint_text(tr("Filtrar modelo…")),
+                                                    );
+                                                }
+                                                let needle = filter.trim().to_lowercase();
+                                                for m in &models_for_p {
+                                                    if !needle.is_empty()
+                                                        && !m.to_lowercase().contains(&needle)
+                                                    {
+                                                        continue;
+                                                    }
+                                                    let is_sel =
+                                                        self.llm_draft.providers[idx].model.trim()
+                                                            == m;
+                                                    if ui.selectable_label(is_sel, m).clicked() {
+                                                        self.llm_draft.providers[idx].model =
+                                                            m.clone();
+                                                    }
+                                                }
+                                            });
                                     }
                                     if ui
                                         .add_enabled(
                                             !cx.is_busy(),
-                                            egui::Button::new(tr("Probar")).small(),
+                                            egui::Button::new(tr("Cargar modelos")),
                                         )
                                         .clicked()
                                     {
-                                        self.llm_expanded.insert(pid.clone());
-                                        probe_provider =
-                                            Some(self.llm_draft.providers[idx].clone());
-                                    }
-                                },
-                            );
-                        });
-
-                        if is_expanded {
-                            ui.add_space(6.0);
-                            if !is_builtin {
-                                text_field(
-                                    ui,
-                                    &p,
-                                    tr("Nombre del proveedor"),
-                                    &mut self.llm_draft.providers[idx].name,
-                                );
-                            }
-                            if matches!(
-                                kind,
-                                AiProviderKind::OpenAiCompatible | AiProviderKind::Ollama
-                            ) {
-                                text_field(
-                                    ui,
-                                    &p,
-                                    tr("URL de API (OpenAI-compatible, local o HTTPS)"),
-                                    &mut self.llm_draft.providers[idx].endpoint_url,
-                                );
-                            }
-
-                            text_field(
-                                ui,
-                                &p,
-                                tr("Modelo (puedes escribir uno o elegir de la lista)"),
-                                &mut self.llm_draft.providers[idx].model,
-                            );
-
-                            ui.horizontal_wrapped(|ui| {
-                                if !models_for_p.is_empty() {
-                                    let combo_label = trf(
-                                        "Modelos disponibles ({0})",
-                                        &[&models_for_p.len()],
-                                    );
-                                    let filter = self
-                                        .llm_model_filters
-                                        .entry(pid.clone())
-                                        .or_default();
-                                    egui::ComboBox::from_id_salt(format!("llm_models_{pid}"))
-                                        .selected_text(&combo_label)
-                                        .width(260.0)
-                                        .show_ui(ui, |ui| {
-                                            if models_for_p.len() > 10 {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(filter)
-                                                        .hint_text(tr("Filtrar modelo…")),
-                                                );
-                                            }
-                                            let needle = filter.trim().to_lowercase();
-                                            for m in &models_for_p {
-                                                if !needle.is_empty()
-                                                    && !m.to_lowercase().contains(&needle)
-                                                {
-                                                    continue;
-                                                }
-                                                let is_sel =
-                                                    self.llm_draft.providers[idx].model.trim()
-                                                        == m;
-                                                if ui.selectable_label(is_sel, m).clicked() {
-                                                    self.llm_draft.providers[idx].model =
-                                                        m.clone();
-                                                }
-                                            }
-                                        });
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !cx.is_busy(),
-                                        egui::Button::new(tr("Cargar modelos")),
-                                    )
-                                    .clicked()
-                                {
-                                    probe_provider = Some(self.llm_draft.providers[idx].clone());
-                                }
-                            });
-
-                            if kind != AiProviderKind::Ollama {
-                                let key_label = if self.llm_draft.providers[idx].requires_api_key()
-                                {
-                                    tr("API Key (si queda vacía este proveedor se omite sin fallar)")
-                                } else {
-                                    tr("API Key (opcional — déjala vacía para Pollinations o modelos locales)")
-                                };
-                                ui.label(key_label);
-                                let show_k = self.llm_show_keys.contains(&pid);
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.llm_draft.providers[idx].api_key,
-                                        )
-                                        .password(!show_k)
-                                        .desired_width((ui.available_width() - 96.0).max(160.0)),
-                                    );
-                                    if ui
-                                        .button(if show_k {
-                                            tr("Ocultar")
-                                        } else {
-                                            tr("Mostrar")
-                                        })
-                                        .clicked()
-                                    {
-                                        if show_k {
-                                            self.llm_show_keys.remove(&pid);
-                                        } else {
-                                            self.llm_show_keys.insert(pid.clone());
-                                        }
+                                        probe_provider = Some(self.llm_draft.providers[idx].clone());
                                     }
                                 });
-                            }
 
-                            if let Some((st, msg)) = &probe_info {
-                                ui.add_space(4.0);
-                                let tint = match st {
-                                    ProviderProbeState::Connected => success(&p),
-                                    ProviderProbeState::Unconfigured => color(p.text_muted),
-                                    ProviderProbeState::Error => warning(&p),
-                                };
-                                ui.add(
-                                    egui::Label::new(RichText::new(msg).small().color(tint))
-                                        .wrap(),
-                                );
+                                if kind != AiProviderKind::Ollama {
+                                    let key_label = if self.llm_draft.providers[idx].requires_api_key()
+                                    {
+                                        tr("API Key (si queda vacía este proveedor se omite sin fallar)")
+                                    } else {
+                                        tr("API Key (opcional — déjala vacía para Pollinations o modelos locales)")
+                                    };
+                                    ui.label(key_label);
+                                    let show_k = self.llm_show_keys.contains(&pid);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.llm_draft.providers[idx].api_key,
+                                            )
+                                            .password(!show_k)
+                                            .desired_width((ui.available_width() - 96.0).max(160.0)),
+                                        );
+                                        if ui
+                                            .button(if show_k {
+                                                tr("Ocultar")
+                                            } else {
+                                                tr("Mostrar")
+                                            })
+                                            .clicked()
+                                        {
+                                            if show_k {
+                                                self.llm_show_keys.remove(&pid);
+                                            } else {
+                                                self.llm_show_keys.insert(pid.clone());
+                                            }
+                                        }
+                                    });
+                                }
+
+                                if let Some((st, msg)) = &probe_info {
+                                    ui.add_space(4.0);
+                                    let tint = match st {
+                                        ProviderProbeState::Connected => success(&p),
+                                        ProviderProbeState::Unconfigured => color(p.text_muted),
+                                        ProviderProbeState::Error => warning(&p),
+                                    };
+                                    ui.add(
+                                        egui::Label::new(RichText::new(msg).small().color(tint))
+                                            .wrap(),
+                                    );
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+
+                if let Some(i) = move_up {
+                    if i > 0 {
+                        self.llm_draft.providers.swap(i, i - 1);
+                    }
+                }
+                if let Some(i) = move_down {
+                    if i + 1 < self.llm_draft.providers.len() {
+                        self.llm_draft.providers.swap(i, i + 1);
+                    }
+                }
+                if let Some(i) = remove_idx {
+                    if i < self.llm_draft.providers.len() && !self.llm_draft.providers[i].builtin {
+                        let removed = self.llm_draft.providers.remove(i);
+                        self.llm_expanded.remove(&removed.id);
+                        self.llm_statuses.remove(&removed.id);
+                        self.llm_models.remove(&removed.id);
+                    }
+                }
+            } else {
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr("Personalidad detallada para la IA (opcional)"))
+                        .strong(),
+                );
+                muted(
+                    ui,
+                    &p,
+                    tr("Describe cómo habla, sus gustos, humor o relación contigo. La IA usará esto junto a sus rasgos de personalidad y podrá expresar poses reales."),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, snippet) in [
+                        (
+                            tr("Tsundere"),
+                            "Tsundere cariñosa: finge que no le importa pero siempre te anima y se preocupa por ti.",
+                        ),
+                        (
+                            tr("Gamer sarcástica"),
+                            "Sarcástica, divertida y muy gamer; bromea sobre tus partidas y celebra tus logros.",
+                        ),
+                        (
+                            tr("Tierna y tranquila"),
+                            "Dulce, serena y acogedora; te recuerda respirar, hidratarte y disfrutar el momento.",
+                        ),
+                        (
+                            tr("Entusiasta"),
+                            "Súper enérgica, curiosa y optimista; siempre busca celebrar cada avance pequeño.",
+                        ),
+                    ] {
+                        if ui.small_button(label).clicked() {
+                            self.llm_draft.custom_persona = snippet.to_string();
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.llm_draft.custom_persona)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr(
+                            "Ej: Habla con humor irónico, le encanta el café y los juegos indie, y siempre me recuerda descansar…",
+                        )),
+                );
+                ui.add_space(6.0);
+                ui.add(egui::Slider::new(&mut self.llm_draft.comment_interval_secs, 30..=600)
+                    .text(tr("Intervalo mínimo entre comentarios (s)")));
+                ui.checkbox(&mut self.llm_draft.music_comments, tr("Comentar canciones y compartir título y artista"));
+                ui.checkbox(
+                    &mut self.llm_draft.dynamic_bubbles,
+                    tr("Usar IA para los globos de diálogo al interactuar"),
+                );
+                ui.checkbox(
+                    &mut self.llm_draft.proactive_comments,
+                    tr("Comentarios espontáneos cuando cambies de actividad"),
+                );
+                ui.checkbox(
+                    &mut self.llm_draft.learn_from_user,
+                    tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let mut screen_on = self.llm_draft.screen_awareness;
+                    if ui
+                        .checkbox(
+                            &mut screen_on,
+                            tr("Compartir texto de la ventana activa"),
+                        )
+                        .changed()
+                    {
+                        if screen_on && !self.llm_draft.screen_disclaimer_accepted {
+                            self.ai_disclaimer_open = true;
+                            self.ai_disclaimer_enables_screen = true;
+                        } else {
+                            self.llm_draft.screen_awareness = screen_on;
+                        }
+                    }
+                    if ui.small_button(tr("Aviso de privacidad")).clicked() {
+                        self.ai_disclaimer_open = true;
+                        self.ai_disclaimer_enables_screen = self.llm_draft.screen_awareness;
+                    }
+                });
+                muted(
+                    ui,
+                    &p,
+                    tr("Filtro automático: bloquea bancos, gestores de contraseñas, pestañas privadas y archivos .env, y oculta correos o números largos."),
+                );
+                ui.add_space(6.0);
+
+                ui.separator();
+                ui.checkbox(&mut self.llm_draft.visual_games, tr("Enviar imágenes de juegos a modelos visuales autorizados"));
+                muted(ui, &p, tr("Al activar esta opción se incluyen todos los juegos. Solo se guardan los últimos 32 nombres en este PC, sin imágenes."));
+                if self.llm_draft.visual_games {
+                    if ui.button(tr("Actualizar")).clicked() {
+                        self.ai_games = llm::GameHistory::load().names;
+                    }
+                    if self.ai_games.is_empty() {
+                        muted(ui, &p, tr("Aún no se han detectado juegos."));
+                    }
+                    let excluded = &mut self.llm_draft.excluded_games;
+                    // Keep opt-outs editable even after the recent list rotates.
+                    for name in excluded.iter() {
+                        if !self.ai_games.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                            self.ai_games.push(name.clone());
+                        }
+                    }
+                    for name in &self.ai_games {
+                        let mut allowed = !excluded.iter().any(|n| n.eq_ignore_ascii_case(name));
+                        if ui.checkbox(&mut allowed, name.as_str()).changed() {
+                            if allowed {
+                                excluded.retain(|n| !n.eq_ignore_ascii_case(name));
+                            } else {
+                                excluded.push(name.clone());
                             }
                         }
-                    });
-                    ui.add_space(6.0);
-                }
-            });
-
-            if let Some(i) = move_up {
-                if i > 0 {
-                    self.llm_draft.providers.swap(i, i - 1);
-                }
-            }
-            if let Some(i) = move_down {
-                if i + 1 < self.llm_draft.providers.len() {
-                    self.llm_draft.providers.swap(i, i + 1);
-                }
-            }
-            if let Some(i) = remove_idx {
-                if i < self.llm_draft.providers.len() && !self.llm_draft.providers[i].builtin {
-                    let removed = self.llm_draft.providers.remove(i);
-                    self.llm_expanded.remove(&removed.id);
-                    self.llm_statuses.remove(&removed.id);
-                    self.llm_models.remove(&removed.id);
-                }
-            }
-
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(tr("Personalidad detallada para la IA (opcional)"))
-                    .strong(),
-            );
-            muted(
-                ui,
-                &p,
-                tr("Describe cómo habla, sus gustos, humor o relación contigo. La IA usará esto junto a sus rasgos de personalidad y podrá expresar poses reales."),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (label, snippet) in [
-                    (
-                        tr("Tsundere"),
-                        "Tsundere cariñosa: finge que no le importa pero siempre te anima y se preocupa por ti.",
-                    ),
-                    (
-                        tr("Gamer sarcástica"),
-                        "Sarcástica, divertida y muy gamer; bromea sobre tus partidas y celebra tus logros.",
-                    ),
-                    (
-                        tr("Tierna y tranquila"),
-                        "Dulce, serena y acogedora; te recuerda respirar, hidratarte y disfrutar el momento.",
-                    ),
-                    (
-                        tr("Entusiasta"),
-                        "Súper enérgica, curiosa y optimista; siempre busca celebrar cada avance pequeño.",
-                    ),
-                ] {
-                    if ui.small_button(label).clicked() {
-                        self.llm_draft.custom_persona = snippet.to_string();
                     }
                 }
-            });
-            ui.add_space(4.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.llm_draft.custom_persona)
-                    .desired_rows(3)
-                    .desired_width(ui.available_width())
-                    .hint_text(tr(
-                        "Ej: Habla con humor irónico, le encanta el café y los juegos indie, y siempre me recuerda descansar…",
-                    )),
-            );
-            ui.add_space(6.0);
-            ui.checkbox(
-                &mut self.llm_draft.dynamic_bubbles,
-                tr("Usar IA para los globos de diálogo al interactuar"),
-            );
-            ui.checkbox(
-                &mut self.llm_draft.proactive_comments,
-                tr("Comentarios espontáneos cuando cambies de actividad"),
-            );
-            ui.checkbox(
-                &mut self.llm_draft.learn_from_user,
-                tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let mut screen_on = self.llm_draft.screen_awareness;
-                if ui
-                    .checkbox(
-                        &mut screen_on,
-                        tr("Mirar contexto de pantalla (ventana, juego y canción)"),
-                    )
-                    .changed()
-                {
-                    if screen_on && !self.llm_draft.screen_disclaimer_accepted {
-                        self.ai_disclaimer_open = true;
-                        self.ai_disclaimer_enables_screen = true;
-                    } else {
-                        self.llm_draft.screen_awareness = screen_on;
-                    }
-                }
-                if ui.small_button(tr("Aviso de privacidad")).clicked() {
-                    self.ai_disclaimer_open = true;
-                    self.ai_disclaimer_enables_screen = self.llm_draft.screen_awareness;
-                }
-            });
-            muted(
-                ui,
-                &p,
-                tr("Filtro automático: bloquea bancos, gestores de contraseñas, pestañas privadas y archivos .env, y oculta correos o números largos."),
-            );
-            ui.add_space(6.0);
+            }
 
             let normalized_saved = cx.settings.llm.normalized();
             let dirty = self.llm_draft != normalized_saved;
@@ -2181,6 +2225,8 @@ mod tests {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
+            ai_character: false,
+            ai_games: Vec::new(),
             ai_disclaimer_open: false,
             ai_disclaimer_enables_screen: false,
             cached_char_meta: None,

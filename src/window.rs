@@ -170,6 +170,7 @@ const CMD_HOME: u32 = 402;
 const CMD_QUIT: u32 = 403;
 const CMD_OPEN_STUDIO: u32 = 404;
 const CMD_QUIT_ALL: u32 = 405;
+const CMD_OPINION: u32 = 407;
 const CMD_LLM_CHAT: u32 = 406;
 
 const CMD_CHAR_BASE: u32 = 1000;
@@ -642,42 +643,7 @@ unsafe fn on_tick() {
             }
 
             // Optional LLM replies + proactive context remarks (zero overhead when disabled)
-            if let Some(reply) = rt.llm.pop_reply() {
-                if !rt.model.should_dnd() {
-                    if let Some(pose) = reply.pose_hint.as_deref() {
-                        rt.model
-                            .apply_llm_pose_hint(pose, area, &rt.character.manifest);
-                    }
-                    let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
-                    let kind = if reply.from_user_chat {
-                        ParticleKind::Heart
-                    } else {
-                        ParticleKind::Sparkle
-                    };
-                    rt.model.show_important_bubble(&reply.text, dur, kind);
-                }
-            } else if !rt.model.should_dnd() && rt.model.settings.llm.enabled {
-                let llm_cfg = &rt.model.settings.llm;
-                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
-                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
-                } else {
-                    None
-                };
-                let traits = rt
-                    .model
-                    .settings
-                    .effective_personality(&rt.character.id, &rt.character.manifest);
-                let mut eff_manifest = rt.character.manifest.clone();
-                eff_manifest.personality = traits;
-                let ctx_label = rt.model.current_link_activity_label();
-                rt.llm.maybe_comment_on_context(
-                    llm_cfg,
-                    &eff_manifest,
-                    &ctx_label,
-                    screen_ctx,
-                    traits.chattiness,
-                );
-            }
+            rt.llm.tick(&mut rt.model, &rt.character, &act, area);
 
             // E2EE Chibi Link: publish our character + live pose, and route ALL peer messages
             // to that friend's own chibi in `peers`!
@@ -1239,31 +1205,8 @@ unsafe fn on_lbutton_up() {
                 rt.model.on_drag_release(area);
             } else {
                 rt.model.on_single_click(area, &rt.character.manifest);
-                if rt.model.settings.llm.enabled && rt.model.settings.llm.dynamic_bubbles {
-                    let llm_cfg = &rt.model.settings.llm;
-                    let act_snap = rt.activity.get_status();
-                    let screen_ctx =
-                        if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
-                            crate::llm::sanitize_screen_context(
-                                &act_snap.foreground_app,
-                                &act_snap.foreground_title,
-                            )
-                        } else {
-                            None
-                        };
-                    let mut eff_manifest = rt.character.manifest.clone();
-                    eff_manifest.personality = rt
-                        .model
-                        .settings
-                        .effective_personality(&rt.character.id, &rt.character.manifest);
-                    let act = rt.model.current_link_activity_label();
-                    rt.llm.request_reactive_bubble_with_context(
-                        llm_cfg,
-                        &eff_manifest,
-                        &act,
-                        screen_ctx,
-                        "the user clicked or petted you affectionately",
-                    );
+                if rt.model.settings.llm.enabled {
+                    rt.llm.pet(&rt.model, &rt.character, &rt.activity.get_status());
                 }
             }
             sync_timer(rt);
@@ -1476,6 +1419,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     // Streamlined Root menu (only daily high-frequency actions; all configuration lives in Chibi Studio!)
     mb.add_submenu(menu, chars_menu, tr("Cambiar personaje"));
     if settings.llm.enabled {
+        mb.add_item(menu, CMD_OPINION, tr("¿Qué opinas?"), false);
         mb.add_item(menu, CMD_LLM_CHAT, tr("Hablar con el chibi (IA)..."), false);
     }
     mb.add_submenu(menu, study_menu, tr("Estudio y reloj"));
@@ -1530,6 +1474,15 @@ unsafe fn handle_menu_command(cmd: u32) {
             .unwrap_or_else(|| ThemeId::Dark.palette())
     });
 
+    if cmd == CMD_OPINION {
+        APP.with(|cell| {
+            if let Some(rt) = cell.borrow_mut().as_mut() {
+                rt.llm.ask_opinion();
+            }
+        });
+        return;
+    }
+
     if cmd == CMD_LLM_CHAT {
         let info = APP.with(|cell| {
             cell.borrow()
@@ -1540,18 +1493,7 @@ unsafe fn handle_menu_command(cmd: u32) {
             if let Some(msg) = prompt_llm_chat(hwnd, cur_pal, &name) {
                 APP.with(|cell| {
                     if let Some(rt) = cell.borrow_mut().as_mut() {
-                        let act = rt.model.current_link_activity_label();
-                        let mut eff_manifest = rt.character.manifest.clone();
-                        eff_manifest.personality = rt
-                            .model
-                            .settings
-                            .effective_personality(&rt.character.id, &rt.character.manifest);
-                        if rt.llm.send_user_chat(
-                            &rt.model.settings.llm,
-                            &eff_manifest,
-                            &act,
-                            &msg,
-                        ) {
+                        if rt.llm.send_user_chat(&rt.model, &rt.character, &msg) {
                             rt.model.show_important_bubble(
                                 tr("Pensando…"),
                                 2.5,

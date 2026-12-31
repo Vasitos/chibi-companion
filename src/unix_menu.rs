@@ -60,6 +60,7 @@ pub enum MenuAction {
     ToggleAutoMusic,
     ToggleAutoActivity,
     ToggleAutoMove,
+    Opinion,
     ToggleBubbles,
     ToggleChibiLink,
     CheckChibiLinkPeer,
@@ -100,6 +101,7 @@ pub struct MenuSnapshot<'a> {
     pub auto_music: bool,
     pub auto_activity: bool,
     pub auto_move: bool,
+    pub ai_enabled: bool,
     pub show_bubbles: bool,
     pub size_px: i32,
     pub gravity: bool,
@@ -257,6 +259,15 @@ impl UnixContextMenu {
                             effect: ItemEffect::Navigate(MenuPage::Plugins),
                         },
                     );
+                }
+                if snap.ai_enabled {
+                    items.insert(1, MenuItem {
+                        label: tr("¿Qué opinas?").into(),
+                        active: false,
+                        submenu: false,
+                        danger: false,
+                        effect: ItemEffect::Action(MenuAction::Opinion),
+                    });
                 }
                 items
             }
@@ -981,6 +992,7 @@ mod tests {
             auto_music: true,
             auto_activity: true,
             auto_move: true,
+            ai_enabled: false,
             show_bubbles: true,
             size_px: 195,
             gravity: true,
@@ -1035,6 +1047,7 @@ mod tests {
             auto_music: true,
             auto_activity: true,
             auto_move: true,
+            ai_enabled: false,
             show_bubbles: true,
             size_px: 120,
             gravity: true,
@@ -1072,6 +1085,7 @@ mod tests {
             auto_music: true,
             auto_activity: true,
             auto_move: true,
+            ai_enabled: true,
             show_bubbles: true,
             size_px: 120,
             gravity: true,
@@ -1081,6 +1095,8 @@ mod tests {
             link_peer_name: "",
             plugin_commands: &[],
         };
+        let menu = UnixContextMenu::new();
+        assert!(matches!(menu.build_items(&snap)[1].effect, ItemEffect::Action(MenuAction::Opinion)));
         for (from_end, expected) in [(3, MenuAction::OpenStudio), (1, MenuAction::Quit)] {
             let mut menu = UnixContextMenu::new();
             menu.toggle(272.0, 248.0);
@@ -1108,6 +1124,7 @@ mod tests {
             auto_music: true,
             auto_activity: true,
             auto_move: true,
+            ai_enabled: false,
             show_bubbles: true,
             size_px: 195,
             gravity: true,
@@ -1145,6 +1162,7 @@ mod tests {
             auto_music: true,
             auto_activity: true,
             auto_move: true,
+            ai_enabled: false,
             show_bubbles: true,
             size_px: 195,
             gravity: true,

@@ -3,31 +3,25 @@
 # Keep 3-6 concise, user-friendly bullet points per language (no internal git hashes or jargon).
 
 [es]
-title = "Novedades en esta versión"
+title = "Tu chibi opina"
 highlights = [
-  "Nuevo servidor de retransmisión E2EE propio para Chibi Link sobre Cloudflare Workers (plan gratuito, sin registros) con reconexión instantánea, desaparición inmediata al desconectarse y salas guardadas/favoritas para cambiar entre tu pareja o amigos en 1 clic.",
-  "Juegos renovados en Chibi Studio: 3 en raya (con IA adaptable), ¿Dónde está la bolita? animado y Pelota interactiva con combos, además de extensiones descargables opcionales de Ajedrez (+ avisos de turno en Chess.com) y Buscaminas con pistas lógicas.",
-  "Personalidad y dinamismo configurable por chibi (Energía, Juguetón, Cariño, Curiosidad y Conversador) e IA mejorada con poses reales, personalidad detallada y contexto de pantalla opcional protegido por aviso de privacidad y filtro automático.",
-  "Nuevo modo multimonitor (salta entre pantallas), zona invisible personalizable y modo quieto; además, arrastrar al chibi hacia abajo ya nunca lo entierra: ahora se esconde un tercio de forma adorable.",
-  "Etiquetas compactas en 2 líneas (mostrando también canción y artista en modo música) y nuevo ajuste de duración de mensajes y notificaciones para leer siempre a tu ritmo."
+  "Activa los comentarios musicales para que tu chibi hable de la canción y su artista cuando cambie la pista.",
+  "Haz clic derecho y elige «¿Qué opinas?» en Windows o Linux.",
+  "En Studio, configura los proveedores por separado y ajusta la personalidad, la frecuencia y los permisos por juego en Personaje."
 ]
 
 [en]
-title = "What's New in this release"
+title = "Hear what your chibi thinks"
 highlights = [
-  "Dedicated zero-knowledge E2EE Chibi Link relay on Cloudflare Workers (free plan) with instant presence replay, immediate disconnect cleanup, and Saved/Favorite rooms to switch between partner or friend groups in 1 click.",
-  "Rebuilt mini-games in Chibi Studio: Tic-Tac-Toe (adaptive AI), animated Shell Game, and interactive Ball Rally with combos — plus optional downloadable Chess (+ read-only Chess.com Daily turn alerts) and Minesweeper extensions.",
-  "Configurable per-chibi behavioral personality traits (Energy, Playfulness, Affection, Curiosity, Chattiness) and upgraded AI with live pose hints, rich custom persona, and opt-in screen context protected by a privacy disclaimer and automatic redaction filter.",
-  "New Multi-Monitor hopping, customizable invisible movement zone, and Stationary mode; dragging below the bottom edge no longer buries your chibi — it now playfully tucks 1/3 down in a cute hiding pose.",
-  "Compact 2-line activity badges (including song & artist in music mode) plus a new reading-duration slider for chibi speech bubbles and notifications."
+  "Turn on music comments for a reaction to the song and artist when the track changes.",
+  "Right-click and choose “What do you think?” on Windows or Linux.",
+  "In Studio, set up providers separately and use Character to adjust personality, comment frequency and permissions for each game."
 ]
 
 [ja]
-title = "このバージョンの新機能"
+title = "ちびの感想を聞いてみよう"
 highlights = [
-  "Cloudflare Workers 無料プラン対応の専用ゼロ知識E2EE Chibi Linkリレーを追加。入室時の即時同期、切断時の即座な消去、お気に入りルーム保存でパートナーや友達の部屋をワンクリック切替できます。",
-  "Chibi Studio のミニゲームを刷新：三目並べ、アニメーション付きカップ当て、コンボ対応ボールラリーに加え、任意で追加できる「チェス（Chess.com手番通知付き）」と「マインスイーパー」拡張に対応しました。",
-  "ちびごとの性格・行動バランス調整（元気・遊び心・甘えん坊・好奇心・おしゃべり）と強化されたAI（ポーズ連動、詳細な性格設定、プライバシー同意＋自動フィルター付きの画面コンテキスト認識）を追加しました。",
-  "マルチモニター移動、指定エリア内移動、その場待機モードを新設。さらに画面下へドラッグしても埋もれず、3分の1だけひょっこり隠れる可愛いポーズになります。",
-  "2行のコンパクトな活動バッジ（音楽モードの曲名・アーティスト表示対応）と、吹き出し・通知の表示時間を自分の読書ペースに合わせる設定を追加しました。"
+  "音楽コメントを有効にすると、曲が変わったときにちびが曲やアーティストについて話します。",
+  "Windows と Linux で右クリックして「どう思う？」を選べます。",
+  "Studio ではプロバイダーを個別に設定し、「キャラクター」で性格やコメントの頻度、ゲームごとの許可を調整できます。"
 ]

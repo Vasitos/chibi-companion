@@ -110,6 +110,7 @@ fn build_menu_snapshot<'a>(
         auto_music: model.settings.auto_music,
         auto_activity: model.settings.auto_activity,
         auto_move: model.settings.auto_move,
+        ai_enabled: model.settings.llm.enabled,
         show_bubbles: model.settings.show_bubbles,
         size_px: model.settings.size,
         gravity: model.settings.gravity,
@@ -463,6 +464,7 @@ impl UnixApp {
                 self.model.settings.auto_move = !self.model.settings.auto_move;
                 self.model.settings.save();
             }
+            MenuAction::Opinion => self.llm.ask_opinion(),
             MenuAction::ToggleBubbles => {
                 self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
                 self.model.settings.save();
@@ -1179,37 +1181,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         } else {
                             self.last_click_time = Some(now);
                             self.model.on_single_click(area, &self.character.manifest);
-                            if self.model.settings.llm.enabled
-                                && self.model.settings.llm.dynamic_bubbles
-                            {
-                                let llm_cfg = &self.model.settings.llm;
-                                let act_snap = self.activity.get_status();
-                                let screen_ctx = if llm_cfg.screen_awareness
-                                    && llm_cfg.screen_disclaimer_accepted
-                                {
-                                    crate::llm::sanitize_screen_context(
-                                        &act_snap.foreground_app,
-                                        &act_snap.foreground_title,
-                                    )
-                                } else {
-                                    None
-                                };
-                                let mut eff_manifest = self.character.manifest.clone();
-                                eff_manifest.personality = self
-                                    .model
-                                    .settings
-                                    .effective_personality(
-                                        &self.character.id,
-                                        &self.character.manifest,
-                                    );
-                                let act = self.model.current_link_activity_label();
-                                self.llm.request_reactive_bubble_with_context(
-                                    llm_cfg,
-                                    &eff_manifest,
-                                    &act,
-                                    screen_ctx,
-                                    "the user clicked or petted you affectionately",
-                                );
+                            if self.model.settings.llm.enabled {
+                                self.llm.pet(&self.model, &self.character, &self.activity.get_status());
                             }
                         }
                     }
@@ -1476,42 +1449,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
 
-            if let Some(reply) = self.llm.pop_reply() {
-                if !self.model.should_dnd() {
-                    if let Some(pose) = reply.pose_hint.as_deref() {
-                        self.model
-                            .apply_llm_pose_hint(pose, area, &self.character.manifest);
-                    }
-                    let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
-                    let kind = if reply.from_user_chat {
-                        ParticleKind::Heart
-                    } else {
-                        ParticleKind::Sparkle
-                    };
-                    self.model.show_important_bubble(&reply.text, dur, kind);
-                }
-            } else if !self.model.should_dnd() && self.model.settings.llm.enabled {
-                let llm_cfg = &self.model.settings.llm;
-                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
-                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
-                } else {
-                    None
-                };
-                let traits = self
-                    .model
-                    .settings
-                    .effective_personality(&self.character.id, &self.character.manifest);
-                let mut eff_manifest = self.character.manifest.clone();
-                eff_manifest.personality = traits;
-                let ctx_label = self.model.current_link_activity_label();
-                self.llm.maybe_comment_on_context(
-                    llm_cfg,
-                    &eff_manifest,
-                    &ctx_label,
-                    screen_ctx,
-                    traits.chattiness,
-                );
-            }
+            self.llm.tick(&mut self.model, &self.character, &act, area);
 
             let act_label = self.model.current_link_activity_label();
             let state_key = self.model.link_state_key();
