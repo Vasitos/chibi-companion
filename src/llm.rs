@@ -38,7 +38,7 @@ pub const DEFAULT_POLLINATIONS_MODEL: &str = "openai-fast";
 pub const DEFAULT_OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_OPENROUTER_MODEL: &str = "openrouter/free";
 pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://localhost:11434";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
 pub const AI_WEB_GUIDE_URL: &str = "https://vasitos.github.io/chibi-companion/docs.html#ia";
@@ -46,6 +46,7 @@ pub const AI_WEB_GUIDE_URL: &str = "https://vasitos.github.io/chibi-companion/do
 const USER_AGENT: &str = "ChibiCompanion/3.23 (Optional-LLM)";
 const MAX_RESPONSE_BYTES: usize = 768 * 1024;
 const TIMEOUT_MS: i32 = 14_000;
+const GEMINI_TIMEOUT_MS: i32 = 30_000;
 
 const QUOTA_COOLDOWN: Duration = Duration::from_secs(180);
 const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(45);
@@ -137,6 +138,12 @@ impl AiProviderConfig {
         use sha2::{Digest, Sha256};
         let target = format!("vision-check-v1\0{:?}\0{}\0{}\0{}", self.kind, self.destination(), self.effective_model(), self.api_key.trim());
         format!("{:x}", Sha256::digest(target))
+    }
+
+    pub fn catalog_id(&self) -> String {
+        let mut provider = self.clone();
+        provider.model.clear();
+        provider.target_id()
     }
 
     pub fn set_vision(&mut self, allow: bool) {
@@ -942,6 +949,9 @@ fn parse_gemini_response_text(raw: &str) -> Option<String> {
         .as_array()?;
     let mut joined = String::new();
     for part in parts {
+        if part.get("thought").and_then(|value| value.as_bool()) == Some(true) {
+            continue;
+        }
         if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
             let trimmed = t.trim();
             if !trimmed.is_empty() {
@@ -975,6 +985,31 @@ fn classify_http_error(status: u16, body: &str) -> CallFailure {
     }
 }
 
+fn gemini_request(
+    system_prompt: &str,
+    history: &[MemoryTurn],
+    user_prompt: &str,
+    image: Option<&str>,
+) -> serde_json::Value {
+    use serde_json::json;
+
+    let mut contents = Vec::with_capacity(history.len() * 2 + 1);
+    for turn in history {
+        contents.push(json!({"role": "user", "parts": [{"text": turn.user}]}));
+        contents.push(json!({"role": "model", "parts": [{"text": turn.chibi}]}));
+    }
+    let mut parts = vec![json!({"text": user_prompt})];
+    if let Some(data) = image {
+        parts.push(json!({"inlineData": {"mimeType": "image/jpeg", "data": data}}));
+    }
+    contents.push(json!({"role": "user", "parts": parts}));
+    json!({
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024}
+    })
+}
+
 fn call_provider_chat(
     provider: &AiProviderConfig,
     system_prompt: &str,
@@ -1000,37 +1035,12 @@ fn call_provider_chat(
             };
             let url = format!(
                 "{base}/models/{}:generateContent?key={}",
-                url_encode_component(&model),
+                url_encode_component(model.strip_prefix("models/").unwrap_or(&model)),
                 url_encode_component(key)
             );
-            let mut contents = Vec::new();
-            for turn in history {
-                contents.push(serde_json::json!({
-                    "role": "user",
-                    "parts": [{ "text": turn.user }]
-                }));
-                contents.push(serde_json::json!({
-                    "role": "model",
-                    "parts": [{ "text": turn.chibi }]
-                }));
-            }
-            contents.push(serde_json::json!({
-                "role": "user",
-                "parts": [{ "text": user_prompt }]
-            }));
-            if let Some(data) = image {
-                contents.last_mut().unwrap()["parts"][1] = serde_json::json!({
-                    "inline_data": {"mime_type": "image/jpeg", "data": data}
-                });
-            }
-            let body = serde_json::json!({
-                "systemInstruction": { "parts": [{ "text": system_prompt }] },
-                "contents": contents,
-                "generationConfig": { "temperature": 0.8, "maxOutputTokens": 140 }
-            })
-            .to_string();
+            let body = gemini_request(system_prompt, history, user_prompt, image).to_string();
             let (status, raw) =
-                post_json(&url, None, USER_AGENT, &body, MAX_RESPONSE_BYTES, TIMEOUT_MS)
+                post_json(&url, None, USER_AGENT, &body, MAX_RESPONSE_BYTES, GEMINI_TIMEOUT_MS)
                     .map_err(CallFailure::Other)?;
             if !(200..300).contains(&status) {
                 return Err(classify_http_error(status, &raw));
@@ -1382,6 +1392,24 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_image_probe_preserves_text_and_appends_an_image_part() {
+        let history = [MemoryTurn { user: "Hello".into(), chibi: "Hi!".into() }];
+        let text = gemini_request("Be brief", &history, "Try now", None);
+        let image = gemini_request("Be brief", &history, "Try now", Some("dGVzdA=="));
+        assert_eq!(text["contents"][2]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(image["contents"][2]["parts"][0]["text"], "Try now");
+        assert_eq!(image["contents"][2]["parts"][1]["inlineData"]["mimeType"], "image/jpeg");
+        assert_eq!(image["contents"][2]["parts"][1]["inlineData"]["data"], "dGVzdA==");
+        assert_eq!(image["contents"][1]["role"], "model");
+    }
+
+    #[test]
+    fn gemini_returns_only_visible_text() {
+        let reply = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"draft"},{"text":"All set!"}]}}]}"#;
+        assert_eq!(parse_gemini_response_text(reply).as_deref(), Some("All set!"));
+    }
 
     #[test]
     fn validates_local_and_https_endpoints_and_blocks_plain_remote_http() {

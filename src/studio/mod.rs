@@ -64,6 +64,7 @@ pub enum Event {
     },
     DraftReady(Result<(), String>),
     LlmProbed(chibi_companion::llm::LlmProbeResult),
+    LlmModelsLoaded(String, String, Result<Vec<String>, String>),
     ZonePicked(Option<chibi_companion::config::MovementZone>),
 }
 
@@ -681,6 +682,9 @@ impl StudioApp {
             Event::DraftReady(result) => self.creator.draft_ready(cx, result),
             Event::LlmProbed(res) => {
                 self.performance.apply_llm_probe(res, cx);
+            }
+            Event::LlmModelsLoaded(id, catalog, result) => {
+                self.performance.apply_llm_models(id, catalog, result);
             }
             Event::ZonePicked(Some(zone)) => {
                 if cx.update_settings(|s| {

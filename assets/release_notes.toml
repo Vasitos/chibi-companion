@@ -6,7 +6,7 @@
 title = "Tu chibi opina"
 highlights = [
   "En Windows y Linux con X11, tu chibi puede comentar imágenes de la ventana del juego si lo autorizas. En Wayland y macOS sigue disponible la IA de texto.",
-  "Busca y selecciona modelos en Proveedores. Chibi comprueba si aceptan imágenes y explica por qué las capturas están en pausa.",
+  "Filtra y elige modelos desde un solo campo en Proveedores. Gemini puede completar la prueba de visión y comentar capturas si lo activas.",
   "Activa los comentarios musicales para que tu chibi hable de la canción y su artista cuando cambie la pista.",
   "Haz clic derecho y elige «¿Qué opinas?» en Windows o Linux.",
   "En Personaje, activa por separado la música, los comentarios de juego y las capturas. Configura tus modelos en Proveedores."
@@ -16,7 +16,7 @@ highlights = [
 title = "Hear what your chibi thinks"
 highlights = [
   "On Windows and Linux with X11, you can let your chibi comment on images of your game window. Text AI remains available on Wayland and macOS.",
-  "Search and select models in Providers. Chibi checks whether they accept images and explains when capture is paused.",
+  "Filter and select models in one field in Providers. Gemini can complete the vision test and comment on screenshots when enabled.",
   "Turn on music comments for a reaction to the song and artist when the track changes.",
   "Right-click and choose “What do you think?” on Windows or Linux.",
   "In Character, turn music, game comments and screenshots on or off independently. Set up your models in Providers."
@@ -26,7 +26,7 @@ highlights = [
 title = "ちびの感想を聞いてみよう"
 highlights = [
   "Windows と Linux の X11 では、許可するとちびがゲームウィンドウの画像にコメントします。Wayland と macOS でもテキスト AI を利用できます。",
-  "「プロバイダー」でモデルを検索して選べます。ちびが画像対応を確認し、キャプチャが一時停止している理由を表示します。",
+  "「プロバイダー」の一つの欄でモデルを絞り込んで選べます。Gemini の画像対応テストに成功すると、有効化したゲーム画面にコメントできます。",
   "音楽コメントを有効にすると、曲が変わったときにちびが曲やアーティストについて話します。",
   "Windows と Linux で右クリックして「どう思う？」を選べます。",
   "「キャラクター」で音楽、ゲームへのコメント、ゲーム画面の撮影を個別に切り替えられます。モデルは「プロバイダー」で設定できます。"

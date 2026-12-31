@@ -78,8 +78,8 @@ pub struct Performance {
     llm_statuses: HashMap<String, (String, ProviderProbeState, String)>,
     llm_pending: std::collections::VecDeque<String>,
     llm_checking: Option<String>,
-    llm_models: HashMap<String, Vec<String>>,
-    llm_model_filters: HashMap<String, String>,
+    llm_models: HashMap<String, (String, Result<Vec<String>, String>)>,
+    llm_list_pending: Option<String>,
     ai_character: bool,
     ai_games: Vec<String>,
     /// Modal privacy disclaimer shown when enabling AI or screen-context awareness.
@@ -109,7 +109,7 @@ impl Performance {
             llm_pending: Default::default(),
             llm_checking: None,
             llm_models: HashMap::new(),
-            llm_model_filters: HashMap::new(),
+            llm_list_pending: None,
             ai_character: true,
             ai_games: llm::GameHistory::load().names,
             ai_disclaimer_open: false,
@@ -127,7 +127,7 @@ impl Performance {
             return;
         }
         if !res.models.is_empty() {
-            self.llm_models.insert(res.provider_id.clone(), res.models);
+            self.llm_models.insert(res.provider_id.clone(), (provider.catalog_id(), Ok(res.models)));
         }
         provider.set_vision(res.vision_verified);
         if cx.settings.llm.providers.iter().any(|p| {
@@ -143,6 +143,10 @@ impl Performance {
             });
         }
         self.llm_statuses.insert(res.provider_id, (res.target_id, res.state, res.status_text));
+    }
+
+    pub fn apply_llm_models(&mut self, id: String, catalog: String, result: Result<Vec<String>, String>) {
+        self.llm_models.insert(id, (catalog, result));
     }
 
     fn llm_status(&self, provider: &llm::AiProviderConfig) -> Option<(ProviderProbeState, String)> {
@@ -777,7 +781,9 @@ impl Performance {
                     let is_builtin = self.llm_draft.providers[idx].builtin;
                     let kind = self.llm_draft.providers[idx].kind;
                     let probe_info = self.llm_status(&self.llm_draft.providers[idx]);
-                    let models_for_p = self.llm_models.get(&pid).cloned().unwrap_or_default();
+                    let models_for_p = self.llm_models.get(&pid)
+                        .filter(|(catalog, _)| *catalog == self.llm_draft.providers[idx].catalog_id())
+                        .map(|(_, models)| models);
 
                     egui::Frame::new()
                         .fill(color(p.bg))
@@ -884,50 +890,87 @@ impl Performance {
                                     );
                                 }
 
-                                muted(ui, &p, tr("Modelo (puedes escribir uno o elegir de la lista)"));
-                                let model_entry = ui.add(
-                                    egui::TextEdit::singleline(&mut self.llm_draft.providers[idx].model)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                let mut select_model = None;
-                                if !models_for_p.is_empty() {
-                                    let filter = self.llm_model_filters.entry(pid.clone()).or_default();
-                                    ui.label(tr("Buscar modelos"));
-                                    ui.add(egui::TextEdit::singleline(filter)
-                                        .hint_text(tr("Filtrar modelo…"))
-                                        .desired_width(f32::INFINITY));
-                                    let needle = filter.trim().to_lowercase();
-                                    let matches: Vec<_> = models_for_p.iter()
-                                        .filter(|m| m.to_lowercase().contains(&needle))
-                                        .collect();
-                                    let label = if matches.is_empty() {
-                                        tr("No hay modelos que coincidan").to_string()
-                                    } else {
-                                        trf("Modelos disponibles ({0})", &[&matches.len()])
-                                    };
-                                    ui.add_enabled_ui(!matches.is_empty(), |ui| {
-                                        egui::ComboBox::from_id_salt(("llm_models", &pid))
-                                            .selected_text(label)
-                                            .width(260.0)
-                                            .show_ui(ui, |ui| {
-                                                for model in matches {
-                                                    let selected = self.llm_draft.providers[idx].model.trim() == model;
-                                                    if ui.selectable_label(selected, model).clicked() {
-                                                        select_model = Some(model.clone());
-                                                    }
-                                                }
-                                            });
+                                let model_label = tr("Modelo (puedes escribir uno o elegir de la lista)");
+                                let label = ui.label(model_label);
+                                let popup_id = ui.make_persistent_id(("models", &pid));
+                                let (model_entry, arrow) = ui.horizontal(|ui| {
+                                    let model_entry = ui.add(
+                                        egui::TextEdit::singleline(&mut self.llm_draft.providers[idx].model)
+                                            .hint_text(tr("Filtrar modelo…"))
+                                            .desired_width((ui.available_width() - 42.0).max(60.0)),
+                                    ).labelled_by(label.id);
+                                    let arrow = ui.button("▾").on_hover_text(tr("Buscar modelos"));
+                                    arrow.widget_info(|| egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button, true, tr("Buscar modelos"),
+                                    ));
+                                    (model_entry, arrow)
+                                }).inner;
+                                let filter_id = popup_id.with("filter");
+                                let open_from_keyboard = model_entry.has_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                                let filter_list = if model_entry.changed() || arrow.clicked() || open_from_keyboard {
+                                    let filter = model_entry.changed();
+                                    ui.data_mut(|data| data.insert_temp(filter_id, filter));
+                                    ui.memory_mut(|memory| {
+                                        if filter || open_from_keyboard {
+                                            memory.open_popup(popup_id);
+                                        } else {
+                                            memory.toggle_popup(popup_id);
+                                        }
                                     });
-                                }
-                                let picked = select_model.is_some();
-                                if let Some(model) = select_model {
+                                    if models_for_p.is_none() && self.llm_draft.providers[idx].is_configured()
+                                        && !cx.is_busy()
+                                    {
+                                        self.llm_list_pending = Some(pid.clone());
+                                    }
+                                    filter
+                                } else {
+                                    ui.data(|data| data.get_temp::<bool>(filter_id)).unwrap_or(false)
+                                };
+                                let model = self.llm_draft.providers[idx].model.trim();
+                                let needle = if filter_list { model.to_lowercase() } else { String::new() };
+                                let anchor = model_entry.clone().union(arrow);
+                                let mut picked_model = None;
+                                egui::popup_below_widget(ui, popup_id, &anchor, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                                    match models_for_p {
+                                        Some(Ok(models)) => {
+                                            let matches: Vec<_> = models.iter()
+                                                .filter(|name| name.to_lowercase().contains(&needle))
+                                                .collect();
+                                            if matches.is_empty() {
+                                                muted(ui, &p, tr("No hay modelos que coincidan"));
+                                            } else {
+                                                muted(ui, &p, trf("Modelos disponibles ({0})", &[&matches.len()]));
+                                                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                                                    for name in matches {
+                                                        if ui.selectable_label(model == name, name).clicked() {
+                                                            picked_model = Some(name.clone());
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        Some(Err(error)) => muted(ui, &p, error),
+                                        None if cx.is_busy() => muted(ui, &p, tr("Comprobando conexión y modelos IA…")),
+                                        None => {}
+                                    };
+                                    if ui.add_enabled(!cx.is_busy(), egui::Button::new(tr("Cargar modelos"))).clicked() {
+                                        self.llm_list_pending = Some(pid.clone());
+                                    }
+                                });
+                                let enter = model_entry.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let picked = picked_model.is_some();
+                                if let Some(model) = picked_model {
                                     self.llm_draft.providers[idx].model = model;
+                                }
+                                if enter || picked {
+                                    ui.memory_mut(|memory| memory.close_popup());
                                 }
                                 let provider = &self.llm_draft.providers[idx];
                                 let target = provider.target_id();
-                                if (picked || model_entry.lost_focus())
+                                if (picked || enter)
                                     && !provider.model.trim().is_empty()
-                                    && self.llm_status(provider).is_none()
+                                    && !self.llm_statuses.get(&pid).is_some_and(|(checked, _, _)| *checked == target)
                                 {
                                     let model = provider.model.clone();
                                     let mut save_model = false;
@@ -947,9 +990,6 @@ impl Performance {
                                     probe_provider = Some(provider.clone());
                                 }
 
-                                if ui.button(tr("Cargar modelos")).clicked() {
-                                    probe_provider = Some(provider.clone());
-                                }
                                 let (host, local) = provider.image_destination();
                                 let destination = if local {
                                     tr("Destino local (puede reenviar datos)")
@@ -1249,7 +1289,15 @@ impl Performance {
                 self.queue_llm_probe(prov.id);
             }
             if !cx.is_busy() {
-                while let Some(id) = self.llm_pending.pop_front() {
+                if let Some(id) = self.llm_list_pending.take() {
+                    if let Some(prov) = self.llm_draft.providers.iter().find(|p| p.id == id).cloned() {
+                        cx.background(tr("Comprobando conexión y modelos IA…"), move || {
+                            Event::LlmModelsLoaded(id, prov.catalog_id(), llm::fetch_provider_models(&prov))
+                        });
+                    }
+                }
+                while !cx.is_busy() {
+                    let Some(id) = self.llm_pending.pop_front() else { break };
                     if let Some(prov) = self.llm_draft.providers.iter().find(|p| p.id == id).cloned() {
                         self.llm_checking = Some(prov.id.clone());
                         cx.background(tr("Comprobando conexión y modelos IA…"), move || {
@@ -2334,7 +2382,7 @@ mod tests {
             llm_pending: Default::default(),
             llm_checking: None,
             llm_models: HashMap::new(),
-            llm_model_filters: HashMap::new(),
+            llm_list_pending: None,
             ai_character: true,
             ai_games: llm::GameHistory::load().names,
             ai_disclaimer_open: false,
