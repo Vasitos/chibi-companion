@@ -125,6 +125,7 @@ pub enum PermissionState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemPermissionStatus {
     Granted,
+    #[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only Windows reports system capture denial"))]
     DeniedBySystem,
     Unsupported,
 }

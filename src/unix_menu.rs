@@ -9,13 +9,11 @@ use tiny_skia::{
 };
 
 use crate::character::CharacterEntry;
-use crate::config::ActionPace;
 use crate::i18n::{tr, trf};
 use chibi_companion::plugin_host::PluginMenuCommand;
 use crate::renderer::TextFont;
-use crate::sound::AlarmSoundPreset;
 use crate::state::{CompanionState, StudyTimerMode};
-use crate::theme::{ThemeId, ThemePalette};
+use crate::theme::ThemePalette;
 
 const MENU_WIDTH: f32 = 236.0;
 const HEADER_HEIGHT: f32 = 30.0;
@@ -28,15 +26,10 @@ pub enum MenuPage {
     Root,
     Characters,
     Study,
-    Themes,
-    Sounds,
     Gestures,
     Toys,
     Plugins,
     ChibiLink,
-    Settings,
-    Pace,
-    Size,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,24 +43,14 @@ pub enum MenuAction {
     ResetStudy,
     StopStudy,
     TogglePomodoroDnd,
-    SelectTheme(ThemeId),
-    SelectSound(AlarmSoundPreset),
     TriggerGesture(CompanionState, bool),
     SpawnToy(crate::state::ToyKind),
     RunPluginCommand(PluginMenuCommand),
-    SetSize(i32),
-    SetActionPace(ActionPace),
-    ToggleAutoMusic,
-    ToggleAutoActivity,
-    ToggleAutoMove,
     Opinion,
-    ToggleBubbles,
     ToggleChibiLink,
     CheckChibiLinkPeer,
     NewChibiLinkCode,
     ForgetChibiLink,
-    ToggleGravity,
-    ToggleAutostart,
     OpenStudio,
     GoHome,
     Quit,
@@ -92,20 +75,20 @@ pub struct MenuSnapshot<'a> {
     pub characters: &'a [CharacterEntry],
     pub active_character_id: &'a str,
     pub active_character_name: &'a str,
-    pub active_theme: ThemeId,
-    pub active_sound: AlarmSoundPreset,
-    pub active_pace: ActionPace,
+
+
+
     pub study_mode: StudyTimerMode,
     pub study_running: bool,
     pub pomodoro_dnd: bool,
-    pub auto_music: bool,
-    pub auto_activity: bool,
-    pub auto_move: bool,
+
+
+
     pub ai_enabled: bool,
-    pub show_bubbles: bool,
-    pub size_px: i32,
-    pub gravity: bool,
-    pub autostart: bool,
+
+
+
+
     pub link_connected: bool,
     pub link_has_saved: bool,
     pub link_peer_name: &'a str,
@@ -169,15 +152,10 @@ impl UnixContextMenu {
             MenuPage::Root => "Chibi Companion",
             MenuPage::Characters => tr("Cambiar personaje"),
             MenuPage::Study => tr("Estudio y reloj"),
-            MenuPage::Themes => tr("Tema y paleta"),
-            MenuPage::Sounds => tr("Sonidos y alarmas"),
             MenuPage::Gestures => tr("Gestos y poses"),
             MenuPage::Toys => tr("Juguetes y juegos"),
             MenuPage::Plugins => tr("Plugins"),
             MenuPage::ChibiLink => "Chibi Link",
-            MenuPage::Settings => tr("Ajustes"),
-            MenuPage::Pace => tr("Ritmo de acciones"),
-            MenuPage::Size => tr("Tamaño del chibi"),
         }
     }
 
@@ -355,32 +333,6 @@ impl UnixContextMenu {
                 });
                 items
             }
-            MenuPage::Themes => {
-                let mut items = vec![back_item()];
-                for &theme in ThemeId::ALL {
-                    items.push(MenuItem {
-                        label: truncate_label(theme.display_name(), 22),
-                        active: theme == snap.active_theme,
-                        submenu: false,
-                        danger: false,
-                        effect: ItemEffect::Action(MenuAction::SelectTheme(theme)),
-                    });
-                }
-                items
-            }
-            MenuPage::Sounds => {
-                let mut items = vec![back_item()];
-                for &preset in &AlarmSoundPreset::ALL {
-                    items.push(MenuItem {
-                        label: truncate_label(preset.display_name(), 22),
-                        active: preset == snap.active_sound,
-                        submenu: false,
-                        danger: false,
-                        effect: ItemEffect::Action(MenuAction::SelectSound(preset)),
-                    });
-                }
-                items
-            }
             MenuPage::Toys => std::iter::once(back_item())
                 .chain(crate::state::ToyKind::ALL.into_iter().map(|kind| MenuItem {
                     label: kind.menu_label().to_string(),
@@ -498,104 +450,6 @@ impl UnixContextMenu {
                     )),
                 },
             ],
-            MenuPage::Settings => vec![
-                back_item(),
-                MenuItem {
-                    label: truncate_label(tr("Detectar música"), 22),
-                    active: snap.auto_music,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleAutoMusic),
-                },
-                MenuItem {
-                    label: truncate_label(tr("Detectar juegos, series y estudio"), 22),
-                    active: snap.auto_activity,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleAutoActivity),
-                },
-                MenuItem {
-                    label: truncate_label(tr("Movimiento automático"), 22),
-                    active: snap.auto_move,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleAutoMove),
-                },
-                MenuItem {
-                    label: tr("Ritmo de acciones").to_string(),
-                    active: false,
-                    submenu: true,
-                    danger: false,
-                    effect: ItemEffect::Navigate(MenuPage::Pace),
-                },
-                MenuItem {
-                    label: if snap.gravity {
-                        tr("Gravedad: Sí").to_string()
-                    } else {
-                        tr("Gravedad: No").to_string()
-                    },
-                    active: snap.gravity,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleGravity),
-                },
-                MenuItem {
-                    label: truncate_label(tr("Mensajitos bonitos"), 22),
-                    active: snap.show_bubbles,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleBubbles),
-                },
-                MenuItem {
-                    label: if snap.autostart {
-                        tr("Auto-inicio: Sí").to_string()
-                    } else {
-                        tr("Auto-inicio: No").to_string()
-                    },
-                    active: snap.autostart,
-                    submenu: false,
-                    danger: false,
-                    effect: ItemEffect::Action(MenuAction::ToggleAutostart),
-                },
-                MenuItem {
-                    label: trf("Tamaño: {0} px", &[&snap.size_px]),
-                    active: false,
-                    submenu: true,
-                    danger: false,
-                    effect: ItemEffect::Navigate(MenuPage::Size),
-                },
-            ],
-            MenuPage::Pace => {
-                let mut items = vec![back_item()];
-                for &pace in &ActionPace::ALL {
-                    items.push(MenuItem {
-                        label: truncate_label(pace.display_name(), 22),
-                        active: pace == snap.active_pace,
-                        submenu: false,
-                        danger: false,
-                        effect: ItemEffect::Action(MenuAction::SetActionPace(pace)),
-                    });
-                }
-                items
-            }
-            MenuPage::Size => {
-                let mut items = vec![back_item()];
-                for (label, px) in [
-                    (tr("Pequeña (145 px)"), 145),
-                    (tr("Mediana (190 px)"), 190),
-                    (tr("Grande (235 px)"), 235),
-                    (tr("Extra grande (285 px)"), 285),
-                ] {
-                    items.push(MenuItem {
-                        label: label.to_string(),
-                        active: (snap.size_px - px).abs() <= 10,
-                        submenu: false,
-                        danger: false,
-                        effect: ItemEffect::Action(MenuAction::SetSize(px)),
-                    });
-                }
-                items
-            }
             MenuPage::ChibiLink => {
                 let mut items = vec![back_item()];
                 if snap.link_has_saved {
@@ -983,20 +837,20 @@ mod tests {
             characters: &chars,
             active_character_id: "rias",
             active_character_name: "Rias",
-            active_theme: ThemeId::Dark,
-            active_sound: AlarmSoundPreset::Chime,
-            active_pace: ActionPace::Normal,
+
+
+
             study_mode: StudyTimerMode::Off,
             study_running: false,
             pomodoro_dnd: true,
-            auto_music: true,
-            auto_activity: true,
-            auto_move: true,
+
+
+
             ai_enabled: false,
-            show_bubbles: true,
-            size_px: 195,
-            gravity: true,
-            autostart: false,
+
+
+
+
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
@@ -1038,20 +892,20 @@ mod tests {
             characters: &chars,
             active_character_id: "rias",
             active_character_name: "Rias",
-            active_theme: ThemeId::Dark,
-            active_sound: AlarmSoundPreset::Chime,
-            active_pace: ActionPace::Normal,
+
+
+
             study_mode: StudyTimerMode::Off,
             study_running: false,
             pomodoro_dnd: true,
-            auto_music: true,
-            auto_activity: true,
-            auto_move: true,
+
+
+
             ai_enabled: false,
-            show_bubbles: true,
-            size_px: 120,
-            gravity: true,
-            autostart: false,
+
+
+
+
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
@@ -1076,20 +930,20 @@ mod tests {
             characters: &chars,
             active_character_id: "rias",
             active_character_name: "Rias",
-            active_theme: ThemeId::Dark,
-            active_sound: AlarmSoundPreset::Chime,
-            active_pace: ActionPace::Normal,
+
+
+
             study_mode: StudyTimerMode::Off,
             study_running: false,
             pomodoro_dnd: true,
-            auto_music: true,
-            auto_activity: true,
-            auto_move: true,
+
+
+
             ai_enabled: true,
-            show_bubbles: true,
-            size_px: 120,
-            gravity: true,
-            autostart: false,
+
+
+
+
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
@@ -1115,20 +969,20 @@ mod tests {
             characters: &chars,
             active_character_id: "drx-akali-elite",
             active_character_name: "DRX Akali (Elite)",
-            active_theme: ThemeId::Ocean,
-            active_sound: AlarmSoundPreset::Chime,
-            active_pace: ActionPace::Normal,
+
+
+
             study_mode: StudyTimerMode::PomodoroFocus,
             study_running: true,
             pomodoro_dnd: true,
-            auto_music: true,
-            auto_activity: true,
-            auto_move: true,
+
+
+
             ai_enabled: false,
-            show_bubbles: true,
-            size_px: 195,
-            gravity: true,
-            autostart: false,
+
+
+
+
             link_connected: false,
             link_has_saved: false,
             link_peer_name: "",
@@ -1138,7 +992,7 @@ mod tests {
         menu.toggle(347.0, 323.0);
 
         let mut pm = Pixmap::new(347, 323).expect("valid pixmap");
-        menu.draw(&mut pm, None, &snap, &ThemeId::Ocean.palette());
+        menu.draw(&mut pm, None, &snap, &crate::theme::ThemeId::Ocean.palette());
         assert!(pm.data().iter().any(|&b| b != 0));
 
         let act = menu.on_left_click(2.0, 2.0, &snap);
@@ -1153,20 +1007,20 @@ mod tests {
             characters: &chars,
             active_character_id: "rias",
             active_character_name: "Rias",
-            active_theme: ThemeId::Dark,
-            active_sound: AlarmSoundPreset::Chime,
-            active_pace: ActionPace::Normal,
+
+
+
             study_mode: StudyTimerMode::Off,
             study_running: false,
             pomodoro_dnd: true,
-            auto_music: true,
-            auto_activity: true,
-            auto_move: true,
+
+
+
             ai_enabled: false,
-            show_bubbles: true,
-            size_px: 195,
-            gravity: true,
-            autostart: false,
+
+
+
+
             link_connected: true,
             link_has_saved: true,
             link_peer_name: "Lenis",

@@ -9,7 +9,7 @@ highlights = [
   "Comprueba adónde se envían las imágenes de juegos y vuelve a dar permiso si cambias de servidor o modelo.",
   "Activa los comentarios musicales para que tu chibi hable de la canción y su artista cuando cambie la pista.",
   "Haz clic derecho y elige «¿Qué opinas?» en Windows o Linux.",
-  "En Studio, configura los proveedores por separado y ajusta la personalidad, la frecuencia y los permisos por juego en Personaje."
+  "En Personaje, activa por separado la música, los comentarios de juego y las capturas. Configura tus modelos en Proveedores."
 ]
 
 [en]
@@ -19,7 +19,7 @@ highlights = [
   "Check where game images go and approve them again if you change the server or model.",
   "Turn on music comments for a reaction to the song and artist when the track changes.",
   "Right-click and choose “What do you think?” on Windows or Linux.",
-  "In Studio, set up providers separately and use Character to adjust personality, comment frequency and permissions for each game."
+  "In Character, turn music, game comments and screenshots on or off independently. Set up your models in Providers."
 ]
 
 [ja]
@@ -29,5 +29,5 @@ highlights = [
   "ゲーム画像の送信先を確認できます。サーバーやモデルを変更すると、再度許可が必要です。",
   "音楽コメントを有効にすると、曲が変わったときにちびが曲やアーティストについて話します。",
   "Windows と Linux で右クリックして「どう思う？」を選べます。",
-  "Studio ではプロバイダーを個別に設定し、「キャラクター」で性格やコメントの頻度、ゲームごとの許可を調整できます。"
+  "「キャラクター」で音楽、ゲームへのコメント、ゲーム画面の撮影を個別に切り替えられます。モデルは「プロバイダー」で設定できます。"
 ]

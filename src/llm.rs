@@ -265,6 +265,7 @@ pub struct LlmConfig {
     /// Allow gentle proactive AI comments when your activity or screen context changes meaningfully.
     pub proactive_comments: bool,
     pub music_comments: bool,
+    pub game_comments: bool,
     pub comment_interval_secs: u64,
     pub visual_games: bool,
     pub excluded_games: Vec<String>,
@@ -285,6 +286,7 @@ impl Default for LlmConfig {
             screen_disclaimer_accepted: false,
             proactive_comments: true,
             music_comments: false,
+            game_comments: false,
             comment_interval_secs: 120,
             visual_games: false,
             excluded_games: Vec::new(),

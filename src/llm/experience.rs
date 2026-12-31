@@ -474,14 +474,16 @@ impl LlmCompanionClient {
             self.track = Track::default();
         }
         if speak
-            && cfg.visual_games
+            && (cfg.visual_games || cfg.game_comments)
             && model.settings.auto_activity
             && act.kind == ActivityKind::Gaming
         {
             let game = clean_line(&act.game_name, 80);
             if game != self.game {
                 if sanitize_screen_context("", &game).as_deref() == Some(game.as_str()) {
-                    GameHistory::record(&game);
+                    if cfg.visual_games {
+                        GameHistory::record(&game);
+                    }
                     self.game = game;
                 } else {
                     self.game.clear();
@@ -489,6 +491,9 @@ impl LlmCompanionClient {
             }
         } else {
             self.game.clear();
+            if self.last_context.starts_with("game:") {
+                self.last_context.clear();
+            }
         }
 
         if let Some((game, jpeg)) = frame {
@@ -520,7 +525,7 @@ impl LlmCompanionClient {
                 || p.config != model.settings.llm
                 || (!p.game.is_empty()
                     && (p.game != self.game
-                        || sanitize_screen_context(&act.foreground_app, &act.foreground_title)
+                        || p.access.is_some() && sanitize_screen_context(&act.foreground_app, &act.foreground_title)
                             .is_none()))
                 || (!p.track.is_empty() && p.track != self.track.key);
             if p.stale {
@@ -584,16 +589,29 @@ impl LlmCompanionClient {
             }
             return;
         }
-        // Keep the legacy master for generic remarks. Explicit music and game
-        // permissions above are independent of click reactions.
+        if act.kind == ActivityKind::Gaming {
+            let sig = format!("game:{}", self.game);
+            if cfg.game_comments
+                && !self.game.is_empty()
+                && sig != self.last_context
+            {
+                self.last_context = sig;
+                self.start(
+                    model,
+                    character,
+                    Request::Game,
+                    self.game.clone(),
+                    None,
+                    "Make a brief in-character comment about the detected game. Use only its name as context. Do not claim to see the game.".into(),
+                    None,
+                );
+            }
+            return;
+        }
         if !cfg.dynamic_bubbles
             || !cfg.proactive_comments
             || !model.settings.auto_activity
             || act.kind == ActivityKind::None
-            || (act.kind == ActivityKind::Gaming
-                && cfg.visual_games
-                && game_capture_capability().is_supported()
-                && cfg.allows_game(&self.game))
         {
             return;
         }
@@ -641,7 +659,7 @@ impl LlmCompanionClient {
         let pending = Pending {
             access: jpeg.as_ref().map(|v| v.access.clone()),
             result,
-            game: if jpeg.is_some() {
+            game: if jpeg.is_some() || request == Request::Game {
                 label.clone()
             } else {
                 String::new()

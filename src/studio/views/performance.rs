@@ -106,8 +106,8 @@ impl Performance {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
-            ai_character: false,
-            ai_games: Vec::new(),
+            ai_character: true,
+            ai_games: llm::GameHistory::load().names,
             ai_disclaimer_open: false,
             ai_disclaimer_enables_screen: false,
             cached_char_meta: None,
@@ -340,7 +340,7 @@ impl Performance {
             let sections = [
                 (SettingsSection::General, tr("General"), false),
                 (SettingsSection::Appearance, tr("Apariencia"), false),
-                (SettingsSection::Ai, tr("IA y Proveedores"), cx.settings.llm.enabled),
+                (SettingsSection::Ai, tr("IA del chibi"), cx.settings.llm.enabled),
                 (SettingsSection::Sound, tr("Sonido y alarmas"), false),
             ];
             for (sec, label, marked) in sections {
@@ -452,13 +452,6 @@ impl Performance {
                             accept_ai_only = true;
                         }
                     }
-                    if !self.ai_disclaimer_enables_screen
-                        && ui
-                            .button(tr("Activar IA + contexto de pantalla"))
-                            .clicked()
-                    {
-                        accept_with_screen = true;
-                    }
                     if ui.button(tr("Cancelar")).clicked() {
                         cancel = true;
                     }
@@ -466,7 +459,9 @@ impl Performance {
             });
 
         if accept_with_screen || accept_ai_only {
-            self.llm_draft.enabled = true;
+            if accept_ai_only {
+                self.llm_draft.enabled = true;
+            }
             self.llm_draft.screen_disclaimer_accepted = true;
             if accept_with_screen {
                 self.llm_draft.screen_awareness = true;
@@ -569,7 +564,7 @@ impl Performance {
         }
 
         ui.horizontal_wrapped(|ui| {
-            section(ui, tr("IA y diálogos dinámicos (Multi-proveedor)"));
+            section(ui, tr("IA del chibi"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.hyperlink_to(tr("Guía interactiva de API keys →"), AI_WEB_GUIDE_URL);
             });
@@ -578,15 +573,6 @@ impl Performance {
         use chibi_companion::platform::game_capture::DisplayServer;
         let capability = llm::game_capture_capability();
         let supported = capability.is_supported();
-        if !supported {
-            let message = match capability.display_server {
-                DisplayServer::Wayland => tr("Wayland no permite capturar juegos aquí. Puedes seguir usando la IA de texto."),
-                DisplayServer::Quartz => tr("La captura de juegos aún no está disponible en macOS. Puedes seguir usando la IA de texto."),
-                _ => tr("La captura de juegos no está disponible en esta sesión. Puedes seguir usando la IA de texto."),
-            };
-            muted(ui, &p, message);
-        }
-
         // Clear live status banner so users instantly know if AI is active, ready, or off
         let mut enabled = cx.settings.llm.enabled;
         let active_chain = self.llm_draft.active_chain();
@@ -596,114 +582,119 @@ impl Performance {
             .and_then(|prov| self.llm_statuses.get(&prov.id).cloned());
         let mut quick_probe: Option<llm::AiProviderConfig> = None;
 
-        egui::Frame::new()
-            .fill(color(p.bg))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                if enabled {
-                    success(&p).gamma_multiply(0.6)
-                } else {
-                    color(p.border)
-                },
-            ))
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if !enabled {
-                        badge(ui, tr("IA desactivada"), color(p.text_muted));
-                        muted(ui, &p, tr("Frases integradas del chibi · 0 tráfico de red."));
-                    } else if let Some((ProviderProbeState::Connected, _)) = &primary_probe {
-                        badge(ui, tr("IA funcionando"), success(&p));
-                        if let Some(prov) = &primary_prov {
-                            muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
-                        }
-                    } else if let Some((ProviderProbeState::Error, _)) = &primary_probe {
-                        badge(ui, tr("Error de conexión"), warning(&p));
-                        if let Some(prov) = &primary_prov {
-                            muted(ui, &p, format!("· {}", prov.name));
-                        }
-                    } else if let Some(prov) = &primary_prov {
-                        badge(ui, tr("IA activa y lista"), success(&p));
-                        muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
-                    } else {
-                        badge(ui, tr("Sin proveedor listo"), warning(&p));
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !enabled {
-                            if primary(ui, &p, tr("Modo rápido (Gratis, sin API key)")).clicked() {
-                                // Ensure Pollinations fast keyless slot is enabled & first
-                                if let Some(pos) = self
-                                    .llm_draft
-                                    .providers
-                                    .iter()
-                                    .position(|prov| prov.id == "pollinations")
-                                {
-                                    self.llm_draft.providers[pos].enabled = true;
-                                    let pol = self.llm_draft.providers.remove(pos);
-                                    self.llm_draft.providers.insert(0, pol);
-                                }
-                                if !self.llm_draft.screen_disclaimer_accepted {
-                                    self.ai_disclaimer_open = true;
-                                    self.ai_disclaimer_enables_screen = false;
-                                } else {
-                                    self.llm_draft.enabled = true;
-                                    let to_save = self.llm_draft.normalized();
-                                    if cx.update_settings(|s| s.llm = to_save.clone()) {
-                                        self.llm_draft = to_save;
-                                        enabled = true;
-                                        quick_probe = self.llm_draft.providers.first().cloned();
-                                        cx.toast(tr("Modo rápido de IA activado (Pollinations gratis)"));
-                                    }
-                                }
-                            }
-                        } else if let Some(prov) = &primary_prov {
-                            if ui
-                                .add_enabled(
-                                    !cx.is_busy(),
-                                    egui::Button::new(tr("Probar si funciona")),
-                                )
-                                .clicked()
-                            {
-                                quick_probe = Some(prov.clone());
-                            }
-                        }
-                    });
-                });
-                if let Some((st, msg)) = &primary_probe {
-                    ui.add_space(4.0);
-                    let tint = match st {
-                        ProviderProbeState::Connected => success(&p),
-                        ProviderProbeState::Unconfigured => color(p.text_muted),
-                        ProviderProbeState::Error => warning(&p),
-                    };
-                    ui.add(egui::Label::new(RichText::new(msg).small().color(tint)).wrap());
-                }
-                ui.add_space(4.0);
-                muted(
-                    ui,
-                    &p,
-                    tr("Cómo usarla: 1) Activa el Modo rápido (gratis y sin cuenta) · 2) Haz clic en tu chibi o clic derecho → «Hablar con el chibi (IA)...» · 3) Personaliza cómo habla abajo."),
-                );
-            });
-        ui.add_space(6.0);
-
         if ui
-            .checkbox(&mut enabled, tr("Activar modelo IA (LLM)"))
+            .checkbox(&mut enabled, tr("Activar IA del chibi"))
             .changed()
         {
             if enabled && !self.llm_draft.screen_disclaimer_accepted {
                 self.ai_disclaimer_open = true;
                 self.ai_disclaimer_enables_screen = false;
-            } else {
+            } else if cx.update_settings(|s| s.llm.enabled = enabled) {
                 self.llm_draft.enabled = enabled;
-                let to_save = self.llm_draft.normalized();
-                cx.update_settings(|s| s.llm = to_save);
             }
         }
 
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_value(&mut self.ai_character, true, tr("Personaje")).clicked() {
+                self.ai_games = llm::GameHistory::load().names;
+            }
+            ui.selectable_value(&mut self.ai_character, false, tr("Proveedores"));
+        });
+        ui.separator();
+        if !enabled {
+            muted(ui, &p, tr("Puedes configurar las funciones ahora. Se usarán cuando actives la IA."));
+        }
+        if !self.ai_character {
+            egui::Frame::new()
+                .fill(color(p.bg))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    if enabled {
+                        success(&p).gamma_multiply(0.6)
+                    } else {
+                        color(p.border)
+                    },
+                ))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        if !enabled {
+                            badge(ui, tr("IA desactivada"), color(p.text_muted));
+                            muted(ui, &p, tr("Frases integradas del chibi · 0 tráfico de red."));
+                        } else if let Some((ProviderProbeState::Connected, _)) = &primary_probe {
+                            badge(ui, tr("IA funcionando"), success(&p));
+                            if let Some(prov) = &primary_prov {
+                                muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
+                            }
+                        } else if let Some((ProviderProbeState::Error, _)) = &primary_probe {
+                            badge(ui, tr("Error de conexión"), warning(&p));
+                            if let Some(prov) = &primary_prov {
+                                muted(ui, &p, format!("· {}", prov.name));
+                            }
+                        } else if let Some(prov) = &primary_prov {
+                            badge(ui, tr("IA activa y lista"), success(&p));
+                            muted(ui, &p, format!("· {} ({})", prov.name, prov.effective_model()));
+                        } else {
+                            badge(ui, tr("Sin proveedor listo"), warning(&p));
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !enabled {
+                                if primary(ui, &p, tr("Modo rápido (Gratis, sin API key)")).clicked() {
+                                    // Ensure Pollinations fast keyless slot is enabled & first
+                                    if let Some(pos) = self
+                                        .llm_draft
+                                        .providers
+                                        .iter()
+                                        .position(|prov| prov.id == "pollinations")
+                                    {
+                                        self.llm_draft.providers[pos].enabled = true;
+                                        let pol = self.llm_draft.providers.remove(pos);
+                                        self.llm_draft.providers.insert(0, pol);
+                                    }
+                                    if !self.llm_draft.screen_disclaimer_accepted {
+                                        self.ai_disclaimer_open = true;
+                                        self.ai_disclaimer_enables_screen = false;
+                                    } else {
+                                        self.llm_draft.enabled = true;
+                                        let to_save = self.llm_draft.normalized();
+                                        if cx.update_settings(|s| s.llm = to_save.clone()) {
+                                            self.llm_draft = to_save;
+                                            enabled = true;
+                                            quick_probe = self.llm_draft.providers.first().cloned();
+                                            cx.toast(tr("Modo rápido de IA activado (Pollinations gratis)"));
+                                        }
+                                    }
+                                }
+                            } else if let Some(prov) = &primary_prov {
+                                if ui
+                                    .add_enabled(
+                                        !cx.is_busy(),
+                                        egui::Button::new(tr("Probar si funciona")),
+                                    )
+                                    .clicked()
+                                {
+                                    quick_probe = Some(prov.clone());
+                                }
+                            }
+                        });
+                    });
+                    if let Some((st, msg)) = &primary_probe {
+                        ui.add_space(4.0);
+                        let tint = match st {
+                            ProviderProbeState::Connected => success(&p),
+                            ProviderProbeState::Unconfigured => color(p.text_muted),
+                            ProviderProbeState::Error => warning(&p),
+                        };
+                        ui.add(egui::Label::new(RichText::new(msg).small().color(tint)).wrap());
+                    }
+                });
+            ui.add_space(6.0);
+
+        }
         if let Some(prov) = quick_probe {
             if !cx.is_busy() {
                 cx.background(tr("Comprobando conexión y modelos IA…"), move || {
@@ -712,14 +703,7 @@ impl Performance {
             }
         }
 
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.ai_character, false, tr("Proveedores"));
-                if ui.selectable_value(&mut self.ai_character, true, tr("Personaje")).clicked() {
-                    self.ai_games = llm::GameHistory::load().names;
-                }
-            });
+        ui.scope(|ui| {
             let mut probe_provider: Option<llm::AiProviderConfig> = None;
             if !self.ai_character {
                 let mut move_up: Option<usize> = None;
@@ -1018,6 +1002,73 @@ impl Performance {
             } else {
                 ui.separator();
                 ui.add_space(4.0);
+                section(ui, tr("Funciones de IA"));
+                let mut music = cx.settings.llm.music_comments;
+                let mut games = cx.settings.llm.game_comments;
+                let mut vision = cx.settings.llm.visual_games;
+                let music_changed = ui.checkbox(&mut music, tr("Comentar la música")).changed();
+                muted(ui, &p, tr("Usa el título y el artista de la canción."));
+                let games_changed = ui.checkbox(&mut games, tr("Comentar el juego detectado")).changed();
+                muted(ui, &p, tr("Usa el nombre del juego."));
+                let vision_changed = ui.add_enabled(
+                    supported || vision,
+                    egui::Checkbox::new(&mut vision, tr("Comentar capturas de juegos")),
+                ).changed();
+                muted(ui, &p, tr("Envía capturas de la ventana del juego a los modelos visuales que autorices en Proveedores."));
+                if !supported {
+                    let message = match capability.display_server {
+                        DisplayServer::Wayland => tr("Wayland no permite capturar juegos aquí. Puedes seguir usando la IA de texto."),
+                        DisplayServer::Quartz => tr("La captura de juegos aún no está disponible en macOS. Puedes seguir usando la IA de texto."),
+                        _ => tr("La captura de juegos no está disponible en esta sesión. Puedes seguir usando la IA de texto."),
+                    };
+                    muted(ui, &p, message);
+                }
+                if (music_changed || games_changed || vision_changed) && cx.update_settings(|s| {
+                    if music_changed { s.llm.music_comments = music; }
+                    if games_changed { s.llm.game_comments = games; }
+                    if vision_changed { s.llm.visual_games = vision; }
+                }) {
+                    self.llm_draft.music_comments = cx.settings.llm.music_comments;
+                    self.llm_draft.game_comments = cx.settings.llm.game_comments;
+                    self.llm_draft.visual_games = cx.settings.llm.visual_games;
+                }
+                muted(ui, &p, tr("Haz clic derecho en tu chibi y elige «¿Qué opinas?» para pedirle una reacción."));
+                ui.add_space(8.0);
+                if self.llm_draft.visual_games || !self.ai_games.is_empty() {
+                    section(ui, tr("Historial de juegos"));
+                    if ui.button(tr("Actualizar")).clicked() {
+                        self.ai_games = llm::GameHistory::load().names;
+                    }
+                    if self.ai_games.is_empty() {
+                        muted(ui, &p, tr("Aún no se han detectado juegos."));
+                    }
+                    muted(ui, &p, tr("Elige qué juegos pueden compartir capturas."));
+                    let excluded = &cx.settings.llm.excluded_games;
+                    for name in excluded {
+                        if !self.ai_games.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                            self.ai_games.push(name.clone());
+                        }
+                    }
+                    let mut edit = None;
+                    for name in &self.ai_games {
+                        let mut allowed = !excluded.iter().any(|n| n.eq_ignore_ascii_case(name));
+                        if ui.checkbox(&mut allowed, name.as_str()).changed() {
+                            edit = Some((name.clone(), allowed));
+                        }
+                    }
+                    if let Some((name, allowed)) = edit {
+                        if cx.update_settings(|s| {
+                            if allowed {
+                                s.llm.excluded_games.retain(|n| !n.eq_ignore_ascii_case(&name));
+                            } else {
+                                s.llm.excluded_games.push(name);
+                            }
+                        }) {
+                            self.llm_draft.excluded_games = cx.settings.llm.excluded_games.clone();
+                        }
+                    }
+                }
+                ui.separator();
                 ui.label(
                     RichText::new(tr("Personalidad detallada para la IA (opcional)"))
                         .strong(),
@@ -1064,7 +1115,6 @@ impl Performance {
                 ui.add_space(6.0);
                 ui.add(egui::Slider::new(&mut self.llm_draft.comment_interval_secs, 30..=600)
                     .text(tr("Intervalo mínimo entre comentarios (s)")));
-                ui.checkbox(&mut self.llm_draft.music_comments, tr("Comentar canciones y compartir título y artista"));
                 ui.checkbox(
                     &mut self.llm_draft.dynamic_bubbles,
                     tr("Usar IA al interactuar y permitir comentarios de actividad"),
@@ -1107,37 +1157,7 @@ impl Performance {
                 );
                 ui.add_space(6.0);
 
-                ui.separator();
-                ui.add_enabled(supported || self.llm_draft.visual_games, egui::Checkbox::new(
-                    &mut self.llm_draft.visual_games,
-                    tr("Enviar imágenes de juegos a modelos visuales autorizados"),
-                ));
-                muted(ui, &p, tr("Al activar esta opción se incluyen todos los juegos. Solo se guardan los últimos 32 nombres en este PC, sin imágenes."));
-                if self.llm_draft.visual_games {
-                    if ui.button(tr("Actualizar")).clicked() {
-                        self.ai_games = llm::GameHistory::load().names;
-                    }
-                    if self.ai_games.is_empty() {
-                        muted(ui, &p, tr("Aún no se han detectado juegos."));
-                    }
-                    let excluded = &mut self.llm_draft.excluded_games;
-                    // Keep opt-outs editable even after the recent list rotates.
-                    for name in excluded.iter() {
-                        if !self.ai_games.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-                            self.ai_games.push(name.clone());
-                        }
-                    }
-                    for name in &self.ai_games {
-                        let mut allowed = !excluded.iter().any(|n| n.eq_ignore_ascii_case(name));
-                        if ui.checkbox(&mut allowed, name.as_str()).changed() {
-                            if allowed {
-                                excluded.retain(|n| !n.eq_ignore_ascii_case(name));
-                            } else {
-                                excluded.push(name.clone());
-                            }
-                        }
-                    }
-                }
+
             }
 
             let normalized_saved = cx.settings.llm.normalized();
@@ -2257,8 +2277,8 @@ mod tests {
             llm_statuses: HashMap::new(),
             llm_models: HashMap::new(),
             llm_model_filters: HashMap::new(),
-            ai_character: false,
-            ai_games: Vec::new(),
+            ai_character: true,
+            ai_games: llm::GameHistory::load().names,
             ai_disclaimer_open: false,
             ai_disclaimer_enables_screen: false,
             cached_char_meta: None,

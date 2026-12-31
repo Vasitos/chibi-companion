@@ -101,20 +101,10 @@ fn build_menu_snapshot<'a>(
         characters,
         active_character_id: &character.id,
         active_character_name: &character.manifest.name,
-        active_theme: model.settings.theme,
-        active_sound: model.settings.alarm_sound,
-        active_pace: model.settings.action_pace,
         study_mode: model.study_mode,
         study_running: model.study_running,
         pomodoro_dnd: model.settings.pomodoro_dnd,
-        auto_music: model.settings.auto_music,
-        auto_activity: model.settings.auto_activity,
-        auto_move: model.settings.auto_move,
         ai_enabled: model.settings.llm.enabled,
-        show_bubbles: model.settings.show_bubbles,
-        size_px: model.settings.size,
-        gravity: model.settings.gravity,
-        autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
         link_connected: link.is_connected(),
         link_has_saved: model.settings.chibi_link.has_saved_connection(),
         link_peer_name: peer_name,
@@ -425,50 +415,7 @@ impl UnixApp {
                 self.model.settings.pomodoro_dnd = !self.model.settings.pomodoro_dnd;
                 self.model.settings.save();
             }
-            MenuAction::SelectTheme(theme) => {
-                self.model.settings.theme = theme;
-                self.model.settings.save();
-                self.model.show_important_bubble(
-                    &trf("Tema: {0}", &[&theme.display_name()]),
-                    2.4,
-                    ParticleKind::Sparkle,
-                );
-            }
-            MenuAction::SelectSound(preset) => {
-                self.model.settings.alarm_sound = preset;
-                self.model.settings.save();
-                play_event_sound(
-                    preset,
-                    &self.model.settings.custom_alarm_path,
-                    self.model.settings.alarm_volume,
-                    SoundEvent::TimerDone,
-                );
-                self.model.show_important_bubble(
-                    &trf("Alarma: {0}", &[&preset.display_name()]),
-                    2.4,
-                    ParticleKind::Sparkle,
-                );
-            }
-            MenuAction::SetActionPace(pace) => {
-                self.model.set_action_pace(pace);
-            }
-            MenuAction::ToggleAutoMusic => {
-                self.model.settings.auto_music = !self.model.settings.auto_music;
-                self.model.settings.save();
-            }
-            MenuAction::ToggleAutoActivity => {
-                self.model.settings.auto_activity = !self.model.settings.auto_activity;
-                self.model.settings.save();
-            }
-            MenuAction::ToggleAutoMove => {
-                self.model.settings.auto_move = !self.model.settings.auto_move;
-                self.model.settings.save();
-            }
             MenuAction::Opinion => self.llm.ask_opinion(),
-            MenuAction::ToggleBubbles => {
-                self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
-                self.model.settings.save();
-            }
             MenuAction::RunPluginCommand(cmd) => self.model.run_plugin_command(&cmd, area),
             MenuAction::SpawnToy(kind) => {
                 self.peers.toss(kind, None, &mut self.model, area);
@@ -482,16 +429,6 @@ impl UnixApp {
             MenuAction::TriggerGesture(st, say) => {
                 self.model
                     .trigger_gesture(st, say, area, &self.character.manifest);
-            }
-            MenuAction::SetSize(px) => {
-                self.model.set_size(px, area);
-                self.model.settings.save();
-                let nw = self.model.window_width().max(1) as u32;
-                let nh = self.model.window_height().max(1) as u32;
-                if let Some(win) = &self.window {
-                    let _ = win.request_inner_size(PhysicalSize::new(nw, nh));
-                }
-                self.menu.update_canvas(nw as f32, nh as f32);
             }
             MenuAction::ToggleChibiLink => {
                 if self.model.settings.chibi_link.has_saved_connection() {
@@ -567,27 +504,6 @@ impl UnixApp {
                     2.6,
                     ParticleKind::Sparkle,
                 );
-            }
-            MenuAction::ToggleGravity => {
-                self.model.settings.gravity = !self.model.settings.gravity;
-                self.model.settings.save();
-                let msg = if self.model.settings.gravity {
-                    tr("Gravedad activada")
-                } else {
-                    tr("Gravedad desactivada")
-                };
-                self.model.say_custom(msg, 2.0);
-            }
-            MenuAction::ToggleAutostart => {
-                let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
-                if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
-                    let msg = if next {
-                        tr("¡Inicio automático activado!")
-                    } else {
-                        tr("Inicio automático desactivado")
-                    };
-                    self.model.say_custom(msg, 2.5);
-                }
             }
             MenuAction::OpenStudio => {
                 if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
