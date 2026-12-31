@@ -88,6 +88,8 @@ pub struct AiProviderConfig {
     pub builtin: bool,
     /// Explicit permission to send game frames to this model.
     pub vision: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vision_target: String,
 }
 
 impl Default for AiProviderConfig {
@@ -102,11 +104,50 @@ impl Default for AiProviderConfig {
             api_key: String::new(),
             builtin: false,
             vision: false,
+            vision_target: String::new(),
         }
     }
 }
 
 impl AiProviderConfig {
+    fn destination(&self) -> &str {
+        match (self.kind, self.endpoint_url.trim()) {
+            (AiProviderKind::Ollama, "") => DEFAULT_OLLAMA_ENDPOINT,
+            (AiProviderKind::OpenRouter, "") => DEFAULT_OPENROUTER_ENDPOINT,
+            (AiProviderKind::Gemini, "") => DEFAULT_GEMINI_ENDPOINT,
+            (_, url) => url,
+        }
+    }
+
+    // Show only the authority. Paths and query strings can contain credentials.
+    pub fn image_destination(&self) -> (&str, bool) {
+        let authority = self.destination().split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+            .unwrap_or_default();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let local = !authority.contains('@') && ["localhost", "127.0.0.1", "[::1]"].iter().any(|addr| {
+            host.eq_ignore_ascii_case(addr) || host.rsplit_once(':').is_some_and(|(h, port)| {
+                h.eq_ignore_ascii_case(addr) && port.parse::<u16>().is_ok()
+            })
+        });
+        (host, local)
+    }
+
+    fn target_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let target = format!("{:?}\0{}\0{}", self.kind, self.destination(), self.effective_model());
+        format!("{:x}", Sha256::digest(target))
+    }
+
+    pub fn set_vision(&mut self, allow: bool) {
+        self.vision = allow;
+        self.vision_target = if allow { self.target_id() } else { String::new() };
+    }
+
+    pub fn allows_images(&self) -> bool {
+        self.vision && self.vision_target == self.target_id()
+    }
+
     pub fn requires_api_key(&self) -> bool {
         matches!(self.kind, AiProviderKind::Gemini | AiProviderKind::OpenRouter)
     }
@@ -155,6 +196,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             api_key: String::new(),
             builtin: true,
             vision: false,
+            vision_target: String::new(),
         },
         AiProviderConfig {
             id: "openrouter".to_string(),
@@ -166,6 +208,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             api_key: String::new(),
             builtin: true,
             vision: false,
+            vision_target: String::new(),
         },
         AiProviderConfig {
             id: "gemini".to_string(),
@@ -177,6 +220,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             api_key: String::new(),
             builtin: true,
             vision: false,
+            vision_target: String::new(),
         },
         AiProviderConfig {
             id: "ollama".to_string(),
@@ -188,6 +232,7 @@ pub fn default_providers() -> Vec<AiProviderConfig> {
             api_key: String::new(),
             builtin: true,
             vision: false,
+            vision_target: String::new(),
         },
     ]
 }
@@ -312,12 +357,18 @@ impl LlmConfig {
                         api_key: legacy_key,
                         builtin: false,
                         vision: false,
+                        vision_target: String::new(),
                     },
                 );
             }
             out.endpoint_url.clear();
             out.api_key.clear();
             out.model.clear();
+        }
+        for provider in &mut out.providers {
+            if provider.vision && !provider.allows_images() {
+                provider.set_vision(false);
+            }
         }
         out
     }
@@ -342,6 +393,7 @@ impl LlmConfig {
             api_key: String::new(),
             builtin: false,
             vision: false,
+            vision_target: String::new(),
         });
         id
     }
@@ -926,7 +978,7 @@ fn call_provider_chat(
     user_prompt: &str,
     image: Option<&str>,
 ) -> Result<String, CallFailure> {
-    if image.is_some() && !provider.vision {
+    if image.is_some() && !provider.allows_images() {
         return Err(CallFailure::Unconfigured);
     }
     if !provider.is_configured() {

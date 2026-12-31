@@ -2,8 +2,9 @@ use super::*;
 use crate::{
     character::LoadedCharacter,
     music::{ActivityKind, ActivityStatus},
-    state::{CompanionModel, ParticleKind, WorkArea},
+    state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea},
 };
+use rand::Rng;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 const TRACK_SETTLE: Duration = Duration::from_secs(5);
@@ -51,7 +52,7 @@ impl LlmConfig {
             && self
                 .providers
                 .iter()
-                .any(|p| p.enabled && p.vision && p.is_configured())
+                .any(|p| p.enabled && p.allows_images() && p.is_configured())
     }
 }
 
@@ -114,6 +115,63 @@ struct Pending {
     stale: bool,
 }
 
+struct CaptureRequest {
+    game: String,
+    config: LlmConfig,
+    manual: bool,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct CaptureSchedule {
+    next: Option<Instant>,
+    pending: Option<CaptureRequest>,
+}
+
+impl CaptureSchedule {
+    fn defer_after_comment(&mut self, now: Instant, cfg: &LlmConfig) {
+        let interval = cfg.comment_interval_secs.clamp(30, 600);
+        let jitter = rand::thread_rng().gen_range(15..=60);
+        self.next = Some(now + Duration::from_secs(interval + jitter));
+        self.pending = None;
+    }
+
+    fn reserve(
+        &mut self,
+        now: Instant,
+        manual: bool,
+        game: String,
+        cfg: &LlmConfig,
+    ) -> Option<String> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|r| now < r.expires && (r.manual || !manual))
+        {
+            return None;
+        }
+        let mut rng = rand::thread_rng();
+        if !manual {
+            let next = self
+                .next
+                .get_or_insert_with(|| now + Duration::from_secs(rng.gen_range(15..=45)));
+            if now < *next {
+                return None;
+            }
+        }
+        // Reserve before asking the OS. An empty result or a lost callback
+        // cannot turn the render loop into a capture loop.
+        self.next = Some(now + Duration::from_secs(rng.gen_range(45..=90)));
+        self.pending = Some(CaptureRequest {
+            game: game.clone(),
+            config: cfg.clone(),
+            manual,
+            expires: now + Duration::from_secs(10),
+        });
+        Some(game)
+    }
+}
+
 #[derive(Default)]
 pub struct LlmCompanionClient {
     automatic: Option<Pending>,
@@ -125,6 +183,7 @@ pub struct LlmCompanionClient {
     track: Track,
     game: String,
     opinion: bool,
+    capture: std::cell::RefCell<CaptureSchedule>,
 }
 
 impl LlmCompanionClient {
@@ -144,6 +203,12 @@ impl LlmCompanionClient {
             && !model.closing
     }
 
+    fn automatic_allowed(model: &CompanionModel) -> bool {
+        Self::can_speak(model)
+            && !matches!(model.state, CompanionState::Sleep | CompanionState::Hiding)
+            && !(model.study_mode == StudyTimerMode::PomodoroFocus && model.study_running)
+    }
+
     fn auto_ready(&self, cfg: &LlmConfig) -> bool {
         self.manual.is_none()
             && self.automatic.is_none()
@@ -160,7 +225,7 @@ impl LlmCompanionClient {
         act: &ActivityStatus,
     ) {
         let cfg = &model.settings.llm;
-        if !Self::can_speak(model) || !cfg.dynamic_bubbles || !self.auto_ready(cfg) {
+        if !Self::automatic_allowed(model) || !cfg.dynamic_bubbles || !self.auto_ready(cfg) {
             return;
         }
         self.start(
@@ -199,7 +264,19 @@ impl LlmCompanionClient {
     /// A frame must come from the verified foreground game window. Never accept
     /// a desktop fallback. Recheck permissions when consuming an async result.
     pub fn requested_game(&self, model: &CompanionModel, act: &ActivityStatus) -> Option<String> {
+        let now = Instant::now();
+        if !self.opinion && self.capture.borrow().next.is_some_and(|next| now < next) {
+            return None;
+        }
+        let game = self.eligible_game(model, act)?;
+        self.capture
+            .borrow_mut()
+            .reserve(now, self.opinion, game, &model.settings.llm)
+    }
+
+    fn eligible_game(&self, model: &CompanionModel, act: &ActivityStatus) -> Option<String> {
         if !Self::can_speak(model)
+            || (!self.opinion && !Self::automatic_allowed(model))
             || !model.settings.auto_activity
             || act.kind != ActivityKind::Gaming
             || self.manual.is_some()
@@ -234,10 +311,30 @@ impl LlmCompanionClient {
         area: WorkArea,
         frame: Option<(String, Vec<u8>)>,
     ) {
+        let now = Instant::now();
+        let pending = &mut self.capture.get_mut().pending;
+        if pending.as_ref().is_some_and(|r| {
+            now >= r.expires
+                || r.manual != self.opinion
+                || r.config != model.settings.llm
+                || !Self::can_speak(model)
+                || (!r.manual && !Self::automatic_allowed(model))
+                || !model.settings.auto_activity
+                || act.kind != ActivityKind::Gaming
+                || r.game != clean_line(&act.game_name, 80)
+        }) {
+            *pending = None;
+        }
         let frame = frame.filter(|(game, jpeg)| {
             !jpeg.is_empty()
                 && jpeg.len() <= 1024 * 1024
-                && self.requested_game(model, act).as_ref() == Some(game)
+                && self
+                    .capture
+                    .borrow()
+                    .pending
+                    .as_ref()
+                    .is_some_and(|r| r.game == *game)
+                && self.eligible_game(model, act).as_ref() == Some(game)
         });
         let speak = Self::can_speak(model);
         let ask = std::mem::take(&mut self.opinion);
@@ -246,7 +343,6 @@ impl LlmCompanionClient {
             self.track = Track::default();
             return;
         }
-        let now = Instant::now();
         let cfg = &model.settings.llm;
         if cfg.music_comments && model.settings.auto_music {
             self.track.observe(act, now);
@@ -294,6 +390,7 @@ impl LlmCompanionClient {
         for slot in [&mut self.manual, &mut self.automatic] {
             let Some(p) = slot else { continue };
             p.stale |= !speak
+                || (!p.request.manual() && !Self::automatic_allowed(model))
                 || (p.request != Request::Chat && p.started.elapsed() > Duration::from_secs(45))
                 || p.character != character.id
                 || p.config != model.settings.llm
@@ -334,7 +431,7 @@ impl LlmCompanionClient {
             }
         }
         let cfg = &model.settings.llm;
-        if !speak || model.bubble_timer > 0. || !self.auto_ready(cfg) {
+        if !Self::automatic_allowed(model) || model.bubble_timer > 0. || !self.auto_ready(cfg) {
             return;
         }
         if act.kind == ActivityKind::Music {
@@ -348,7 +445,14 @@ impl LlmCompanionClient {
             }
             return;
         }
-        if !cfg.proactive_comments {
+        // Keep the legacy master for generic remarks. Explicit music and game
+        // permissions above are independent of click reactions.
+        if !cfg.dynamic_bubbles
+            || !cfg.proactive_comments
+            || !model.settings.auto_activity
+            || act.kind == ActivityKind::None
+            || (act.kind == ActivityKind::Gaming && cfg.visual_games)
+        {
             return;
         }
         let label = model.current_activity_label();
@@ -414,7 +518,11 @@ impl LlmCompanionClient {
         } else {
             self.automatic = Some(pending);
         }
-        self.last_auto = Some(Instant::now());
+        let now = Instant::now();
+        self.last_auto = Some(now);
+        if cfg.visual_games {
+            self.capture.get_mut().defer_after_comment(now, &cfg);
+        }
         let cooldowns = self.cooldowns.clone();
         let _ = std::thread::Builder::new()
             .name("chibi-llm".into())
@@ -481,6 +589,97 @@ mod tests {
     use crate::state::StudyTimerMode;
 
     #[test]
+    fn capture_reserves_a_retry_even_without_a_frame_and_manual_skips_the_wait() {
+        let cfg = LlmConfig::default();
+        let now = Instant::now();
+        let mut schedule = CaptureSchedule::default();
+        let game = "Example".to_owned();
+        assert_eq!(schedule.reserve(now, false, game.clone(), &cfg), None);
+        let first = schedule.next.unwrap();
+        assert!((15..=45).contains(&first.duration_since(now).as_secs()));
+        assert_eq!(
+            schedule.reserve(first, false, game.clone(), &cfg),
+            Some(game.clone())
+        );
+        let retry = schedule.next.unwrap();
+        assert!((45..=90).contains(&retry.duration_since(first).as_secs()));
+        for ms in [0, 16, 33, 10_000, 44_999] {
+            assert!(schedule
+                .reserve(first + Duration::from_millis(ms), false, game.clone(), &cfg)
+                .is_none());
+        }
+        assert_eq!(
+            schedule.reserve(retry, false, game.clone(), &cfg),
+            Some(game.clone())
+        );
+        assert_eq!(
+            schedule.reserve(retry, true, game.clone(), &cfg),
+            Some(game.clone())
+        );
+        assert!(schedule.reserve(retry, true, game, &cfg).is_none());
+        schedule.defer_after_comment(retry, &cfg);
+        let next = schedule.next.unwrap();
+        assert!(
+            (15..=60).contains(&(next.duration_since(retry).as_secs() - cfg.comment_interval_secs))
+        );
+    }
+
+    #[test]
+    fn image_consent_is_bound_to_the_destination_and_model() {
+        let mut p = AiProviderConfig::default();
+        p.endpoint_url = "http://localhost:11434/v1".into();
+        assert_eq!(p.image_destination(), ("localhost:11434", true));
+        p.set_vision(true);
+        assert!(p.allows_images());
+        p.model = "new-model".into();
+        assert!(!p.allows_images());
+        p.set_vision(true);
+        p.endpoint_url = "https://localhost.example/path?token=secret".into();
+        assert_eq!(p.image_destination(), ("localhost.example", false));
+        assert!(!p.allows_images());
+        assert!(matches!(
+            call_provider_chat(&p, "", &[], "", Some("data")),
+            Err(CallFailure::Unconfigured)
+        ));
+        let mut cfg = LlmConfig::default();
+        cfg.providers[0] = p;
+        assert!(!cfg.normalized().providers[0].vision);
+    }
+
+    #[test]
+    fn manual_opinion_without_a_frame_starts_text_immediately() {
+        let character = crate::character::fallback_builtin_character();
+        let area = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        let mut model = CompanionModel::new(Default::default(), area, &character.manifest);
+        model.visual_opacity = 1.;
+        model.settings.show_bubbles = true;
+        model.settings.llm.enabled = true;
+        model.settings.llm.dynamic_bubbles = false;
+        model.settings.llm.learn_from_user = false;
+        for p in &mut model.settings.llm.providers {
+            p.enabled = false;
+        }
+        let mut client = LlmCompanionClient::new();
+        client.last_auto = Some(Instant::now());
+        client.ask_opinion();
+        client.tick_with_frame(
+            &mut model,
+            &character,
+            &ActivityStatus::default(),
+            area,
+            None,
+        );
+        // Even an immediate provider failure is an attempted manual response.
+        assert!(client.manual.is_some() || client.last_failure.is_some());
+        assert!(client.automatic.is_none());
+    }
+
+    #[test]
     fn track_must_settle_with_artist_and_only_fires_once() {
         let now = Instant::now();
         let mut act = ActivityStatus {
@@ -511,7 +710,7 @@ mod tests {
         assert!(!cfg.music_comments && !cfg.visual_games);
         cfg.visual_games = true;
         assert!(!cfg.allows_game("Example"));
-        cfg.providers[0].vision = true;
+        cfg.providers[0].set_vision(true);
         assert!(cfg.allows_game("Example"));
         cfg.excluded_games.push("example".into());
         assert!(!cfg.allows_game("Example"));
@@ -595,6 +794,9 @@ mod tests {
         model.settings.show_bubbles = true;
         model.study_mode = StudyTimerMode::PomodoroFocus;
         model.study_running = true;
+        model.settings.pomodoro_dnd = false;
+        assert!(LlmCompanionClient::can_speak(&model));
+        assert!(!LlmCompanionClient::automatic_allowed(&model));
         model.settings.pomodoro_dnd = true;
         assert!(!LlmCompanionClient::can_speak(&model));
     }

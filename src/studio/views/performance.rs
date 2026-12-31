@@ -841,8 +841,6 @@ impl Performance {
 
                             if is_expanded {
                                 ui.add_space(6.0);
-                                ui.checkbox(&mut self.llm_draft.providers[idx].vision,
-                                    tr("Permitir imágenes de juegos con este modelo visual"));
                                 if !is_builtin {
                                     text_field(
                                         ui,
@@ -917,6 +915,21 @@ impl Performance {
                                         probe_provider = Some(self.llm_draft.providers[idx].clone());
                                     }
                                 });
+
+                                let provider = &mut self.llm_draft.providers[idx];
+                                let (host, local) = provider.image_destination();
+                                let destination = if local {
+                                    tr("Destino local (puede reenviar datos)")
+                                } else {
+                                    tr("Destino potencialmente remoto")
+                                };
+                                muted(ui, &p, format!("{destination} · {host} · {}", provider.effective_model()));
+                                let mut vision = provider.allows_images();
+                                if ui.checkbox(&mut vision, tr("Permitir imágenes de juegos con este modelo visual")).changed()
+                                    || provider.vision != vision
+                                {
+                                    provider.set_vision(vision);
+                                }
 
                                 if kind != AiProviderKind::Ollama {
                                     let key_label = if self.llm_draft.providers[idx].requires_api_key()
@@ -1040,12 +1053,14 @@ impl Performance {
                 ui.checkbox(&mut self.llm_draft.music_comments, tr("Comentar canciones y compartir título y artista"));
                 ui.checkbox(
                     &mut self.llm_draft.dynamic_bubbles,
-                    tr("Usar IA para los globos de diálogo al interactuar"),
+                    tr("Usar IA al interactuar y permitir comentarios de actividad"),
                 );
-                ui.checkbox(
-                    &mut self.llm_draft.proactive_comments,
-                    tr("Comentarios espontáneos cuando cambies de actividad"),
-                );
+                ui.add_enabled_ui(self.llm_draft.dynamic_bubbles, |ui| {
+                    ui.checkbox(
+                        &mut self.llm_draft.proactive_comments,
+                        tr("Comentarios espontáneos cuando cambies de actividad"),
+                    );
+                });
                 ui.checkbox(
                     &mut self.llm_draft.learn_from_user,
                     tr("Aprender gustos y recuerdos localmente (solo en este PC)"),
