@@ -614,6 +614,7 @@ pub struct PeerChibiModel {
 
     pub bubble_text: String,
     pub bubble_timer: f32,
+    pub link_chat: crate::chibi_link::ChatBubbles,
     pub particles: Vec<Particle>,
     pub particle_spawn_timer: f32,
 
@@ -664,6 +665,7 @@ impl PeerChibiModel {
             pendulum_vel: 0.0,
             bubble_text: String::new(),
             bubble_timer: 0.0,
+            link_chat: Default::default(),
             particles: Vec::new(),
             particle_spawn_timer: 0.0,
             ball: None,
@@ -919,6 +921,7 @@ impl PeerChibiModel {
         &mut self,
         ev: &IncomingLinkEvent,
         show_presence_bubble: bool,
+        chat_time: f32,
     ) {
         if !ev.from.is_empty() {
             self.name = ev.from.clone();
@@ -934,8 +937,7 @@ impl PeerChibiModel {
         }
 
         if ev.is_chat_message {
-            self.bubble_text = ev.text.clone();
-            self.bubble_timer = 8.5;
+            self.link_chat.push(&ev.text, chat_time);
             self.wave_boost_timer = 2.8;
             self.squash_x = 0.88;
             self.squash_y = 1.15;
@@ -1078,6 +1080,7 @@ impl PeerChibiModel {
         let dt = dt.clamp(0.0, 0.05);
         self.anim_time += dt;
         self.bubble_timer = (self.bubble_timer - clock_dt).max(0.0);
+        self.link_chat.tick(clock_dt);
         self.wave_boost_timer = (self.wave_boost_timer - clock_dt).max(0.0);
 
         // Smooth fade-in and rise
@@ -1415,9 +1418,9 @@ mod tests {
             state_key: String::new(),
         };
         let slot = group.get_mut(&hello.sender_sid).unwrap();
-        slot.model.on_incoming_event(&hello, true);
+        slot.model.on_incoming_event(&hello, true, 12.0);
         assert!(group.slots[0].model.bubble_text.is_empty());
-        assert_eq!(group.slots[1].model.bubble_text, "¡Hola!");
+        assert_eq!(group.slots[1].model.link_chat.active(), Some(("¡Hola!", 12.0)));
         assert_eq!(group.slots[0].model.nameplate(), "Uebo · Jugando");
 
         // Our chibi lives in a corner by default: there both have to fit on the same side.
@@ -1574,9 +1577,9 @@ mod tests {
             char_id: "rias".into(),
             state_key: "idle".into(),
         };
-        m.on_incoming_event(&message, true);
-        assert_eq!((m.bubble_text.as_str(), m.nameplate().as_str()), ("¡Hola!", "Lenis"));
-        assert!(m.bubble_timer > 0.0);
+        m.on_incoming_event(&message, true, 12.0);
+        assert_eq!(m.link_chat.active(), Some(("¡Hola!", 12.0)));
+        assert_eq!(m.nameplate(), "Lenis");
         assert_eq!(m.current_sprite().0, SpriteKey::Wave);
 
         // Quick reaction triggers celebratory bubble
@@ -1591,7 +1594,7 @@ mod tests {
             char_id: "rias".into(),
             state_key: "happy".into(),
         };
-        m.on_incoming_event(&react, true);
+        m.on_incoming_event(&react, true, 12.0);
         assert!(m.bubble_text.contains("Lenis"));
 
         // Activity announcement when friend starts music/gaming/video
@@ -1606,8 +1609,8 @@ mod tests {
             char_id: "rias".into(),
             state_key: "music".into(),
         };
-        m.on_incoming_event(&music, true);
-        assert!(m.bubble_text.contains("Lenis"));
+        m.on_incoming_event(&music, true, 12.0);
+        assert_eq!(m.link_chat.active(), Some(("¡Hola!", 12.0)));
 
         m.sync_peer_status(false, &status("Jugando", "gaming"), 1500.0, 342, AREA);
         assert!(!m.visible);

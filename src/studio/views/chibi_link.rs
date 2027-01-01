@@ -2,23 +2,31 @@
 
 use chibi_companion::calendar::validate_safe_https_url;
 use chibi_companion::chibi_link::{
-    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, GroupSnapshot, LinkConfig, LinkConnection,
-    DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
+    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, room_topic,
+    GroupSnapshot, LinkConfig, LinkConnection, DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
 };
 use chibi_companion::i18n::{tr, trf};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::studio::theme_bridge::{color, success};
 use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
-use crate::studio::Cx;
+use crate::studio::{Cx, Event};
 
 /// Longest name the link sends to the other computer.
 const MAX_NICKNAME: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Chat,
+    Settings,
+}
 
 pub struct ChibiLink {
     draft: LinkConfig,
     chat_input: String,
     room_label_input: String,
+    section: Section,
+    sending: bool,
 }
 
 impl ChibiLink {
@@ -27,6 +35,12 @@ impl ChibiLink {
             draft: saved.clone(),
             chat_input: String::new(),
             room_label_input: String::new(),
+            section: if saved.enabled {
+                Section::Chat
+            } else {
+                Section::Settings
+            },
+            sending: false,
         }
     }
 
@@ -58,11 +72,11 @@ impl ChibiLink {
                     if ui.button(tr("Desactivar Chibi Link")).clicked() {
                         self.disconnect(cx);
                     }
-                } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() {
-                    self.save(cx, true);
+                } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() && self.save(cx, true) {
+                    self.section = Section::Chat;
                 }
                 let dirty = self.config_changed(&cx.settings.chibi_link);
-                if dirty {
+                if dirty && self.section == Section::Settings {
                     if ui.button(tr("Guardar cambios")).clicked() {
                         self.save(cx, cx.settings.chibi_link.enabled);
                     }
@@ -88,21 +102,43 @@ impl ChibiLink {
             } else {
                 badge(ui, tr("Desactivado"), color(p.text_muted));
             }
-            if cx.settings.chibi_link.share_private_preview {
+            if self.section == Section::Settings && cx.settings.chibi_link.share_private_preview {
                 muted(ui, &p, tr("Chibis privados visibles en RAM (E2EE)"));
             }
         });
         ui.add_space(10.0);
 
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.section, Section::Chat, tr("Chat y personas"));
+            ui.selectable_value(&mut self.section, Section::Settings, tr("Ajustes"));
+        });
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
+            .id_salt(match self.section {
+                Section::Chat => "link-chat",
+                Section::Settings => "link-settings",
+            })
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
-                card(&p).show(ui, |ui| self.connection(ui, cx));
-                ui.add_space(10.0);
-                card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
-                ui.add_space(10.0);
-                card(&p).show(ui, |ui| self.friend(ui, cx, &snap));
+                match self.section {
+                    Section::Chat if ui.available_width() >= 760.0 => {
+                        ui.columns(2, |columns| {
+                            card(&p).show(&mut columns[0], |ui| self.chat(ui, cx, &snap));
+                            card(&p).show(&mut columns[1], |ui| self.people(ui, cx, &snap));
+                        });
+                    }
+                    Section::Chat => {
+                        card(&p).show(ui, |ui| self.chat(ui, cx, &snap));
+                        ui.add_space(10.0);
+                        card(&p).show(ui, |ui| self.people(ui, cx, &snap));
+                    }
+                    Section::Settings => {
+                        card(&p).show(ui, |ui| self.connection(ui, cx));
+                        ui.add_space(10.0);
+                        card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
+                    }
+                }
             });
     }
 
@@ -331,16 +367,17 @@ impl ChibiLink {
         });
     }
 
-    fn friend(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &GroupSnapshot) {
+    fn people(&self, ui: &mut Ui, cx: &Cx, snap: &GroupSnapshot) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, tr("Grupo y mensajes"));
+        section(ui, tr("Personas conectadas"));
         let link = cx.settings.chibi_link.clone();
         if !snap.peers.is_empty() {
             for peer in &snap.peers {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     badge(ui, tr("En línea"), success(&p));
-                    ui.label(RichText::new(&peer.name).size(16.0).color(color(p.accent)));
+                    let name = display_sender(snap, &peer.name, &peer.sid);
+                    ui.label(RichText::new(name).size(16.0).color(color(p.accent)));
                     if !peer.activity_label.is_empty() {
                         muted(ui, &p, format!("· {}", tr(&peer.activity_label)));
                     }
@@ -353,11 +390,10 @@ impl ChibiLink {
                 tr("Todavía no se ha conectado nadie con este código."),
             );
         } else {
-            ui.label(
-                RichText::new(&link.last_peer_name)
-                    .size(20.0)
-                    .color(color(p.accent)),
-            );
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, tr("Sin conexión"), color(p.text_muted));
+                ui.label(RichText::new(&link.last_peer_name).color(color(p.accent)));
+            });
             if !link.last_peer_char_id.is_empty() {
                 muted(ui, &p, trf("Personaje: {0}", &[&link.last_peer_char_id]));
             }
@@ -367,56 +403,118 @@ impl ChibiLink {
                 tr("Se reconecta solo cuando los dos están en línea."),
             );
         }
+    }
 
-        if link.enabled {
-            ui.add_space(8.0);
-            text_field(ui, &p, tr("Enviar mensaje al grupo"), &mut self.chat_input);
-            ui.horizontal_wrapped(|ui| {
-                let can_send = !self.chat_input.trim().is_empty();
-                if ui
-                    .add_enabled_ui(can_send, |ui| primary(ui, &p, tr("Enviar")))
-                    .inner
-                    .clicked()
-                {
-                    let msg = self.chat_input.trim().to_string();
-                    let char_id = cx.settings.active_character.clone();
-                    match publish_one_shot(&link, "msg", &msg, &char_id) {
-                        Ok(()) => {
-                            self.chat_input.clear();
-                            cx.toast(tr("Mensaje enviado"));
-                        }
-                        Err(e) => cx.error(e),
+    fn chat(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &GroupSnapshot) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Mensajes recientes"));
+        if snap.messages.is_empty() {
+            muted(ui, &p, tr("Todavía no hay mensajes en esta sala."));
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("link-message-history")
+                .stick_to_bottom(true)
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for msg in &snap.messages {
+                        let name = if msg.outgoing {
+                            tr("Tú").to_owned()
+                        } else {
+                            display_sender(snap, &msg.from, &msg.sender_sid)
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{name}:")).strong().color(color(p.accent)));
+                            ui.label(&msg.text);
+                        });
                     }
-                }
-                for (kind, label) in [
-                    ("wave", tr("👋 Saludar")),
-                    ("heart", tr("❤️ Corazón")),
-                    ("cheer", tr("✨ Ánimos")),
-                ] {
-                    if ui.button(label).clicked() {
-                        let char_id = cx.settings.active_character.clone();
-                        match publish_one_shot(&link, "react", kind, &char_id) {
-                            Ok(()) => cx.toast(tr("Reacción enviada")),
-                            Err(e) => cx.error(e),
-                        }
-                    }
-                }
-            });
+                });
         }
 
-        if !snap.messages.is_empty() {
-            ui.add_space(8.0);
-            muted(ui, &p, tr("Mensajes recientes"));
-            for msg in snap.messages.iter().rev().take(8) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}:", msg.from))
-                            .strong()
-                            .color(color(p.accent)),
-                    );
-                    ui.label(&msg.text);
-                });
+        if !cx.settings.chibi_link.enabled {
+            if ui.button(tr("Abrir ajustes de Chibi Link")).clicked() {
+                self.section = Section::Settings;
             }
+            return;
+        }
+
+        ui.add_space(8.0);
+        let can_send = snap.connection == LinkConnection::Ready && !snap.peers.is_empty();
+        if !can_send {
+            muted(ui, &p, tr("Podrás enviar mensajes cuando haya alguien conectado."));
+        }
+        let label = ui.label(tr("Enviar mensaje al grupo"));
+        let input = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.chat_input)
+                    .char_limit(160)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal_wrapped(|ui| {
+            let writable = can_send && !self.sending && !self.chat_input.trim().is_empty();
+            let clicked = ui
+                .add_enabled_ui(writable, |ui| primary(ui, &p, tr("Enviar")))
+                .inner
+                .clicked();
+            if writable && (clicked || enter) {
+                self.send(cx, "msg", self.chat_input.trim().to_owned());
+                input.request_focus();
+            }
+            for (kind, title) in [
+                ("wave", tr("👋 Saludar")),
+                ("heart", tr("❤️ Corazón")),
+                ("cheer", tr("✨ Ánimos")),
+            ] {
+                if ui.add_enabled(can_send && !self.sending, egui::Button::new(title)).clicked() {
+                    self.send(cx, "react", kind.to_owned());
+                }
+            }
+        });
+        if self.sending {
+            muted(ui, &p, tr("Enviando por Chibi Link…"));
+        }
+    }
+
+    fn send(&mut self, cx: &Cx, kind: &'static str, text: String) {
+        self.sending = true;
+        let link = cx.settings.chibi_link.clone();
+        let id = cx.settings.active_character.clone();
+        let remote = cx.remote.clone();
+        std::thread::spawn(move || {
+            let result = publish_one_shot(&link, kind, &text, &id);
+            remote.send(Event::LinkSent {
+                room: room_topic(&link),
+                message: (kind == "msg").then_some(text),
+                result,
+            });
+        });
+    }
+
+    pub fn send_finished(
+        &mut self,
+        cx: &mut Cx,
+        room: String,
+        message: Option<String>,
+        result: Result<(), String>,
+    ) {
+        self.sending = false;
+        if !cx.settings.chibi_link.enabled || room != room_topic(&cx.settings.chibi_link) {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(message) = message {
+                    if self.chat_input.trim() == message {
+                        self.chat_input.clear();
+                    }
+                    cx.toast(tr("Mensaje enviado"));
+                } else {
+                    cx.toast(tr("Reacción enviada"));
+                }
+            }
+            Err(e) => cx.error(e),
         }
     }
 
@@ -455,6 +553,26 @@ impl ChibiLink {
         } else {
             false
         }
+    }
+}
+
+fn display_sender(snap: &GroupSnapshot, name: &str, sid: &str) -> String {
+    let folded_name = name.to_lowercase();
+    let duplicate = snap
+        .peers
+        .iter()
+        .map(|peer| (peer.name.as_str(), peer.sid.as_str()))
+        .chain(snap.messages.iter().map(|msg| (msg.from.as_str(), msg.sender_sid.as_str())))
+        .any(|(other, other_sid)| {
+            !other_sid.is_empty() && other_sid != sid && other.to_lowercase() == folded_name
+        });
+    if duplicate && !sid.is_empty() {
+        let mut short: Vec<_> = sid.chars().rev().take(5).collect();
+        short.reverse();
+        let short: String = short.into_iter().collect();
+        format!("{name} · {short}")
+    } else {
+        name.to_owned()
     }
 }
 

@@ -754,6 +754,7 @@ unsafe fn on_tick() {
             if rt.last_group_room != rt.link.room_id() {
                 rt.last_group_room = rt.link.room_id().to_owned();
                 rt.group_messages.clear();
+                rt.model.link_chat.clear();
                 rt.last_group_sig.clear();
                 rt.shared_preview_char = None;
                 rt.shared_preview_poses.clear();
@@ -794,6 +795,7 @@ unsafe fn on_tick() {
             for ev in events {
                 if ev.is_chat_message {
                     rt.group_messages.push(GroupMessageEntry {
+                        sender_sid: ev.sender_sid.clone(),
                         from: ev.from.clone(),
                         text: ev.text.clone(),
                         outgoing: ev.outgoing,
@@ -803,12 +805,15 @@ unsafe fn on_tick() {
                     }
                     snapshot_dirty = true;
                 }
+                let chat_time = crate::chibi_link::chat_reading_time(&rt.model.settings, &ev.text);
                 if ev.outgoing {
-                    rt.model.say_custom(&ev.text, 6.0);
+                    if ev.is_chat_message && rt.model.settings.show_bubbles && !rt.model.should_dnd() {
+                        rt.model.link_chat.push(&ev.text, chat_time);
+                    }
                     continue;
                 }
                 if let Some(slot) = rt.peers.get_mut(&ev.sender_sid) {
-                    slot.model.on_incoming_event(&ev, announce_enabled);
+                    slot.model.on_incoming_event(&ev, announce_enabled, chat_time);
                 }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
                     rt.peers

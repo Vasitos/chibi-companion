@@ -9,7 +9,7 @@ highlights = [
   "Filtra y elige modelos desde un solo campo en Proveedores. Gemini puede completar la prueba de visión y comentar capturas si lo activas.",
   "Chibi reacciona a Aeri, Spotify y otros reproductores compatibles con los controles multimedia de Windows o MPRIS en Linux.",
   "La memoria local puede aprender qué juegos y artistas frecuentas y usar los gustos que le indiques.",
-  "Chibi Link muestra los chibis adicionales y actualiza el grupo cuando un amigo sale o se reconecta.",
+  "Chibi Link recupera los chibis cuando un amigo vuelve. El chat tiene su propia pestaña, distingue los apodos repetidos y deja más tiempo para leer los mensajes.",
   "En Linux, el chibi sigue el cursor al arrastrarlo. Los comentarios y el baile de la IA ya no se cortan al volver al modo música."
 ]
 
@@ -20,7 +20,7 @@ highlights = [
   "Filter and select models in one field in Providers. Gemini can complete the vision test and comment on screenshots when enabled.",
   "Chibi reacts to Aeri, Spotify, and other players compatible with Windows media controls or MPRIS on Linux.",
   "Local memory can learn which games and artists you spend time with and use the preferences you enter.",
-  "Chibi Link shows extra companions and updates the group when a friend leaves or reconnects.",
+  "Chibi Link restores companions when a friend returns. Chat has its own tab, distinguishes matching nicknames, and gives you more time to read messages.",
   "On Linux, Chibi follows the pointer while dragging. AI comments and dance reactions stay visible through music mode changes."
 ]
 
@@ -31,6 +31,6 @@ highlights = [
   "「プロバイダー」の一つの欄でモデルを絞り込んで選べます。Gemini の画像対応テストに成功すると、有効化したゲーム画面にコメントできます。",
   "Aeri、Spotify など、Windows のメディアコントロールや Linux の MPRIS に対応したプレーヤーの曲にちびが反応します。",
   "ローカルの記憶に、よく遊ぶゲームや聴くアーティスト、入力した好みを残せます。",
-  "Chibi Link は追加のちびも表示し、フレンドの退出や再接続に合わせてグループを更新します。",
+  "Chibi Link ではフレンドが再接続するとちびが戻ります。チャット専用のタブがあり、同じニックネームでも見分けられ、メッセージが長く表示されます。",
   "Linux でドラッグするとちびがカーソルに追従します。音楽モードに戻っても、AI のコメントやダンスが途切れなくなりました。"
 ]

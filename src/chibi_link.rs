@@ -306,6 +306,8 @@ pub struct GroupPeerSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GroupMessageEntry {
+    #[serde(default)]
+    pub sender_sid: String,
     pub from: String,
     pub text: String,
     pub outgoing: bool,
@@ -326,6 +328,48 @@ pub struct GroupSnapshot {
     pub connection: LinkConnection,
     pub peers: Vec<GroupPeerSummary>,
     pub messages: Vec<GroupMessageEntry>,
+}
+
+/// Separate from emotes and activity bubbles so incoming messages can be read
+/// one at a time even during music, games or busy group conversations.
+#[derive(Default)]
+pub struct ChatBubbles {
+    messages: VecDeque<(String, f32)>,
+}
+
+impl ChatBubbles {
+    pub fn push(&mut self, text: &str, duration: f32) {
+        const MAX_PENDING: usize = 8;
+        if text.is_empty() {
+            return;
+        }
+        if self.messages.len() >= MAX_PENDING {
+            self.messages.remove(1); // Preserve the bubble currently being read.
+        }
+        self.messages.push_back((text.to_owned(), duration));
+    }
+
+    pub fn active(&self) -> Option<(&str, f32)> {
+        self.messages.front().map(|(text, time)| (text.as_str(), *time))
+    }
+
+    pub fn tick(&mut self, elapsed: f32) {
+        if let Some((_, time)) = self.messages.front_mut() {
+            *time -= elapsed;
+            if *time <= 0.0 {
+                self.messages.pop_front();
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.messages.clear();
+    }
+}
+
+pub fn chat_reading_time(settings: &crate::config::Settings, text: &str) -> f32 {
+    let base = 12.0 + text.chars().count() as f32 * 0.055;
+    settings.scaled_bubble_duration(base, text).max(8.0)
 }
 
 fn group_snapshot_path() -> PathBuf {
@@ -909,9 +953,12 @@ fn receive(
         if cached && name == my_name {
             return (None, false); // Left by our own older version before the update.
         }
-        if !peers.contains_key(&sid) {
-            if let Some(known) = peers.values().find(|p| p.is_online() && p.name == name) {
-                sid = known.sid.clone();
+        if !is_presence && !peers.contains_key(&sid) {
+            let mut matches = peers.values().filter(|p| p.is_online() && p.name == name);
+            if let Some(known) = matches.next() {
+                if matches.next().is_none() {
+                    sid = known.sid.clone();
+                }
             }
         }
     }
@@ -923,8 +970,10 @@ fn receive(
 
     peers.retain(|_, p| p.is_online());
     let was_offline = !peers.contains_key(&sid);
-    if was_offline && cached && !is_presence {
-        return (None, false);
+    if was_offline && !is_presence && (cached || !is_device_sid(&sid)) {
+        // Older clients posted one-off chat under a temporary ID. Keep an
+        // ambiguous message in history without merging two peers by nickname.
+        return ((!cached && is_chat).then_some(event), false);
     }
     if was_offline && peers.len() >= max_peers {
         // The group is full: their messages still reach the history.
@@ -1868,6 +1917,46 @@ mod tests {
     }
 
     #[test]
+    fn chat_bubbles_hold_their_reading_time_when_more_messages_arrive() {
+        let mut bubbles = ChatBubbles::default();
+        let settings = crate::config::Settings::default();
+        let text = "First message";
+        let time = chat_reading_time(&settings, text);
+        assert!(time >= 12.0);
+        assert!(chat_reading_time(&settings, &text.repeat(8)) > time);
+
+        bubbles.push(text, time);
+        bubbles.tick(2.0);
+        bubbles.push("Next message", 12.0);
+        assert_eq!(bubbles.active(), Some((text, time - 2.0)));
+        bubbles.tick(time);
+        assert_eq!(bubbles.active(), Some(("Next message", 12.0)));
+        bubbles.clear();
+        assert!(bubbles.active().is_none());
+    }
+
+    #[test]
+    fn same_nickname_does_not_merge_peers_or_misattribute_legacy_messages() {
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let first = "d-aaaaaaaaaaaaaaaa";
+        let second = "d-bbbbbbbbbbbbbbbb";
+        for sid in [first, second, "old-client-a", "old-client-b"] {
+            let join = packet(sid, "Kiku", "hello", "", "Disponible");
+            receive(&mut peers, &mut departed, &join, "me", "Me", false, 6);
+        }
+        assert_eq!(peers.len(), 4);
+
+        for sid in [first, second, "old-temporary-id"] {
+            let chat = packet(sid, "Kiku", "msg", "Hola", "");
+            let event = receive(&mut peers, &mut departed, &chat, "me", "Me", false, 6).0.unwrap();
+            assert_eq!(event.sender_sid, sid);
+            assert_eq!(event.from, "Kiku");
+        }
+        assert_eq!(peers.len(), 4);
+    }
+
+    #[test]
     fn presence_updates_roster_without_legacy_chat_clearing_it() {
         let mut peers = BTreeMap::new();
         let mut departed = BTreeMap::new();
@@ -2251,14 +2340,14 @@ mod tests {
         let code = generate_pairing_code();
         let mut alice = ChibiLinkClient::with_identity(LinkConfig {
             enabled: true,
-            nickname: "Alice".into(),
+            nickname: "Kiku".into(),
             pairing_code: code.clone(),
             relay_url: DEFAULT_RELAY_URL.into(),
             ..Default::default()
         }, "alice".into());
         let mut bob = ChibiLinkClient::with_identity(LinkConfig {
             enabled: true,
-            nickname: "Bob".into(),
+            nickname: "Kiku".into(),
             pairing_code: code,
             relay_url: DEFAULT_RELAY_URL.into(),
             ..Default::default()
@@ -2313,6 +2402,8 @@ mod tests {
             }
             let (lat, ev) = got.expect("Bob must receive Alice's E2EE chat message in < 5s");
             eprintln!("Message #{i} E2EE roundtrip latency: {} ms (from {})", lat.as_millis(), ev.from);
+            assert_eq!(ev.sender_sid, alice.my_sid());
+            assert_eq!(ev.from, "Kiku");
             assert!(lat < Duration::from_secs(3), "Too slow: {:?}", lat);
             thread::sleep(Duration::from_millis(400));
         }

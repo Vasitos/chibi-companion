@@ -64,6 +64,11 @@ pub enum Event {
     },
     DraftReady(Result<(), String>),
     LlmProbed(chibi_companion::llm::LlmProbeResult),
+    LinkSent {
+        room: String,
+        message: Option<String>,
+        result: Result<(), String>,
+    },
     LlmModelsLoaded(String, String, Result<Vec<String>, String>),
     ZonePicked(Option<chibi_companion::config::MovementZone>),
 }
@@ -632,6 +637,7 @@ impl StudioApp {
         if !matches!(
             event,
             Event::Show | Event::Quit(_) | Event::UpdateStatus | Event::CheckExtensions
+                | Event::LinkSent { .. }
         ) {
             cx.busy = None;
         }
@@ -680,6 +686,7 @@ impl StudioApp {
                 Err(e) => cx.error(e),
             },
             Event::DraftReady(result) => self.creator.draft_ready(cx, result),
+            Event::LinkSent { room, message, result } => self.link.send_finished(cx, room, message, result),
             Event::LlmProbed(res) => {
                 self.performance.apply_llm_probe(res, cx);
             }

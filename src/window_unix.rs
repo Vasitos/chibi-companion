@@ -1499,6 +1499,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             if self.last_group_room != self.link.room_id() {
                 self.last_group_room = self.link.room_id().to_owned();
                 self.group_messages.clear();
+                self.model.link_chat.clear();
                 self.last_group_sig.clear();
                 self.shared_preview_char = None;
                 self.shared_preview_poses.clear();
@@ -1538,6 +1539,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             for ev in events {
                 if ev.is_chat_message {
                     self.group_messages.push(GroupMessageEntry {
+                        sender_sid: ev.sender_sid.clone(),
                         from: ev.from.clone(),
                         text: ev.text.clone(),
                         outgoing: ev.outgoing,
@@ -1547,12 +1549,15 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                     snapshot_dirty = true;
                 }
+                let chat_time = crate::chibi_link::chat_reading_time(&self.model.settings, &ev.text);
                 if ev.outgoing {
-                    self.model.say_custom(&ev.text, 6.0);
+                    if ev.is_chat_message && self.model.settings.show_bubbles && !self.model.should_dnd() {
+                        self.model.link_chat.push(&ev.text, chat_time);
+                    }
                     continue;
                 }
                 if let Some(slot) = self.peers.get_mut(&ev.sender_sid) {
-                    slot.model.on_incoming_event(&ev, announce_enabled);
+                    slot.model.on_incoming_event(&ev, announce_enabled, chat_time);
                 }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
                     self.peers
