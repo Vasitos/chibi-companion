@@ -92,6 +92,7 @@ pub fn merge_local_and_online_peers(
                 state_key: "idle".to_string(),
                 last_seen: peer.last_seen,
                 extra_char_ids: Vec::new(),
+                presence_ts: 0,
             });
         }
     }
@@ -110,6 +111,7 @@ pub fn merge_local_and_online_peers(
             state_key: "idle".to_string(),
             last_seen: Some(Instant::now()),
             extra_char_ids: Vec::new(),
+            presence_ts: 0,
         });
     }
     merged
@@ -1345,6 +1347,7 @@ mod tests {
             state_key: state.into(),
             last_seen: Some(Instant::now()),
             extra_char_ids: Vec::new(),
+            presence_ts: 0,
         }
     }
 

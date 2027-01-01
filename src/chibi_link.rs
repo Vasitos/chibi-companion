@@ -54,6 +54,7 @@ const PRESENCE_COOLDOWN: Duration = Duration::from_secs(12);
 const DUPLEX_PRESENCE_COOLDOWN: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(300); // 5 min (~12/hr — stays well under ntfy 250/day IP quota)
 const DUPLEX_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(55); // Crisp Cloudflare WS keepalive (20:1 free tier)
+const DUPLEX_ONLINE_TIMEOUT: Duration = Duration::from_secs(130);
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(660); // 11 min (> 2x heartbeat; instant "bye" handles clean exits)
 const SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(60);
 const SLOW_SEARCH_HELLO_INTERVAL: Duration = Duration::from_secs(300);
@@ -265,14 +266,17 @@ pub struct PeerStatus {
     pub state_key: String,
     pub last_seen: Option<Instant>,
     pub extra_char_ids: Vec<String>,
+    pub(crate) presence_ts: i64,
 }
 
 impl PeerStatus {
     #[allow(dead_code)]
     pub fn is_online(&self) -> bool {
-        self.last_seen
-            .map(|t| t.elapsed() < ONLINE_TIMEOUT)
-            .unwrap_or(false)
+        self.is_online_for(ONLINE_TIMEOUT)
+    }
+
+    fn is_online_for(&self, timeout: Duration) -> bool {
+        self.last_seen.is_some_and(|t| t.elapsed() < timeout)
     }
 }
 
@@ -307,8 +311,19 @@ pub struct GroupMessageEntry {
     pub outgoing: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub enum LinkConnection {
+    #[default]
+    Off,
+    Connecting,
+    Ready,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct GroupSnapshot {
+    pub room: String,
+    pub connection: LinkConnection,
     pub peers: Vec<GroupPeerSummary>,
     pub messages: Vec<GroupMessageEntry>,
 }
@@ -323,10 +338,21 @@ pub fn save_group_snapshot(snapshot: &GroupSnapshot) {
     }
 }
 
-pub fn load_group_snapshot() -> GroupSnapshot {
+pub fn load_group_snapshot(cfg: &LinkConfig) -> GroupSnapshot {
+    if !cfg.enabled || !crate::process::is_companion_running() {
+        return GroupSnapshot::default();
+    }
+    let room = room_topic(cfg);
     fs::read_to_string(group_snapshot_path())
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str::<GroupSnapshot>(&s).ok())
+        .filter(|snapshot| !room.is_empty() && snapshot.room == room)
+        .unwrap_or_default()
+}
+
+pub fn room_topic(cfg: &LinkConfig) -> String {
+    derive_topic_and_key(&cfg.pairing_code)
+        .map(|(topic, _)| topic)
         .unwrap_or_default()
 }
 
@@ -836,7 +862,13 @@ fn receive(
     let mut sid = sanitize_short(&payload.sid, 32);
     let mut name = sanitize_short(&payload.name, 24);
     let text = sanitize_short(&payload.text, 160);
+    if sid.is_empty() {
+        return (None, false);
+    }
     if payload.kind == "bye" {
+        if peers.get(&sid).is_some_and(|peer| payload.ts < peer.presence_ts) {
+            return (None, false);
+        }
         apply_leave_event(peers, departed, &sid, my_sid, payload.ts);
         return (None, false);
     }
@@ -859,7 +891,11 @@ fn receive(
     // Ignore stale cached packets from a peer whose `"bye"` has a >= timestamp.
     // A live `"hello"` (or strictly newer timestamp) ALWAYS revives the peer so same-second
     // reconnects or minor clock skew can never leave a connection one-way!
+    let is_presence = matches!(payload.kind.as_str(), "presence" | "hello");
     if let Some(&bye_ts) = departed.get(&sid) {
+        if !is_presence {
+            return ((is_chat && !cached).then_some(event), false);
+        }
         let is_live_hello = !cached && payload.kind == "hello";
         if is_live_hello || payload.ts > bye_ts {
             departed.remove(&sid);
@@ -887,6 +923,9 @@ fn receive(
 
     peers.retain(|_, p| p.is_online());
     let was_offline = !peers.contains_key(&sid);
+    if was_offline && cached && !is_presence {
+        return (None, false);
+    }
     if was_offline && peers.len() >= max_peers {
         // The group is full: their messages still reach the history.
         return ((is_chat || is_reaction).then_some(event), payload.kind == "hello");
@@ -904,7 +943,8 @@ fn receive(
             known.clone_from(new);
         }
     }
-    if matches!(payload.kind.as_str(), "presence" | "hello") {
+    if is_presence {
+        peer.presence_ts = payload.ts;
         if let Some(extras) = &payload.extras {
             peer.extra_char_ids = validated_extras(&peer.char_id, extras);
         }
@@ -925,6 +965,7 @@ pub struct ChibiLinkClient {
     topic: Option<String>,
     key: Option<[u8; 32]>,
     relay_base: String,
+    room_id: String,
     peers: Arc<Mutex<BTreeMap<String, PeerStatus>>>,
     inbox: Arc<Mutex<VecDeque<IncomingLinkEvent>>>,
     preview_inbox: Arc<Mutex<VecDeque<IncomingPreviewImage>>>,
@@ -965,6 +1006,7 @@ impl ChibiLinkClient {
             topic: None,
             key: None,
             relay_base: DEFAULT_RELAY_URL.to_string(),
+            room_id: String::new(),
             peers: Arc::new(Mutex::new(BTreeMap::new())),
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             preview_inbox: Arc::new(Mutex::new(VecDeque::new())),
@@ -1050,6 +1092,20 @@ impl ChibiLinkClient {
         self.stream_ready.load(Ordering::Relaxed)
     }
 
+    pub fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    pub fn connection_state(&self) -> LinkConnection {
+        if self.is_stream_ready() {
+            LinkConnection::Ready
+        } else if self.cfg.enabled {
+            LinkConnection::Connecting
+        } else {
+            LinkConnection::Off
+        }
+    }
+
     /// True when connected to a duplex WebSocket relay (Cloudflare Workers) where HD private
     /// previews can be streamed crisply without ntfy.sh daily POST quotas.
     pub fn is_duplex_relay(&self) -> bool {
@@ -1063,12 +1119,16 @@ impl ChibiLinkClient {
 
     /// Returns up to `cfg.effective_max_peers()` currently online group members.
     pub fn active_peers(&self) -> Vec<PeerStatus> {
+        if !self.is_stream_ready() {
+            return Vec::new();
+        }
         let cap = self.cfg.effective_max_peers();
+        let timeout = if self.is_duplex_relay() { DUPLEX_ONLINE_TIMEOUT } else { ONLINE_TIMEOUT };
         self.peers
             .lock()
             .map(|g| {
                 g.values()
-                    .filter(|p| p.is_online())
+                    .filter(|p| p.is_online_for(timeout))
                     .take(cap)
                     .cloned()
                     .collect()
@@ -1209,6 +1269,7 @@ impl ChibiLinkClient {
     pub fn reconfigure(&mut self, cfg: LinkConfig) {
         self.send_bye_now();
         self.stop_worker();
+        self.room_id = room_topic(&cfg);
         self.cfg = cfg;
         self.topic = None;
         self.key = None;
@@ -1408,6 +1469,10 @@ impl ChibiLinkClient {
                                     } else {
                                         unix_now()
                                     };
+                                    preview_asm.staged.retain(|(sid, _, _), _| *sid != env.sid);
+                                    if let Ok(mut queue) = preview_inbox_bg.lock() {
+                                        queue.retain(|image| image.sender_sid != env.sid);
+                                    }
                                     apply_leave_event(
                                         &mut peers,
                                         &mut departed,
@@ -1467,6 +1532,10 @@ impl ChibiLinkClient {
                             let Ok(mut peers) = peers_bg.lock() else {
                                 return;
                             };
+                            if duplex_bg.load(Ordering::Relaxed) {
+                                peers.retain(|_, peer| peer.is_online_for(DUPLEX_ONLINE_TIMEOUT));
+                            }
+                            departed.retain(|_, ts| *ts >= ref_unix - REPLAY_WINDOW_SECS);
                             let (event, reply) = receive(
                                 &mut peers,
                                 &mut departed,
@@ -1491,6 +1560,16 @@ impl ChibiLinkClient {
                     );
                     ready_bg.store(false, Ordering::Relaxed);
                     duplex_bg.store(false, Ordering::Relaxed);
+                    if let Ok(mut peers) = peers_bg.lock() {
+                        peers.clear();
+                    }
+                    preview_asm.staged.clear();
+                    if let Ok(mut queue) = preview_inbox_bg.lock() {
+                        queue.clear();
+                    }
+                    if let Ok(mut queue) = preview_req_bg.lock() {
+                        queue.clear();
+                    }
 
                     if stop_bg.load(Ordering::Relaxed) {
                         break;
@@ -1532,6 +1611,9 @@ impl ChibiLinkClient {
             return;
         }
         let stream_ready = self.stream_ready.load(Ordering::Relaxed);
+        if !stream_ready {
+            return;
+        }
         let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
         let reply_requested = self.peer_needs_reply.load(Ordering::Relaxed);
         if stream_opened {
@@ -1713,7 +1795,9 @@ impl ChibiLinkClient {
     /// Best-effort synchronous `"bye"` notification on disconnect or exit so friends
     /// remove our chibi from their screen immediately instead of waiting for timeout.
     fn send_bye_now(&self) {
-        if !self.is_connected() || self.is_rate_limited() {
+        // The duplex relay broadcasts the socket close itself. A second, HTTP
+        // departure can arrive after a quick reconnect under the same sender ID.
+        if !self.is_connected() || self.is_duplex_relay() || self.is_rate_limited() {
             return;
         }
         let (Some(topic), Some(key)) = (self.topic.as_deref(), self.key) else {
@@ -1762,6 +1846,26 @@ impl Drop for ChibiLinkClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_bye_and_cached_chat_cannot_leave_or_restore_a_live_roster() {
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let sid = "d-friend01";
+        let mut join = packet(sid, "Friend", "hello", "", "Disponible");
+        join.extras = Some(vec!["rias".into()]);
+        receive(&mut peers, &mut departed, &join, "me", "Me", false, 4);
+        let mut old_bye = packet(sid, "Friend", "bye", "", "");
+        old_bye.ts = join.ts - 1;
+        receive(&mut peers, &mut departed, &old_bye, "me", "Me", false, 4);
+        assert!(peers.contains_key(sid));
+        apply_leave_event(&mut peers, &mut departed, sid, "me", join.ts);
+        let chat = packet(sid, "Friend", "msg", "Old", "");
+        receive(&mut peers, &mut departed, &chat, "me", "Me", true, 4);
+        assert!(peers.is_empty());
+        receive(&mut peers, &mut departed, &join, "me", "Me", false, 4);
+        assert_eq!(peers[sid].extra_char_ids, ["rias"]);
+    }
 
     #[test]
     fn presence_updates_roster_without_legacy_chat_clearing_it() {
@@ -2223,5 +2327,47 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(delivered, 2, "Expected 2 delivery confirmations");
+
+        // A clean exit removes the whole roster. Rejoining the same room on the
+        // same sender ID brings back exactly one friend and its extra characters.
+        let saved = bob.cfg.clone();
+        let bob_sid = bob.my_sid().to_string();
+        bob.reconfigure(LinkConfig { enabled: false, ..saved.clone() });
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !alice.active_peers().is_empty() {
+            assert!(Instant::now() < deadline, "A clean leave must remove Bob");
+            thread::sleep(Duration::from_millis(30));
+        }
+
+        bob.reconfigure(saved);
+        bob.set_extra_characters("mochi-cat", &["sunny-star".into()]);
+        let wait_for_both = |alice: &mut ChibiLinkClient, bob: &mut ChibiLinkClient| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                alice.maybe_publish_presence("Disponible", "rias", "idle");
+                bob.maybe_publish_presence("Disponible", "mochi-cat", "idle");
+                let friends = alice.active_peers();
+                if friends.len() == 1 && friends[0].sid == bob_sid
+                    && friends[0].extra_char_ids == ["sunny-star"]
+                    && bob.active_peers().len() == 1
+                    && bob.peer_status().extra_char_ids == ["kiku", "reizon"]
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Both complete rosters must return");
+                thread::sleep(Duration::from_millis(30));
+            }
+        };
+        wait_for_both(&mut alice, &mut bob);
+
+        // Simulate the receiving socket being cut while the app remains open.
+        bob.cancel_handle.cancel();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while bob.is_stream_ready() {
+            assert!(Instant::now() < deadline, "Bob must notice the interrupted stream");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(bob.active_peers().is_empty());
+        wait_for_both(&mut alice, &mut bob);
     }
 }

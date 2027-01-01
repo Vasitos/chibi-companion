@@ -2,7 +2,7 @@
 
 use chibi_companion::calendar::validate_safe_https_url;
 use chibi_companion::chibi_link::{
-    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, LinkConfig,
+    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, GroupSnapshot, LinkConfig, LinkConnection,
     DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
 };
 use chibi_companion::i18n::{tr, trf};
@@ -44,7 +44,7 @@ impl ChibiLink {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         let enabled = cx.settings.chibi_link.enabled;
-        let snap = load_group_snapshot();
+        let snap = load_group_snapshot(&cx.settings.chibi_link);
         ui.horizontal_wrapped(|ui| {
             title(
                 ui,
@@ -73,15 +73,18 @@ impl ChibiLink {
             });
         });
         ui.add_space(6.0);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         ui.horizontal_wrapped(|ui| {
-            if enabled && !snap.peers.is_empty() {
+            if enabled && snap.connection == LinkConnection::Ready && !snap.peers.is_empty() {
                 badge(
                     ui,
                     &trf("Conectado ({0} en línea)", &[&snap.peers.len()]),
                     success(&p),
                 );
-            } else if enabled {
+            } else if enabled && snap.connection == LinkConnection::Ready {
                 badge(ui, tr("Activado · Buscando amigos…"), color(p.accent));
+            } else if enabled {
+                badge(ui, tr("Conectando con Chibi Link…"), color(p.accent));
             } else {
                 badge(ui, tr("Desactivado"), color(p.text_muted));
             }
@@ -99,7 +102,7 @@ impl ChibiLink {
                 ui.add_space(10.0);
                 card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
                 ui.add_space(10.0);
-                card(&p).show(ui, |ui| self.friend(ui, cx));
+                card(&p).show(ui, |ui| self.friend(ui, cx, &snap));
             });
     }
 
@@ -328,12 +331,11 @@ impl ChibiLink {
         });
     }
 
-    fn friend(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    fn friend(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &GroupSnapshot) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
         section(ui, tr("Grupo y mensajes"));
         let link = cx.settings.chibi_link.clone();
-        let snap = load_group_snapshot();
         if !snap.peers.is_empty() {
             for peer in &snap.peers {
                 ui.horizontal(|ui| {

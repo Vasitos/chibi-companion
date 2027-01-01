@@ -288,6 +288,7 @@ struct AppRuntime {
 
     group_messages: Vec<GroupMessageEntry>,
     last_group_sig: String,
+    last_group_room: String,
 }
 
 thread_local! {
@@ -427,6 +428,7 @@ pub fn run_app() {
             last_drag_x: 0,
             group_messages: Vec::new(),
             last_group_sig: String::new(),
+            last_group_room: String::new(),
         };
 
         APP.with(|cell| {
@@ -749,6 +751,13 @@ unsafe fn on_tick() {
             }
 
             // Read before the friend list: a sender is always in it by the time their event is.
+            if rt.last_group_room != rt.link.room_id() {
+                rt.last_group_room = rt.link.room_id().to_owned();
+                rt.group_messages.clear();
+                rt.last_group_sig.clear();
+                rt.shared_preview_char = None;
+                rt.shared_preview_poses.clear();
+            }
             let events: Vec<_> = std::iter::from_fn(|| rt.link.pop_event()).collect();
             let active_peers = rt.link.active_peers();
             let peer_st = active_peers.first().cloned().unwrap_or_default();
@@ -814,14 +823,16 @@ unsafe fn on_tick() {
                     );
                 }
             }
-            let sig: String = active_peers
-                .iter()
-                .map(|p| format!("{}:{}:{}", p.sid, p.name, p.activity_label))
+            let connection = rt.link.connection_state();
+            let sig = format!("{connection:?}|{}", active_peers.iter()
+                .map(|p| format!("{}:{}:{}:{}", p.sid, p.name, p.char_id, p.activity_label))
                 .collect::<Vec<_>>()
-                .join("|");
+                .join("|"));
             if snapshot_dirty || sig != rt.last_group_sig {
                 rt.last_group_sig = sig;
                 let snap = GroupSnapshot {
+                    connection,
+                    room: rt.last_group_room.clone(),
                     peers: active_peers
                         .iter()
                         .map(|p| GroupPeerSummary {

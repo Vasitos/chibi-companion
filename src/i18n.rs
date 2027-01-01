@@ -1313,6 +1313,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("+ Agregar proveedor compatible con OpenAI", "+ Add OpenAI-compatible provider", "+ OpenAI互換プロバイダーを追加"),
     ("API Key (opcional — déjala vacía para Pollinations o modelos locales)", "API Key (optional — leave empty for Pollinations or local models)", "APIキー（任意・Pollinationsやローカルモデルでは空欄可）"),
     ("API Key (si queda vacía este proveedor se omite sin fallar)", "API Key (if empty, this provider is skipped without failing)", "APIキー（空欄の場合、このプロバイダーはエラーにせずスキップします）"),
+    ("Conectando con Chibi Link…", "Connecting to Chibi Link…", "Chibi Link に接続中…"),
     ("Activado · Buscando amigos…", "Enabled · Looking for friends…", "有効 · 友達を探しています…"),
     ("Agua, descansos, estiramientos, clima, calendario y juguetes de escritorio", "Water, breaks, stretches, weather, calendar, and desktop toys", "水分補給・休憩・ストレッチ・天気・カレンダー・デスクトップおもちゃ"),
     ("Bajar prioridad de respaldo", "Lower fallback priority", "フォールバック優先度を下げる"),
