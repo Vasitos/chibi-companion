@@ -264,6 +264,7 @@ pub struct PeerStatus {
     pub char_id: String,
     pub state_key: String,
     pub last_seen: Option<Instant>,
+    pub extra_char_ids: Vec<String>,
 }
 
 impl PeerStatus {
@@ -392,6 +393,7 @@ pub fn publish_one_shot(
         pk: String::new(),
         pi: 0,
         pt: 0,
+        extras: None,
         pd: String::new(),
     };
     let wire = encrypt_payload(&key, &payload)
@@ -456,6 +458,9 @@ struct WirePayload {
     char_id: String,
     #[serde(default)]
     state: String,
+    /// Present on roster-aware presence packets; legacy packets omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extras: Option<Vec<String>>,
     /// Optional pose key for `preview_req` / `preview_chunk`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pk: String,
@@ -800,6 +805,22 @@ fn apply_leave_event(
     peers.remove(&sid);
 }
 
+fn validated_extras(primary: &str, ids: &[String]) -> Vec<String> {
+    let mut roster = Vec::<String>::new();
+    for id in ids {
+        if id.len() <= 40 && crate::chibipack::validate_id(id).is_ok()
+            && !id.eq_ignore_ascii_case(primary)
+            && !roster.iter().any(|other| other.eq_ignore_ascii_case(id))
+        {
+            roster.push(id.clone());
+            if roster.len() == crate::config::MAX_EXTRA_CHIBIS {
+                break;
+            }
+        }
+    }
+    roster
+}
+
 /// Applies a decrypted packet to the list of friends. Returns the event to show, if any,
 /// and whether the sender needs a presence reply. `cached` packets were stored by the relay
 /// before we connected.
@@ -883,6 +904,11 @@ fn receive(
             known.clone_from(new);
         }
     }
+    if matches!(payload.kind.as_str(), "presence" | "hello") {
+        if let Some(extras) = &payload.extras {
+            peer.extra_char_ids = validated_extras(&peer.char_id, extras);
+        }
+    }
     peer.last_seen = Some(Instant::now());
 
     let announces = matches!(payload.kind.as_str(), "presence" | "hello")
@@ -917,6 +943,8 @@ pub struct ChibiLinkClient {
     tx_handle: Option<JoinHandle<()>>,
     last_sent_activity: String,
     last_sent_char_id: String,
+    extra_char_ids: Vec<String>,
+    roster_changed: bool,
     last_sent_state: String,
     last_presence_sent: Option<Instant>,
     search_hello_count: u8,
@@ -955,6 +983,8 @@ impl ChibiLinkClient {
             tx_handle: None,
             last_sent_activity: String::new(),
             last_sent_char_id: String::new(),
+            extra_char_ids: Vec::new(),
+            roster_changed: false,
             last_sent_state: String::new(),
             last_presence_sent: None,
             search_hello_count: 0,
@@ -1089,6 +1119,7 @@ impl ChibiLinkClient {
             pk,
             pi: 0,
             pt: 0,
+            extras: None,
             pd: String::new(),
         };
         let Some(wire) = encrypt_payload(&key, &payload) else {
@@ -1140,6 +1171,7 @@ impl ChibiLinkClient {
                 pk: pk.clone(),
                 pi: idx as u16,
                 pt: total,
+                extras: None,
                 pd: URL_SAFE_NO_PAD.encode(chunk),
             };
             let Some(wire) = encrypt_payload(&key, &payload) else {
@@ -1186,26 +1218,18 @@ impl ChibiLinkClient {
         self.last_presence_sent = None;
         self.search_hello_count = 0;
         self.sent_initial_hello = false;
-        if let Ok(mut rl) = self.rate_limited_until.lock() {
-            *rl = None;
-        }
-        self.ws_duplex_ready.store(false, Ordering::Relaxed);
-        self.stream_ready.store(false, Ordering::Relaxed);
-        self.stream_just_opened.store(false, Ordering::Relaxed);
-        self.peer_needs_reply.store(false, Ordering::Relaxed);
-        self.peer_just_joined.store(false, Ordering::Relaxed);
-        if let Ok(mut p) = self.peers.lock() {
-            p.clear();
-        }
-        if let Ok(mut q) = self.preview_inbox.lock() {
-            q.clear();
-        }
-        if let Ok(mut q) = self.preview_requests.lock() {
-            q.clear();
-        }
-        if let Ok(mut q) = self.tx_feedback.lock() {
-            q.clear();
-        }
+        // Retiring receivers can still be unwinding a blocked read. They must never
+        // update the status, inbox or connection flags of the newly selected room.
+        self.rate_limited_until = Arc::new(Mutex::new(None));
+        self.ws_duplex_ready = Arc::new(AtomicBool::new(false));
+        self.stream_ready = Arc::new(AtomicBool::new(false));
+        self.stream_just_opened = Arc::new(AtomicBool::new(false));
+        self.peer_needs_reply = Arc::new(AtomicBool::new(false));
+        self.peer_just_joined = Arc::new(AtomicBool::new(false));
+        self.peers = Arc::new(Mutex::new(BTreeMap::new()));
+        self.preview_inbox = Arc::new(Mutex::new(VecDeque::new()));
+        self.preview_requests = Arc::new(Mutex::new(VecDeque::new()));
+        self.tx_feedback = Arc::new(Mutex::new(VecDeque::new()));
 
         if !self.cfg.enabled {
             return;
@@ -1487,6 +1511,14 @@ impl ChibiLinkClient {
             .ok();
     }
 
+    pub fn set_extra_characters(&mut self, primary: &str, ids: &[String]) {
+        let roster = validated_extras(primary, ids);
+        if roster != self.extra_char_ids {
+            self.extra_char_ids = roster;
+            self.roster_changed = true;
+        }
+    }
+
     /// Non-blocking publish of current high-level activity, active character ID, and pose key
     /// when any of them changes, on initial hello, on peer handshake request, or periodic heartbeat.
     /// Designed to stay well inside public relay daily quotas (250 msg/day on ntfy.sh).
@@ -1501,7 +1533,7 @@ impl ChibiLinkClient {
         }
         let stream_ready = self.stream_ready.load(Ordering::Relaxed);
         let stream_opened = self.stream_just_opened.swap(false, Ordering::Relaxed);
-        let reply_requested = self.peer_needs_reply.swap(false, Ordering::Relaxed);
+        let reply_requested = self.peer_needs_reply.load(Ordering::Relaxed);
         if stream_opened {
             self.search_hello_count = 0;
         }
@@ -1562,12 +1594,16 @@ impl ChibiLinkClient {
             && !need_reply
             && !due_search_hello
             && !char_changed
+            && !self.roster_changed
             && !due_change
             && !due_heartbeat
         {
             return;
         }
 
+        if reply_requested {
+            self.peer_needs_reply.swap(false, Ordering::Relaxed);
+        }
         let kind = if initial_hello || stream_opened || due_search_hello {
             self.sent_initial_hello = true;
             if !peer_is_online {
@@ -1581,7 +1617,7 @@ impl ChibiLinkClient {
         self.last_sent_char_id = char_id.to_string();
         self.last_sent_state = state_key.to_string();
         self.last_presence_sent = Some(Instant::now());
-        self.enqueue_publish(kind, activity_label, "", char_id, state_key, false);
+        self.roster_changed = !self.enqueue_publish(kind, activity_label, "", char_id, state_key, false);
     }
 
     /// Sends an E2EE text message over the persistent Keep-Alive TX worker without blocking UI.
@@ -1659,6 +1695,7 @@ impl ChibiLinkClient {
             pk: String::new(),
             pi: 0,
             pt: 0,
+            extras: matches!(kind, "hello" | "presence").then(|| self.extra_char_ids.clone()),
             pd: String::new(),
         };
         let Some(wire) = encrypt_payload(&key, &payload) else {
@@ -1695,6 +1732,7 @@ impl ChibiLinkClient {
             pk: String::new(),
             pi: 0,
             pt: 0,
+            extras: None,
             pd: String::new(),
         };
         let Some(wire) = encrypt_payload(&key, &payload) else {
@@ -1726,6 +1764,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn presence_updates_roster_without_legacy_chat_clearing_it() {
+        let mut peers = BTreeMap::new();
+        let mut departed = BTreeMap::new();
+        let mut presence = packet("d-friend01", "Friend", "hello", "", "Disponible");
+        presence.char_id = "mochi-cat".into();
+        presence.extras = Some(vec!["kiku".into(), "kiku".into(), "mochi-cat".into(),
+            "reizon".into(), "not a pack".into(), "rias".into(), "sunny-star".into(), "extra".into()]);
+        receive(&mut peers, &mut departed, &presence, "me", "Me", false, 4);
+        assert_eq!(peers["d-friend01"].extra_char_ids, ["kiku", "reizon", "rias", "sunny-star"]);
+        let chat = packet("d-friend01", "Friend", "msg", "Hola", "Disponible");
+        receive(&mut peers, &mut departed, &chat, "me", "Me", false, 4);
+        assert_eq!(peers["d-friend01"].extra_char_ids.len(), 4);
+        presence.extras = Some(vec![]);
+        receive(&mut peers, &mut departed, &presence, "me", "Me", false, 4);
+        assert!(peers["d-friend01"].extra_char_ids.is_empty());
+    }
+
+    #[test]
     fn generates_high_entropy_pairing_code_and_e2ee_roundtrip() {
         let code = generate_pairing_code();
         assert!(code.starts_with("CHIBI-"));
@@ -1747,6 +1803,7 @@ mod tests {
             pk: String::new(),
             pi: 0,
             pt: 0,
+            extras: None,
             pd: String::new(),
         };
         let wire = encrypt_payload(&key, &msg).expect("encrypts");
@@ -1787,6 +1844,7 @@ mod tests {
             pk: String::new(),
             pi: 0,
             pt: 0,
+            extras: None,
             pd: String::new(),
         }
     }
@@ -1873,6 +1931,7 @@ mod tests {
                 pk: "idle".into(),
                 pi: idx as u16,
                 pt: 3,
+                extras: None,
                 pd: URL_SAFE_NO_PAD.encode(chunk),
             };
             out = asm.ingest("d-friend", &p);
@@ -2003,6 +2062,7 @@ mod tests {
             pk: "sitting_idle".into(),
             pi: 0,
             pt: 1,
+            extras: None,
             pd: URL_SAFE_NO_PAD.encode(&max_chunk),
         };
         let wire = encrypt_payload(&key, &payload).expect("encrypts");
@@ -2082,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "live network roundtrip benchmark against ntfy.sh"]
+    #[ignore = "live WebSocket roundtrip against the default Chibi Link relay"]
     fn live_two_peer_e2ee_websocket_roundtrip() {
         let code = generate_pairing_code();
         let mut alice = ChibiLinkClient::with_identity(LinkConfig {
@@ -2092,7 +2152,7 @@ mod tests {
             relay_url: DEFAULT_RELAY_URL.into(),
             ..Default::default()
         }, "alice".into());
-        let bob = ChibiLinkClient::with_identity(LinkConfig {
+        let mut bob = ChibiLinkClient::with_identity(LinkConfig {
             enabled: true,
             nickname: "Bob".into(),
             pairing_code: code,
@@ -2109,6 +2169,28 @@ mod tests {
         }
         assert!(alice.is_stream_ready(), "Alice stream failed to open");
         assert!(bob.is_stream_ready(), "Bob stream failed to open");
+
+        alice.set_extra_characters("rias", &["kiku".into(), "reizon".into()]);
+        bob.set_extra_characters("mochi-cat", &["sunny-star".into()]);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            alice.maybe_publish_presence("Disponible", "rias", "idle");
+            bob.maybe_publish_presence("Disponible", "mochi-cat", "idle");
+            if alice.peer_status().extra_char_ids == ["sunny-star"]
+                && bob.peer_status().extra_char_ids == ["kiku", "reizon"]
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Both sides must receive the complete roster");
+            thread::sleep(Duration::from_millis(30));
+        }
+        bob.set_extra_characters("mochi-cat", &[]);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !alice.peer_status().extra_char_ids.is_empty() {
+            bob.maybe_publish_presence("Disponible", "mochi-cat", "idle");
+            assert!(Instant::now() < deadline, "Removed extra must disappear from the roster");
+            thread::sleep(Duration::from_millis(30));
+        }
 
         // Send 2 messages and measure real-time delivery latency!
         for i in 1..=2 {

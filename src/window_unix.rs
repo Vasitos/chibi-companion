@@ -1423,6 +1423,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
 
             let act_label = self.model.current_link_activity_label();
             let state_key = self.model.link_state_key();
+            self.link.set_extra_characters(
+                &self.character.id,
+                &self.model.settings.effective_extra_characters(),
+            );
             self.link
                 .maybe_publish_presence(&act_label, &self.character.id, state_key);
 
@@ -1452,6 +1456,17 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                                     &png,
                                 );
                                 self.shared_preview_poses.insert(key);
+                            }
+                        }
+                    } else if let Some(character) = self.peers.slots.iter()
+                        .find(|slot| crate::peer_chibi::is_local_companion_sid(&slot.model.sid)
+                            && slot.model.char_id.eq_ignore_ascii_case(&req.char_id))
+                        .and_then(|slot| slot.character.as_ref())
+                    {
+                        if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(key);
+                            if let Some(png) = character.encode_pose_preview_png(key, preview_px) {
+                                self.link.send_private_pose_preview(&character.id, canon, &png);
                             }
                         }
                     }

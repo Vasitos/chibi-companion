@@ -649,6 +649,10 @@ unsafe fn on_tick() {
             // to that friend's own chibi in `peers`!
             let act_label = rt.model.current_link_activity_label();
             let state_key = rt.model.link_state_key();
+            rt.link.set_extra_characters(
+                &rt.character.id,
+                &rt.model.settings.effective_extra_characters(),
+            );
             rt.link
                 .maybe_publish_presence(&act_label, &rt.character.id, state_key);
 
@@ -680,6 +684,17 @@ unsafe fn on_tick() {
                                     &png,
                                 );
                                 rt.shared_preview_poses.insert(key);
+                            }
+                        }
+                    } else if let Some(character) = rt.peers.slots.iter()
+                        .find(|slot| crate::peer_chibi::is_local_companion_sid(&slot.model.sid)
+                            && slot.model.char_id.eq_ignore_ascii_case(&req.char_id))
+                        .and_then(|slot| slot.character.as_ref())
+                    {
+                        if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(key);
+                            if let Some(png) = character.encode_pose_preview_png(key, preview_px) {
+                                rt.link.send_private_pose_preview(&character.id, canon, &png);
                             }
                         }
                     }

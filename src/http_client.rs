@@ -1044,15 +1044,117 @@ mod imp {
     use std::sync::Arc;
     use std::time::Duration;
 
-    pub struct StreamCancelHandle;
+    use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+    use std::sync::{mpsc, Mutex};
+    use std::time::Instant;
+    use tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message};
+
+    type WebSocketSend = (String, mpsc::Sender<bool>);
+
+    pub struct StreamCancelHandle {
+        socket: Mutex<Option<TcpStream>>,
+        outgoing: Mutex<Option<mpsc::SyncSender<WebSocketSend>>>,
+    }
+
     impl StreamCancelHandle {
         pub fn new() -> Self {
-            Self
+            Self { socket: Mutex::new(None), outgoing: Mutex::new(None) }
         }
-        pub fn send_ws_text(&self, _text: &str) -> bool {
-            false
+        pub fn send_ws_text(&self, text: &str) -> bool {
+            let (reply, result) = mpsc::channel();
+            let queued = self.outgoing.lock().ok().is_some_and(|sender| {
+                sender.as_ref().is_some_and(|sender| sender.try_send((text.to_owned(), reply)).is_ok())
+            });
+            queued && result.recv_timeout(Duration::from_secs(4)).unwrap_or(false)
         }
-        pub fn cancel(&self) {}
+        pub fn cancel(&self) {
+            if let Ok(mut outgoing) = self.outgoing.lock() {
+                outgoing.take();
+            }
+            if let Ok(mut socket) = self.socket.lock() {
+                if let Some(socket) = socket.take() {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
+            }
+        }
+    }
+
+    fn websocket<F>(
+        url: &str, user_agent: &str, timeout: Duration, stop: &AtomicBool,
+        cancel: &StreamCancelHandle, on_message: &mut F,
+    ) -> bool
+    where F: FnMut(&str),
+    {
+        let Ok(mut request) = url.into_client_request() else { return false };
+        let Some(host) = request.uri().host() else { return false };
+        let port = request.uri().port_u16().unwrap_or(443);
+        let Ok(mut addresses) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
+            return false;
+        };
+        let Some(socket) = addresses.find_map(|address| {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            TcpStream::connect_timeout(&address, Duration::from_secs(4)).ok()
+        }) else { return false };
+        if let Ok(value) = user_agent.parse() {
+            request.headers_mut().insert("User-Agent", value);
+        }
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(8)));
+        let _ = socket.set_write_timeout(Some(Duration::from_secs(3)));
+        let Ok(shared_socket) = socket.try_clone() else { return false };
+        let Ok(mut registered) = cancel.socket.lock() else { return false };
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        *registered = Some(shared_socket);
+        drop(registered);
+        let Ok((mut ws, _)) = tungstenite::client_tls_with_config(
+            request, socket, Some(WebSocketConfig::default().max_message_size(Some(64 * 1024))
+                .max_frame_size(Some(64 * 1024))), None,
+        ) else {
+            cancel.cancel();
+            return false;
+        };
+
+        let socket = match ws.get_ref() {
+            tungstenite::stream::MaybeTlsStream::Plain(stream) => stream,
+            tungstenite::stream::MaybeTlsStream::Rustls(stream) => &stream.sock,
+            _ => {
+                cancel.cancel();
+                return false;
+            }
+        };
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(120)));
+        let (tx, rx) = mpsc::sync_channel(64);
+        if let Ok(mut outgoing) = cancel.outgoing.lock() {
+            if !stop.load(Ordering::Relaxed) {
+                *outgoing = Some(tx);
+            }
+        }
+        let mut last_message = Instant::now();
+        'connection: while !stop.load(Ordering::Relaxed) && last_message.elapsed() < timeout {
+            for (text, reply) in rx.try_iter().take(8) {
+                let sent = ws.send(Message::Text(text.into())).is_ok();
+                let _ = reply.send(sent);
+                if !sent {
+                    break 'connection;
+                }
+            }
+            match ws.read() {
+                Ok(Message::Close(_)) => break,
+                Ok(Message::Text(text)) => {
+                    last_message = Instant::now();
+                    on_message(&text);
+                }
+                Ok(_) => last_message = Instant::now(),
+                Err(tungstenite::Error::Io(err))
+                    if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+        }
+        cancel.cancel();
+        true
     }
 
     pub struct PersistentPoster {
@@ -1263,17 +1365,24 @@ mod imp {
     }
 
     pub fn stream_realtime<F>(
-        _ws_url: &str,
+        ws_url: &str,
         fallback_https_url: &str,
         user_agent: &str,
         read_timeout_ms: i32,
         stop_flag: &AtomicBool,
-        _cancel: &Arc<StreamCancelHandle>,
+        cancel: &Arc<StreamCancelHandle>,
         mut on_message: F,
     ) -> bool
     where
         F: FnMut(&str),
     {
+        let timeout = Duration::from_millis(read_timeout_ms.max(5000) as u64);
+        if websocket(ws_url, user_agent, timeout, stop_flag, cancel, &mut on_message) {
+            return true;
+        }
+        if stop_flag.load(Ordering::Relaxed) {
+            return false;
+        }
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_millis(read_timeout_ms.max(5000) as u64))
