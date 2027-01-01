@@ -13,6 +13,7 @@ pub mod llm;
 pub mod mini_games;
 pub mod music;
 pub mod peer_chibi;
+pub mod platform;
 pub mod plugin_host;
 pub mod process;
 pub mod release_notes;

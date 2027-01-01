@@ -13,7 +13,7 @@ mod studio;
 mod themed_menu;
 
 #[cfg(not(target_os = "windows"))]
-mod platform;
+use chibi_companion::platform;
 #[cfg(not(target_os = "windows"))]
 mod unix_menu;
 

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
@@ -101,19 +101,10 @@ fn build_menu_snapshot<'a>(
         characters,
         active_character_id: &character.id,
         active_character_name: &character.manifest.name,
-        active_theme: model.settings.theme,
-        active_sound: model.settings.alarm_sound,
-        active_pace: model.settings.action_pace,
         study_mode: model.study_mode,
         study_running: model.study_running,
         pomodoro_dnd: model.settings.pomodoro_dnd,
-        auto_music: model.settings.auto_music,
-        auto_activity: model.settings.auto_activity,
-        auto_move: model.settings.auto_move,
-        show_bubbles: model.settings.show_bubbles,
-        size_px: model.settings.size,
-        gravity: model.settings.gravity,
-        autostart: is_autostart_enabled(AUTOSTART_KEY_NAME),
+        ai_enabled: model.settings.llm.enabled,
         link_connected: link.is_connected(),
         link_has_saved: model.settings.chibi_link.has_saved_connection(),
         link_peer_name: peer_name,
@@ -134,6 +125,33 @@ fn monitor_work_area(mon: &MonitorHandle) -> WorkArea {
     }
 }
 
+/// Motion relative to a fixed press origin. CursorMoved is surface-local:
+/// moving the surface can itself generate another CursorMoved with no input.
+#[derive(Default)]
+struct DragMotion {
+    origin: (f32, f32),
+    delta: (f32, f32),
+}
+
+impl DragMotion {
+    fn begin(&mut self, origin: (i32, i32)) {
+        self.origin = (origin.0 as f32, origin.1 as f32);
+        self.delta = (0., 0.);
+    }
+
+    fn motion(&mut self, delta: (f64, f64), scale: f64) {
+        self.delta.0 += (delta.0 * scale) as f32;
+        self.delta.1 += (delta.1 * scale) as f32;
+    }
+
+    fn target(&self, pointer: Option<(f32, f32)>, grab: (f32, f32)) -> (f32, f32) {
+        match pointer {
+            Some((x, y)) => (x - grab.0, y - grab.1),
+            None => (self.origin.0 + self.delta.0, self.origin.1 + self.delta.1),
+        }
+    }
+}
+
 /// Window and pointer state of one friend's chibi.
 #[derive(Default)]
 struct PeerView {
@@ -147,6 +165,7 @@ struct PeerView {
     press_local: Option<(f32, f32)>,
     /// When the window manager took over the drag; `None` if we move the window.
     wm_drag_since: Option<Instant>,
+    motion: DragMotion,
 }
 
 struct UnixApp {
@@ -184,6 +203,7 @@ struct UnixApp {
     cursor_local: (f32, f32),
     left_down: bool,
     drag_active: bool,
+    motion: DragMotion,
     drag_start_local: (f32, f32),
     last_outer_pos: (i32, i32),
 }
@@ -277,8 +297,30 @@ impl UnixApp {
             cursor_local: (0.0, 0.0),
             left_down: false,
             drag_active: false,
+            motion: DragMotion::default(),
             drag_start_local: (0.0, 0.0),
             last_outer_pos: (0, 0),
+        }
+    }
+
+    fn apply_direct_drag(&mut self, area: WorkArea) {
+        let Some(backend) = self.backend.as_mut() else { return };
+        if !backend.overlay.supports_direct_drag() {
+            return;
+        }
+        let (x, y) = self.motion.target(
+            backend.overlay.desktop_pointer(),
+            self.drag_start_local,
+        );
+        self.model.set_drag_position(
+            x,
+            y.min(self.model.floor_y(area) + 12.0),
+            area,
+        );
+        let target = (self.model.pos_x.round() as i32, self.model.pos_y.round() as i32);
+        if target != self.last_outer_pos {
+            backend.overlay.set_position(target.0, target.1);
+            self.last_outer_pos = target;
         }
     }
 
@@ -340,6 +382,9 @@ impl UnixApp {
         match event {
             WindowEvent::RedrawRequested => self.present_peer_frame(index),
             WindowEvent::Moved(pos) => {
+                if slot.model.dragging && slot.view.wm_drag_since.is_none() {
+                    return;
+                }
                 slot.view.last_outer_pos = (pos.x, pos.y);
                 // While falling these are late echoes of our own moves.
                 if slot.model.dragging {
@@ -354,7 +399,7 @@ impl UnixApp {
                 slot.view.cursor_local = (position.x as f32, position.y as f32);
                 if wm_drag_over {
                     end_peer_drag(slot, fallback_area, &settings_snap);
-                } else {
+                } else if !slot.model.dragging {
                     drag_peer(slot);
                 }
             }
@@ -363,8 +408,14 @@ impl UnixApp {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => slot.view.press_local = Some(slot.view.cursor_local),
+                ElementState::Pressed => {
+                    slot.view.motion.begin(slot.view.last_outer_pos);
+                    slot.view.press_local = Some(slot.view.cursor_local);
+                }
                 ElementState::Released if slot.model.dragging => {
+                    if slot.view.wm_drag_since.is_none() {
+                        drag_peer(slot);
+                    }
                     end_peer_drag(slot, fallback_area, &settings_snap)
                 }
                 ElementState::Released => {
@@ -424,49 +475,7 @@ impl UnixApp {
                 self.model.settings.pomodoro_dnd = !self.model.settings.pomodoro_dnd;
                 self.model.settings.save();
             }
-            MenuAction::SelectTheme(theme) => {
-                self.model.settings.theme = theme;
-                self.model.settings.save();
-                self.model.show_important_bubble(
-                    &trf("Tema: {0}", &[&theme.display_name()]),
-                    2.4,
-                    ParticleKind::Sparkle,
-                );
-            }
-            MenuAction::SelectSound(preset) => {
-                self.model.settings.alarm_sound = preset;
-                self.model.settings.save();
-                play_event_sound(
-                    preset,
-                    &self.model.settings.custom_alarm_path,
-                    self.model.settings.alarm_volume,
-                    SoundEvent::TimerDone,
-                );
-                self.model.show_important_bubble(
-                    &trf("Alarma: {0}", &[&preset.display_name()]),
-                    2.4,
-                    ParticleKind::Sparkle,
-                );
-            }
-            MenuAction::SetActionPace(pace) => {
-                self.model.set_action_pace(pace);
-            }
-            MenuAction::ToggleAutoMusic => {
-                self.model.settings.auto_music = !self.model.settings.auto_music;
-                self.model.settings.save();
-            }
-            MenuAction::ToggleAutoActivity => {
-                self.model.settings.auto_activity = !self.model.settings.auto_activity;
-                self.model.settings.save();
-            }
-            MenuAction::ToggleAutoMove => {
-                self.model.settings.auto_move = !self.model.settings.auto_move;
-                self.model.settings.save();
-            }
-            MenuAction::ToggleBubbles => {
-                self.model.settings.show_bubbles = !self.model.settings.show_bubbles;
-                self.model.settings.save();
-            }
+            MenuAction::Opinion => self.llm.ask_opinion(),
             MenuAction::RunPluginCommand(cmd) => self.model.run_plugin_command(&cmd, area),
             MenuAction::SpawnToy(kind) => {
                 self.peers.toss(kind, None, &mut self.model, area);
@@ -480,16 +489,6 @@ impl UnixApp {
             MenuAction::TriggerGesture(st, say) => {
                 self.model
                     .trigger_gesture(st, say, area, &self.character.manifest);
-            }
-            MenuAction::SetSize(px) => {
-                self.model.set_size(px, area);
-                self.model.settings.save();
-                let nw = self.model.window_width().max(1) as u32;
-                let nh = self.model.window_height().max(1) as u32;
-                if let Some(win) = &self.window {
-                    let _ = win.request_inner_size(PhysicalSize::new(nw, nh));
-                }
-                self.menu.update_canvas(nw as f32, nh as f32);
             }
             MenuAction::ToggleChibiLink => {
                 if self.model.settings.chibi_link.has_saved_connection() {
@@ -565,27 +564,6 @@ impl UnixApp {
                     2.6,
                     ParticleKind::Sparkle,
                 );
-            }
-            MenuAction::ToggleGravity => {
-                self.model.settings.gravity = !self.model.settings.gravity;
-                self.model.settings.save();
-                let msg = if self.model.settings.gravity {
-                    tr("Gravedad activada")
-                } else {
-                    tr("Gravedad desactivada")
-                };
-                self.model.say_custom(msg, 2.0);
-            }
-            MenuAction::ToggleAutostart => {
-                let next = !is_autostart_enabled(AUTOSTART_KEY_NAME);
-                if set_autostart_enabled(AUTOSTART_KEY_NAME, next) {
-                    let msg = if next {
-                        tr("¡Inicio automático activado!")
-                    } else {
-                        tr("Inicio automático desactivado")
-                    };
-                    self.model.say_custom(msg, 2.5);
-                }
             }
             MenuAction::OpenStudio => {
                 if let Err(msg) = spawn_self(&[STUDIO_FLAG]) {
@@ -842,8 +820,7 @@ fn drag_peer(slot: &mut PeerSlot<PeerView>) {
         }
     }
     if direct_drag {
-        model.pos_x += dx;
-        model.pos_y += dy;
+        (model.pos_x, model.pos_y) = view.motion.target(backend.overlay.desktop_pointer(), press);
         let target = (model.pos_x.round() as i32, model.pos_y.round() as i32);
         if target != view.last_outer_pos {
             backend.overlay.set_position(target.0, target.1);
@@ -900,6 +877,22 @@ fn ensure_peer_window(
 }
 
 impl ApplicationHandler<TrayCommand> for UnixApp {
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        let DeviceEvent::MouseMotion { delta } = event else { return };
+        if self.left_down {
+            if let Some(win) = &self.window {
+                self.motion.motion(delta, win.scale_factor());
+            }
+        }
+        for slot in &mut self.peers.slots {
+            if slot.view.press_local.is_some() {
+                if let Some(win) = &slot.view.window {
+                    slot.view.motion.motion(delta, win.scale_factor());
+                }
+            }
+        }
+    }
+
     /// The event loop closes the display when it ends; whatever still uses it by then crashes.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.peers.slots.clear();
@@ -1003,6 +996,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 self.model.request_graceful_exit(&self.character.manifest);
             }
             WindowEvent::Moved(pos) => {
+                if self.drag_active && self.backend.as_ref().is_some_and(|backend| backend.overlay.supports_direct_drag()) {
+                    return;
+                }
                 self.last_outer_pos = (pos.x, pos.y);
                 if self.drag_active {
                     self.model.pos_x = pos.x as f32;
@@ -1063,43 +1059,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             .as_ref()
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
-                        if direct_drag {
-                            if let Some(backend) = self.backend.as_mut() {
-                                let dx = self.cursor_local.0 - self.drag_start_local.0;
-                                let dy = self.cursor_local.1 - self.drag_start_local.1;
-                                self.model.pos_x += dx;
-                                self.model.pos_y += dy;
-                                let nx = self.model.pos_x.round() as i32;
-                                let ny = self.model.pos_y.round() as i32;
-                                if (nx, ny) != self.last_outer_pos {
-                                    backend.overlay.set_position(nx, ny);
-                                    self.last_outer_pos = (nx, ny);
-                                }
+                        if !direct_drag {
+                            if let Some(win) = &self.window {
+                                let _ = win.drag_window();
                             }
-                        } else if let Some(win) = &self.window {
-                            let _ = win.drag_window();
                         }
                         if let Some(win) = &self.window {
                             win.request_redraw();
-                        }
-                    }
-                } else if self.left_down && self.drag_active {
-                    if let Some(backend) = self.backend.as_mut() {
-                        if backend.overlay.supports_direct_drag() {
-                            let dx = self.cursor_local.0 - self.drag_start_local.0;
-                            let dy = self.cursor_local.1 - self.drag_start_local.1;
-                            if dx.abs() > 0.25 || dy.abs() > 0.25 {
-                                self.model.pos_x += dx;
-                                self.model.pos_y += dy;
-                                self.model.drag_vel_x =
-                                    self.model.drag_vel_x * 0.55 + (dx * 60.0) * 0.45;
-                                let nx = self.model.pos_x.round() as i32;
-                                let ny = self.model.pos_y.round() as i32;
-                                if (nx, ny) != self.last_outer_pos {
-                                    backend.overlay.set_position(nx, ny);
-                                    self.last_outer_pos = (nx, ny);
-                                }
-                            }
                         }
                     }
                 } else if !self.left_down {
@@ -1121,6 +1087,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         self.left_down = true;
                         self.drag_active = false;
                         self.drag_start_local = self.cursor_local;
+                        self.motion.begin(self.last_outer_pos);
                     }
                 }
                 (MouseButton::Left, ElementState::Released) => {
@@ -1157,7 +1124,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             .as_ref()
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
-                        if !direct_drag {
+                        if direct_drag {
+                            self.apply_direct_drag(area);
+                        } else {
                             if let Some(win) = &self.window {
                                 if let Ok(pos) = win.outer_position() {
                                     self.model.pos_x = pos.x as f32;
@@ -1179,37 +1148,8 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         } else {
                             self.last_click_time = Some(now);
                             self.model.on_single_click(area, &self.character.manifest);
-                            if self.model.settings.llm.enabled
-                                && self.model.settings.llm.dynamic_bubbles
-                            {
-                                let llm_cfg = &self.model.settings.llm;
-                                let act_snap = self.activity.get_status();
-                                let screen_ctx = if llm_cfg.screen_awareness
-                                    && llm_cfg.screen_disclaimer_accepted
-                                {
-                                    crate::llm::sanitize_screen_context(
-                                        &act_snap.foreground_app,
-                                        &act_snap.foreground_title,
-                                    )
-                                } else {
-                                    None
-                                };
-                                let mut eff_manifest = self.character.manifest.clone();
-                                eff_manifest.personality = self
-                                    .model
-                                    .settings
-                                    .effective_personality(
-                                        &self.character.id,
-                                        &self.character.manifest,
-                                    );
-                                let act = self.model.current_link_activity_label();
-                                self.llm.request_reactive_bubble_with_context(
-                                    llm_cfg,
-                                    &eff_manifest,
-                                    &act,
-                                    screen_ctx,
-                                    "the user clicked or petted you affectionately",
-                                );
+                            if self.model.settings.llm.enabled {
+                                self.llm.pet(&self.model, &self.character, &self.activity.get_status());
                             }
                         }
                     }
@@ -1451,6 +1391,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             }
 
             let area = self.current_work_area();
+            if self.drag_active {
+                self.apply_direct_drag(area);
+            }
             let act = self.activity.get_status();
             self.model
                 .tick(dt, area, &act, &self.character.manifest);
@@ -1476,42 +1419,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                 }
             }
 
-            if let Some(reply) = self.llm.pop_reply() {
-                if !self.model.should_dnd() {
-                    if let Some(pose) = reply.pose_hint.as_deref() {
-                        self.model
-                            .apply_llm_pose_hint(pose, area, &self.character.manifest);
-                    }
-                    let dur = if reply.from_user_chat { 7.5 } else { 5.5 };
-                    let kind = if reply.from_user_chat {
-                        ParticleKind::Heart
-                    } else {
-                        ParticleKind::Sparkle
-                    };
-                    self.model.show_important_bubble(&reply.text, dur, kind);
-                }
-            } else if !self.model.should_dnd() && self.model.settings.llm.enabled {
-                let llm_cfg = &self.model.settings.llm;
-                let screen_ctx = if llm_cfg.screen_awareness && llm_cfg.screen_disclaimer_accepted {
-                    crate::llm::sanitize_screen_context(&act.foreground_app, &act.foreground_title)
-                } else {
-                    None
-                };
-                let traits = self
-                    .model
-                    .settings
-                    .effective_personality(&self.character.id, &self.character.manifest);
-                let mut eff_manifest = self.character.manifest.clone();
-                eff_manifest.personality = traits;
-                let ctx_label = self.model.current_link_activity_label();
-                self.llm.maybe_comment_on_context(
-                    llm_cfg,
-                    &eff_manifest,
-                    &ctx_label,
-                    screen_ctx,
-                    traits.chattiness,
-                );
-            }
+            self.llm.tick(&mut self.model, &self.character, &act, area);
 
             let act_label = self.model.current_link_activity_label();
             let state_key = self.model.link_state_key();
@@ -1684,6 +1592,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             );
             for slot in &mut self.peers.slots {
                 ensure_peer_window(slot, event_loop, self.model.settings.always_on_top);
+                if slot.model.dragging && slot.view.wm_drag_since.is_none() {
+                    drag_peer(slot);
+                }
                 let peer_area =
                     peer_work_area(&slot.view, &slot.model, &self.model.settings, area);
                 slot.model.tick(dt, peer_area, self.model.settings.gravity);
@@ -1804,4 +1715,20 @@ pub fn run_app() {
     let event_loop = EventLoop::<TrayCommand>::with_user_event().build().expect("failed to create event loop");
     let mut app = UnixApp::new(event_loop.create_proxy());
     let _ = event_loop.run_app(&mut app);
+}
+
+#[test]
+fn direct_drag_never_reapplies_motion_from_a_moving_surface() {
+    let mut drag = DragMotion::default();
+    drag.begin((300, 50));
+    drag.motion((20., 4.), 1.5);
+    let grab = (80., 60.);
+    for _ in 0..20 {
+        assert_eq!(drag.target(None, grab), (330., 56.));
+        assert_eq!(drag.target(Some((410., 116.)), grab), (330., 56.));
+    }
+    drag.motion((-10., 0.), 1.5);
+    assert_eq!(drag.target(None, grab), (315., 56.));
+    drag.begin((315, 56));
+    assert_eq!(drag.target(None, grab), (315., 56.));
 }

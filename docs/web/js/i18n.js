@@ -928,7 +928,7 @@ export const STRINGS = {
         <div class="copyable"><pre class="code"><code id="cmd-deb">sudo apt install ./chibi-companion_*_ubuntu_amd64.deb</code></pre><button type="button" class="copy" data-copy="cmd-deb">Copy for Ubuntu &amp; Debian</button></div>
         <div class="copyable"><pre class="code"><code id="cmd-rpm">sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm</code></pre><button type="button" class="copy" data-copy="cmd-rpm">Copy for Fedora</button></div>
         <div class="copyable"><pre class="code"><code id="cmd-arch">sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst</code></pre><button type="button" class="copy" data-copy="cmd-arch">Copy for Arch Linux</button></div>
-        <p>For activity detection on Linux, install <code>playerctl</code> (music) and <code>xdotool</code> (active window on X11).</p>
+        <p>On Linux, Chibi detects music from MPRIS players such as Aeri, Spotify, Elisa and Rhythmbox. <code>xdotool</code> is used to identify the active window on X11.</p>
         <h4>Verify download</h4>
         <div class="copyable"><pre class="code"><code id="cmd-sha">sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre><button type="button" class="copy" data-copy="cmd-sha">Copy for Linux</button></div>
         <h4>Build from source</h4><p>Requires <a href="https://rustup.rs/">Rust</a>. On Linux, also <code>pkg-config</code>, X11/XCB, Wayland, and <code>libxkbcommon</code>.</p>
@@ -1429,7 +1429,7 @@ export const STRINGS = {
         <div class="copyable"><pre class="code"><code id="cmd-deb">sudo apt install ./chibi-companion_*_ubuntu_amd64.deb</code></pre><button type="button" class="copy" data-copy="cmd-deb">Ubuntu / Debian 用をコピー</button></div>
         <div class="copyable"><pre class="code"><code id="cmd-rpm">sudo dnf install ./chibi-companion-*.fedora.x86_64.rpm</code></pre><button type="button" class="copy" data-copy="cmd-rpm">Fedora 用をコピー</button></div>
         <div class="copyable"><pre class="code"><code id="cmd-arch">sudo pacman -U ./chibi-companion-*-arch-x86_64.pkg.tar.zst</code></pre><button type="button" class="copy" data-copy="cmd-arch">Arch Linux 用をコピー</button></div>
-        <p>Linuxでの活動検出には <code>playerctl</code>（音楽）と <code>xdotool</code>（X11のアクティブウィンドウ）が必要です。</p>
+        <p>Linux では、Aeri、Spotify、Elisa、Rhythmbox などの MPRIS 対応プレーヤーから音楽を検出します。X11 でアクティブウィンドウを識別する場合は <code>xdotool</code> を使います。</p>
         <h4>ダウンロードの検証</h4>
         <div class="copyable"><pre class="code"><code id="cmd-sha">sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre><button type="button" class="copy" data-copy="cmd-sha">Linux 用をコピー</button></div>
         <h4>ソースからビルド</h4><p><a href="https://rustup.rs/">Rust</a> が必要です。Linuxでは <code>pkg-config</code>、X11/XCB、Wayland、<code>libxkbcommon</code> も必要です。</p>

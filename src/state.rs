@@ -237,6 +237,8 @@ pub struct CompanionModel {
     pub particle_spawn_timer: f32,
     pub bubble_text: String,
     pub bubble_timer: f32,
+    important_bubble: bool,
+    llm_gesture_active: bool,
 
     pub active_toy: Option<DesktopToy>,
     /// Ball being passed around with linked friends (`BallGame`).
@@ -326,6 +328,8 @@ impl CompanionModel {
             particle_spawn_timer: 0.0,
             bubble_text: String::new(),
             bubble_timer: 0.0,
+            important_bubble: false,
+            llm_gesture_active: false,
             active_toy: None,
             passing_ball: None,
             play_pose: None,
@@ -581,10 +585,21 @@ impl CompanionModel {
         if self.closing {
             return;
         }
+        self.important_bubble = true;
         self.bubble_text = text.to_string();
         self.bubble_timer = self.settings.scaled_bubble_duration(duration, text);
         self.trigger_squash(0.90, 1.12);
         self.spawn_burst(burst, 5);
+    }
+
+    fn has_important_bubble(&self) -> bool {
+        self.important_bubble && self.bubble_timer > 0.0
+    }
+
+    fn clear_chatter(&mut self) {
+        if !self.has_important_bubble() {
+            self.bubble_timer = 0.0;
+        }
     }
 
     /// The character announces a new release, unless the user chose to ignore it.
@@ -835,6 +850,7 @@ impl CompanionModel {
 
     pub fn enter_state(&mut self, next: CompanionState, duration: f32, area: WorkArea) {
         self.state = next;
+        self.llm_gesture_active = false;
         self.state_timer = 0.0;
         self.state_duration = duration;
         self.hop_offset_y = 0.0;
@@ -924,7 +940,7 @@ impl CompanionModel {
                 self.enter_state(CompanionState::Music, 9999.0, area);
                 self.manual_music_mode = true;
                 if manifest.music_silent {
-                    self.bubble_timer = 0.0;
+                    self.clear_chatter();
                 }
                 self.trigger_squash(0.92, 1.10);
                 self.spawn_burst(ParticleKind::MusicNote, 3);
@@ -937,7 +953,7 @@ impl CompanionModel {
                 }
                 self.enter_state(CompanionState::Watching, 9999.0, area);
                 self.manual_watching_mode = true;
-                self.bubble_timer = 0.0;
+                self.clear_chatter();
                 self.trigger_squash(1.08, 0.92);
             }
             CompanionState::Peeking => {
@@ -971,7 +987,7 @@ impl CompanionModel {
                 }
                 self.enter_state(CompanionState::Gaming, 9999.0, area);
                 self.manual_gaming_mode = true;
-                self.bubble_timer = 0.0;
+                self.clear_chatter();
                 self.trigger_squash(0.92, 1.10);
                 self.spawn_burst(ParticleKind::Sparkle, 4);
             }
@@ -1317,6 +1333,9 @@ impl CompanionModel {
         self.pet_cooldown = (self.pet_cooldown - clock_dt).max(0.0);
         self.pet_accumulator = (self.pet_accumulator - clock_dt * 110.0).max(0.0);
         self.bubble_timer = (self.bubble_timer - clock_dt).max(0.0);
+        if self.bubble_timer == 0.0 {
+            self.important_bubble = false;
+        }
         if self.click_spam_timer > 0.0 {
             self.click_spam_timer = (self.click_spam_timer - clock_dt).max(0.0);
             if self.click_spam_timer == 0.0 {
@@ -1396,7 +1415,11 @@ impl CompanionModel {
             self.active_track_artist.clear();
         }
 
+        let keep_llm_gesture = self.llm_gesture_active
+            && self.state_timer < self.state_duration
+            && !self.should_dnd();
         if !manual_locked
+            && !keep_llm_gesture
             && !matches!(
                 self.state,
                 CompanionState::IntroWave
@@ -1453,29 +1476,30 @@ impl CompanionModel {
                             if self.settings.show_bubbles
                                 && !self.active_game_name.is_empty()
                                 && !self.should_dnd()
+                                && !self.has_important_bubble()
                             {
                                 let msg = trf("¡A jugar {0}! 🎮", &[&self.active_game_name]);
                                 self.bubble_text = msg;
                                 self.bubble_timer = 4.2;
                             } else {
-                                self.bubble_timer = 0.0;
+                                self.clear_chatter();
                             }
                             self.trigger_squash(0.92, 1.10);
                             self.spawn_burst(ParticleKind::Sparkle, 4);
                         }
                         CompanionState::Music => {
                             if manifest.music_silent {
-                                self.bubble_timer = 0.0;
+                                self.clear_chatter();
                             }
                             self.trigger_squash(0.92, 1.10);
                             self.spawn_burst(ParticleKind::MusicNote, 4);
                         }
                         CompanionState::Watching => {
-                            self.bubble_timer = 0.0;
+                            self.clear_chatter();
                             self.trigger_squash(1.08, 0.92);
                         }
                         CompanionState::Peeking => {
-                            self.bubble_timer = 0.0;
+                            self.clear_chatter();
                             self.trigger_squash(0.94, 1.08);
                         }
                         CompanionState::Studying => {
@@ -1559,7 +1583,7 @@ impl CompanionModel {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
                 if manifest.music_silent {
-                    self.bubble_timer = 0.0;
+                    self.clear_chatter();
                 }
                 let energy = if activity.is_playing {
                     (activity.peak * 2.2).clamp(0.25, 1.0)
@@ -1587,7 +1611,7 @@ impl CompanionModel {
             CompanionState::Watching => {
                 self.visual_opacity = 1.0;
                 self.slide_offset_y = 0.0;
-                self.bubble_timer = 0.0;
+                self.clear_chatter();
                 self.hop_offset_y = 0.0;
                 self.tilt_deg = (self.anim_time * 1.5).sin() * 2.2;
                 let munch = ((self.anim_time * 3.2).sin().max(0.0)).powi(3);
@@ -2383,6 +2407,7 @@ impl CompanionModel {
             || matches!(
                 self.state,
                 CompanionState::Drag
+                    | CompanionState::Dance
                     | CompanionState::Fall
                     | CompanionState::HardLand
                     | CompanionState::Hiding
@@ -2404,6 +2429,7 @@ impl CompanionModel {
             _ => return,
         };
         self.trigger_gesture(target, false, area, manifest);
+        self.llm_gesture_active = true;
     }
 
     /// Computes personality-weighted autonomous behavior probabilities so energetic chibis
@@ -2469,7 +2495,7 @@ impl CompanionModel {
     }
 
     pub(crate) fn say(&mut self, pool: &[String], duration: f32) {
-        if !self.settings.show_bubbles || pool.is_empty() {
+        if !self.settings.show_bubbles || pool.is_empty() || self.has_important_bubble() {
             return;
         }
         let idx = rand::thread_rng().gen_range(0..pool.len());
@@ -2484,7 +2510,7 @@ impl CompanionModel {
     }
 
     pub fn say_custom(&mut self, text: &str, duration: f32) {
-        if !self.settings.show_bubbles {
+        if !self.settings.show_bubbles || self.has_important_bubble() {
             return;
         }
         self.bubble_text = text.to_string();
@@ -2671,6 +2697,39 @@ mod tests {
         model.tick(0.016, area, &watching_series, &manifest);
         assert_eq!(model.state, CompanionState::Watching);
         assert_eq!(model.current_sprite().0, SpriteKey::Popcorn);
+    }
+
+    #[test]
+    fn ai_dance_and_comment_survive_music_ticks_and_media_transitions() {
+        let manifest = CharacterManifest::default();
+        let area = WorkArea { left: 0, top: 0, right: 1280, bottom: 720 };
+        let mut model = CompanionModel::new(Settings::default(), area, &manifest);
+        model.enter_state(CompanionState::Idle, 5.0, area);
+        let mut activity = ActivityStatus {
+            kind: ActivityKind::Music,
+            is_playing: true,
+            ..Default::default()
+        };
+        model.tick(0.016, area, &activity, &manifest);
+        assert_eq!(model.state, CompanionState::Music);
+        model.apply_llm_pose_hint("dance", area, &manifest);
+        model.show_important_bubble("I love this song!", 5.5, ParticleKind::MusicNote);
+        model.tick(0.016, area, &activity, &manifest);
+        assert_eq!(model.state, CompanionState::Dance);
+        assert!(!model.is_visually_hidden());
+        assert!(model.bubble_timer > 0.0);
+
+        model.state_timer = model.state_duration;
+        model.tick(0.016, area, &activity, &manifest);
+        assert_eq!(model.state, CompanionState::Music);
+        assert!(!model.is_visually_hidden());
+        assert_eq!(model.bubble_text, "I love this song!");
+        assert!(model.bubble_timer > 0.0);
+        activity.kind = ActivityKind::Watching;
+        model.tick(0.016, area, &activity, &manifest);
+        assert_eq!(model.state, CompanionState::Watching);
+        assert!(!model.is_visually_hidden());
+        assert!(model.bubble_timer > 0.0);
     }
 
     #[test]
