@@ -10,7 +10,7 @@ highlights = [
   "Chibi reacciona a Aeri, Spotify y otros reproductores compatibles con los controles multimedia de Windows o MPRIS en Linux.",
   "La memoria local puede aprender qué juegos y artistas frecuentas y usar los gustos que le indiques.",
   "Proveedores muestra por separado si el modelo pasó las pruebas de texto e imagen.",
-  "En Linux, el chibi se mantiene visible al arrastrarlo cerca de los bordes."
+  "En Linux, el chibi sigue el cursor al arrastrarlo. Los comentarios y el baile de la IA ya no se cortan al volver al modo música."
 ]
 
 [en]
@@ -21,7 +21,7 @@ highlights = [
   "Chibi reacts to Aeri, Spotify, and other players compatible with Windows media controls or MPRIS on Linux.",
   "Local memory can learn which games and artists you spend time with and use the preferences you enter.",
   "Providers shows which text and image tests your model passed.",
-  "On Linux, Chibi stays visible when dragged near screen edges."
+  "On Linux, Chibi follows the pointer while dragging. AI comments and dance reactions stay visible through music mode changes."
 ]
 
 [ja]
@@ -32,5 +32,5 @@ highlights = [
   "Aeri、Spotify など、Windows のメディアコントロールや Linux の MPRIS に対応したプレーヤーの曲にちびが反応します。",
   "ローカルの記憶に、よく遊ぶゲームや聴くアーティスト、入力した好みを残せます。",
   "「プロバイダー」でモデルのテキストと画像のテスト結果を個別に確認できます。",
-  "Linux で画面の端までドラッグしても、ちびが見える位置に留まります。"
+  "Linux でドラッグするとちびがカーソルに追従します。音楽モードに戻っても、AI のコメントやダンスが途切れなくなりました。"
 ]
