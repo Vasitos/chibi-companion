@@ -40,6 +40,12 @@ impl Default for QualityOfLife {
 }
 
 impl QualityOfLife {
+    pub fn flush(&mut self, cx: &mut Cx) {
+        if self.weather_city_synced && self.weather_city_draft.trim() != cx.settings.weather.city {
+            cx.update_settings(|s| s.weather.city = self.weather_city_draft.trim().to_owned());
+        }
+    }
+
     pub fn poll_bg(&mut self) {
         if let Some(rx) = &self.weather_rx {
             if let Ok(res) = rx.try_recv() {
@@ -147,18 +153,17 @@ impl QualityOfLife {
             .changed();
         if wc.enabled {
             ui.add_space(4.0);
-            text_field(
+            let city = text_field(
                 ui,
                 &p,
                 tr("Ciudad (vacío = ubicación aproximada)"),
                 &mut self.weather_city_draft,
             );
+            if city.lost_focus() && self.weather_city_draft.trim() != wc.city {
+                wc.city = self.weather_city_draft.trim().to_owned();
+                changed = true;
+            }
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("Guardar ciudad")).clicked() {
-                    wc.city = self.weather_city_draft.trim().to_string();
-                    changed = true;
-                    cx.toast(tr("Ciudad del clima actualizada"));
-                }
                 if ui
                     .add_enabled(
                         !self.weather_checking,

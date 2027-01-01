@@ -73,6 +73,7 @@ pub struct Performance {
     settings_section: SettingsSection,
     /// Optional multi-provider LLM configuration draft.
     llm_draft: LlmConfig,
+    llm_save_at: Option<std::time::Instant>,
     llm_show_keys: HashSet<String>,
     llm_expanded: HashSet<String>,
     llm_statuses: HashMap<String, (String, ProviderProbeState, String)>,
@@ -103,6 +104,7 @@ impl Performance {
             paused: false,
             settings_section: SettingsSection::General,
             llm_draft,
+            llm_save_at: None,
             llm_show_keys: HashSet::new(),
             llm_expanded,
             llm_statuses: HashMap::new(),
@@ -181,7 +183,7 @@ impl Performance {
         });
         if saved {
             self.volume = None;
-            cx.toast(tr("Configuración guardada"));
+
         }
         saved
     }
@@ -193,28 +195,12 @@ impl Performance {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
-        ui.horizontal(|ui| {
-            title(
-                ui,
-                &p,
-                tr("Rendimiento"),
-                &trf(
-                    "Modo guardado: {0}",
-                    &[&preset_name(cx.settings.performance.preset)],
-                ),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dirty = self.draft != cx.settings.performance;
-                ui.add_enabled_ui(dirty, |ui| {
-                    if primary(ui, &p, tr("Guardar configuración")).clicked() {
-                        self.save(cx);
-                    }
-                });
-                if dirty && ui.button(tr("Descartar")).clicked() {
-                    self.discard(&cx.settings);
-                }
-            });
-        });
+        title(
+            ui,
+            &p,
+            tr("Rendimiento"),
+            &trf("Modo guardado: {0}", &[&preset_name(cx.settings.performance.preset)]),
+        );
         ui.add_space(10.0);
 
         if ui.input(|i| i.viewport().minimized == Some(true)) {
@@ -246,6 +232,11 @@ impl Performance {
                 ui.add_space(8.0);
                 card(&p).show(ui, |ui| self.limits(ui, cx));
             });
+        if self.draft != cx.settings.performance && !ui.input(|i| i.pointer.any_down()) {
+            if !self.save(cx) {
+                self.draft = cx.settings.performance.clone();
+            }
+        }
     }
 
     pub fn stop_monitoring(&mut self) {
@@ -348,7 +339,7 @@ impl Performance {
             });
             ui.add_space(4.0);
         }
-        muted(ui, &p, tr("Guarda para aplicar el modo a tu chibi."));
+
     }
 
     pub fn settings_ui(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
@@ -584,7 +575,38 @@ impl Performance {
         }
     }
 
+    pub fn flush_llm(&mut self, cx: &mut Cx) {
+        if self.llm_save_at.take().is_none() {
+            return;
+        }
+        let saved_cfg = self.llm_draft.normalized();
+        if saved_cfg == cx.settings.llm.normalized() {
+            return;
+        }
+        for provider in &saved_cfg.providers {
+            if provider.enabled && provider.is_configured() && provider.kind == AiProviderKind::OpenAiCompatible {
+                if let Err(error) = llm::validate_llm_endpoint(&provider.endpoint_url) {
+                    cx.error(error);
+                    return;
+                }
+            }
+        }
+        cx.update_settings(|s| s.llm = saved_cfg);
+    }
+
+    pub fn autosave_llm(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        if let Some(at) = self.llm_save_at {
+            let remaining = at.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+            } else if !ctx.input(|i| i.pointer.any_down()) {
+                self.flush_llm(cx);
+            }
+        }
+    }
+
     fn llm_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let before = self.llm_draft.clone();
         let p = cx.palette();
         ui.set_width(ui.available_width());
         if self.llm_draft.providers.is_empty() {
@@ -1280,36 +1302,7 @@ impl Performance {
 
             }
 
-            let normalized_saved = cx.settings.llm.normalized();
-            let dirty = self.llm_draft.clone().normalized() != normalized_saved;
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled_ui(dirty, |ui| primary(ui, &p, tr("Guardar IA")))
-                    .inner
-                    .clicked()
-                {
-                    let mut invalid: Option<&'static str> = None;
-                    for prov in &self.llm_draft.providers {
-                        if prov.enabled
-                            && prov.is_configured()
-                            && prov.kind == AiProviderKind::OpenAiCompatible
-                        {
-                            if let Err(e) = llm::validate_llm_endpoint(&prov.endpoint_url) {
-                                invalid = Some(e);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(err) = invalid {
-                        cx.error(err);
-                    } else {
-                        let saved_cfg = self.llm_draft.normalized();
-                        if cx.update_settings(|s| s.llm = saved_cfg.clone()) {
-                            self.llm_draft = saved_cfg;
-                            cx.toast(tr("Configuración de IA guardada"));
-                        }
-                    }
-                }
                 if self.ai_character && ui.button(tr("Borrar memoria local")).clicked() {
                     UserMemory::clear_file();
                     if cx.update_settings(|s| s.llm.user_profile.clear()) {
@@ -1342,6 +1335,9 @@ impl Performance {
                 }
             }
         });
+        if self.llm_draft != before {
+            self.llm_save_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(600));
+        }
     }
 
     fn limits(&mut self, ui: &mut Ui, cx: &Cx) {
@@ -2410,6 +2406,7 @@ mod tests {
             paused: false,
             settings_section: SettingsSection::General,
             llm_draft: LlmConfig::default(),
+            llm_save_at: None,
             llm_show_keys: HashSet::new(),
             llm_expanded: HashSet::new(),
             llm_statuses: HashMap::new(),

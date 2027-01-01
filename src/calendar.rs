@@ -373,7 +373,7 @@ pub fn validate_safe_https_url(url: &str) -> Result<String, &'static str> {
     if trimmed.is_empty() {
         return Err(tr("La URL está vacía."));
     }
-    let normalized = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("webcal://") {
+    let normalized = if trimmed.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("webcal://")) {
         format!("https://{}", &trimmed[9..])
     } else {
         trimmed.to_string()

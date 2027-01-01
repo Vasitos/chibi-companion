@@ -75,15 +75,7 @@ impl ChibiLink {
                 } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() && self.save(cx, true) {
                     self.section = Section::Chat;
                 }
-                let dirty = self.config_changed(&cx.settings.chibi_link);
-                if dirty && self.section == Section::Settings {
-                    if ui.button(tr("Guardar cambios")).clicked() {
-                        self.save(cx, cx.settings.chibi_link.enabled);
-                    }
-                    if ui.button(tr("Descartar")).clicked() {
-                        self.draft = cx.settings.chibi_link.clone();
-                    }
-                }
+
             });
         });
         ui.add_space(6.0);
@@ -108,10 +100,14 @@ impl ChibiLink {
         });
         ui.add_space(10.0);
 
+        let previous_section = self.section;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.section, Section::Chat, tr("Chat y personas"));
             ui.selectable_value(&mut self.section, Section::Settings, tr("Ajustes"));
         });
+        if previous_section == Section::Settings && self.section == Section::Chat {
+            self.flush(cx);
+        }
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .id_salt(match self.section {
@@ -236,16 +232,23 @@ impl ChibiLink {
         ui.set_width(ui.available_width());
         section(ui, tr("Conexión y emparejamiento"));
         ui.add_space(4.0);
-        text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
-        text_field(
+        let nickname = text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
+        let code = text_field(
             ui,
             &p,
             tr("Código de emparejamiento (el mismo en los dos equipos)"),
             &mut self.draft.pairing_code,
         );
+        let mut code_finished = code.lost_focus() || code.changed() && !code.has_focus();
+        if !self.draft.pairing_code.is_empty() {
+            if let Err(error) = derive_topic_and_key(&self.draft.pairing_code) {
+                muted(ui, &p, error);
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("Generar código")).clicked() {
                 self.draft.pairing_code = generate_pairing_code();
+                code_finished = true;
             }
             let has_code = !self.draft.pairing_code.trim().is_empty();
             if ui
@@ -337,18 +340,25 @@ impl ChibiLink {
                 },
             );
         });
+        let mut relay_finished = false;
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
-            ui.checkbox(
+            relay_finished = ui.checkbox(
                 &mut self.draft.use_custom_relay,
                 tr("Usar servidor de retransmisión personalizado (avanzado)"),
-            );
+            ).changed();
             if self.draft.use_custom_relay {
-                text_field(
+                let relay = text_field(
                     ui,
                     &p,
                     tr("Servidor de retransmisión"),
                     &mut self.draft.relay_url,
                 );
+                relay_finished |= relay.lost_focus() || relay.changed() && !relay.has_focus();
+                if !self.draft.relay_url.trim().is_empty() {
+                    if let Err(error) = validate_safe_https_url(&self.draft.relay_url) {
+                        muted(ui, &p, error);
+                    }
+                }
                 muted(
                     ui,
                     &p,
@@ -365,6 +375,58 @@ impl ChibiLink {
                 );
             }
         });
+
+        let nickname_finished = nickname.lost_focus() || nickname.changed() && !nickname.has_focus();
+        self.save_valid_edits(cx, nickname_finished, code_finished, relay_finished);
+    }
+
+    pub fn flush(&mut self, cx: &mut Cx) {
+        if self.config_changed(&cx.settings.chibi_link) {
+            self.save_valid_edits(cx, true, true, true);
+        }
+    }
+
+    fn save_valid_edits(&mut self, cx: &mut Cx, nickname: bool, code: bool, relay: bool) {
+        if !nickname && !code && !relay {
+            return;
+        }
+        let saved = &cx.settings.chibi_link;
+        let mut next = saved.clone();
+        if nickname {
+            let value: String = self.draft.nickname.trim().chars().take(MAX_NICKNAME).collect();
+            next.nickname = if value.is_empty() { LinkConfig::default().nickname } else { value };
+        }
+        let valid_code = code && derive_topic_and_key(&self.draft.pairing_code).is_ok();
+        if valid_code {
+            next.pairing_code = self.draft.pairing_code.trim().to_owned();
+        }
+        let mut valid_relay = false;
+        if relay {
+            let url = self.draft.relay_url.trim();
+            let valid_url = if self.draft.use_custom_relay && !url.is_empty() {
+                validate_safe_https_url(url)
+            } else {
+                Ok(DEFAULT_RELAY_URL.to_owned())
+            };
+            if let Ok(url) = valid_url {
+                next.use_custom_relay = self.draft.use_custom_relay;
+                next.relay_url = url;
+                valid_relay = true;
+            }
+        }
+        if !next.same_connection(saved) && !cx.update_settings(|s| apply_connection(&mut s.chibi_link, next)) {
+            return;
+        }
+        let saved = &cx.settings.chibi_link;
+        if nickname {
+            self.draft.nickname.clone_from(&saved.nickname);
+        }
+        if valid_code {
+            self.draft.pairing_code.clone_from(&saved.pairing_code);
+        }
+        if valid_relay {
+            self.draft.relay_url.clone_from(&saved.relay_url);
+        }
     }
 
     fn people(&self, ui: &mut Ui, cx: &Cx, snap: &GroupSnapshot) {
@@ -604,6 +666,14 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
 
 /// Keeps the remembered friend, which the companion may have just updated, unless the
 /// code now belongs to someone else.
+fn apply_connection(saved: &mut LinkConfig, mut new: LinkConfig) {
+    new.max_group_peers = saved.max_group_peers;
+    new.announce_peer_activity = saved.announce_peer_activity;
+    new.mini_games = saved.mini_games;
+    new.share_private_preview = saved.share_private_preview;
+    apply(saved, new);
+}
+
 fn apply(saved: &mut LinkConfig, new: LinkConfig) {
     if saved.pairing_code != new.pairing_code {
         saved.forget_peer();
