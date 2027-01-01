@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
@@ -125,6 +125,33 @@ fn monitor_work_area(mon: &MonitorHandle) -> WorkArea {
     }
 }
 
+/// Motion relative to a fixed press origin. CursorMoved is surface-local:
+/// moving the surface can itself generate another CursorMoved with no input.
+#[derive(Default)]
+struct DragMotion {
+    origin: (f32, f32),
+    delta: (f32, f32),
+}
+
+impl DragMotion {
+    fn begin(&mut self, origin: (i32, i32)) {
+        self.origin = (origin.0 as f32, origin.1 as f32);
+        self.delta = (0., 0.);
+    }
+
+    fn motion(&mut self, delta: (f64, f64), scale: f64) {
+        self.delta.0 += (delta.0 * scale) as f32;
+        self.delta.1 += (delta.1 * scale) as f32;
+    }
+
+    fn target(&self, pointer: Option<(f32, f32)>, grab: (f32, f32)) -> (f32, f32) {
+        match pointer {
+            Some((x, y)) => (x - grab.0, y - grab.1),
+            None => (self.origin.0 + self.delta.0, self.origin.1 + self.delta.1),
+        }
+    }
+}
+
 /// Window and pointer state of one friend's chibi.
 #[derive(Default)]
 struct PeerView {
@@ -138,6 +165,7 @@ struct PeerView {
     press_local: Option<(f32, f32)>,
     /// When the window manager took over the drag; `None` if we move the window.
     wm_drag_since: Option<Instant>,
+    motion: DragMotion,
 }
 
 struct UnixApp {
@@ -175,7 +203,7 @@ struct UnixApp {
     cursor_local: (f32, f32),
     left_down: bool,
     drag_active: bool,
-    direct_drag_delta: Option<(f32, f32)>,
+    motion: DragMotion,
     drag_start_local: (f32, f32),
     last_outer_pos: (i32, i32),
 }
@@ -269,18 +297,24 @@ impl UnixApp {
             cursor_local: (0.0, 0.0),
             left_down: false,
             drag_active: false,
-            direct_drag_delta: None,
+            motion: DragMotion::default(),
             drag_start_local: (0.0, 0.0),
             last_outer_pos: (0, 0),
         }
     }
 
     fn apply_direct_drag(&mut self, area: WorkArea) {
-        let Some((dx, dy)) = self.direct_drag_delta.take() else { return };
         let Some(backend) = self.backend.as_mut() else { return };
+        if !backend.overlay.supports_direct_drag() {
+            return;
+        }
+        let (x, y) = self.motion.target(
+            backend.overlay.desktop_pointer(),
+            self.drag_start_local,
+        );
         self.model.set_drag_position(
-            self.model.pos_x + dx,
-            (self.model.pos_y + dy).min(self.model.floor_y(area) + 12.0),
+            x,
+            y.min(self.model.floor_y(area) + 12.0),
             area,
         );
         let target = (self.model.pos_x.round() as i32, self.model.pos_y.round() as i32);
@@ -348,6 +382,9 @@ impl UnixApp {
         match event {
             WindowEvent::RedrawRequested => self.present_peer_frame(index),
             WindowEvent::Moved(pos) => {
+                if slot.model.dragging && slot.view.wm_drag_since.is_none() {
+                    return;
+                }
                 slot.view.last_outer_pos = (pos.x, pos.y);
                 // While falling these are late echoes of our own moves.
                 if slot.model.dragging {
@@ -362,7 +399,7 @@ impl UnixApp {
                 slot.view.cursor_local = (position.x as f32, position.y as f32);
                 if wm_drag_over {
                     end_peer_drag(slot, fallback_area, &settings_snap);
-                } else {
+                } else if !slot.model.dragging {
                     drag_peer(slot);
                 }
             }
@@ -371,8 +408,14 @@ impl UnixApp {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => slot.view.press_local = Some(slot.view.cursor_local),
+                ElementState::Pressed => {
+                    slot.view.motion.begin(slot.view.last_outer_pos);
+                    slot.view.press_local = Some(slot.view.cursor_local);
+                }
                 ElementState::Released if slot.model.dragging => {
+                    if slot.view.wm_drag_since.is_none() {
+                        drag_peer(slot);
+                    }
                     end_peer_drag(slot, fallback_area, &settings_snap)
                 }
                 ElementState::Released => {
@@ -777,8 +820,7 @@ fn drag_peer(slot: &mut PeerSlot<PeerView>) {
         }
     }
     if direct_drag {
-        model.pos_x += dx;
-        model.pos_y += dy;
+        (model.pos_x, model.pos_y) = view.motion.target(backend.overlay.desktop_pointer(), press);
         let target = (model.pos_x.round() as i32, model.pos_y.round() as i32);
         if target != view.last_outer_pos {
             backend.overlay.set_position(target.0, target.1);
@@ -835,6 +877,22 @@ fn ensure_peer_window(
 }
 
 impl ApplicationHandler<TrayCommand> for UnixApp {
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        let DeviceEvent::MouseMotion { delta } = event else { return };
+        if self.left_down {
+            if let Some(win) = &self.window {
+                self.motion.motion(delta, win.scale_factor());
+            }
+        }
+        for slot in &mut self.peers.slots {
+            if slot.view.press_local.is_some() {
+                if let Some(win) = &slot.view.window {
+                    slot.view.motion.motion(delta, win.scale_factor());
+                }
+            }
+        }
+    }
+
     /// The event loop closes the display when it ends; whatever still uses it by then crashes.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.peers.slots.clear();
@@ -1001,24 +1059,14 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                             .as_ref()
                             .map(|b| b.overlay.supports_direct_drag())
                             .unwrap_or(false);
-                        if direct_drag {
-                            self.direct_drag_delta = Some((
-                                self.cursor_local.0 - self.drag_start_local.0,
-                                self.cursor_local.1 - self.drag_start_local.1,
-                            ));
-                        } else if let Some(win) = &self.window {
-                            let _ = win.drag_window();
+                        if !direct_drag {
+                            if let Some(win) = &self.window {
+                                let _ = win.drag_window();
+                            }
                         }
                         if let Some(win) = &self.window {
                             win.request_redraw();
                         }
-                    }
-                } else if self.left_down && self.drag_active {
-                    if self.backend.as_ref().is_some_and(|backend| backend.overlay.supports_direct_drag()) {
-                        self.direct_drag_delta = Some((
-                            self.cursor_local.0 - self.drag_start_local.0,
-                            self.cursor_local.1 - self.drag_start_local.1,
-                        ));
                     }
                 } else if !self.left_down {
                     let area = self.current_work_area();
@@ -1039,6 +1087,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                         self.left_down = true;
                         self.drag_active = false;
                         self.drag_start_local = self.cursor_local;
+                        self.motion.begin(self.last_outer_pos);
                     }
                 }
                 (MouseButton::Left, ElementState::Released) => {
@@ -1543,6 +1592,9 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             );
             for slot in &mut self.peers.slots {
                 ensure_peer_window(slot, event_loop, self.model.settings.always_on_top);
+                if slot.model.dragging && slot.view.wm_drag_since.is_none() {
+                    drag_peer(slot);
+                }
                 let peer_area =
                     peer_work_area(&slot.view, &slot.model, &self.model.settings, area);
                 slot.model.tick(dt, peer_area, self.model.settings.gravity);
@@ -1663,4 +1715,20 @@ pub fn run_app() {
     let event_loop = EventLoop::<TrayCommand>::with_user_event().build().expect("failed to create event loop");
     let mut app = UnixApp::new(event_loop.create_proxy());
     let _ = event_loop.run_app(&mut app);
+}
+
+#[test]
+fn direct_drag_never_reapplies_motion_from_a_moving_surface() {
+    let mut drag = DragMotion::default();
+    drag.begin((300, 50));
+    drag.motion((20., 4.), 1.5);
+    let grab = (80., 60.);
+    for _ in 0..20 {
+        assert_eq!(drag.target(None, grab), (330., 56.));
+        assert_eq!(drag.target(Some((410., 116.)), grab), (330., 56.));
+    }
+    drag.motion((-10., 0.), 1.5);
+    assert_eq!(drag.target(None, grab), (315., 56.));
+    drag.begin((315, 56));
+    assert_eq!(drag.target(None, grab), (315., 56.));
 }

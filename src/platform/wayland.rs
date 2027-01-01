@@ -119,7 +119,12 @@ struct ShmSlot {
 }
 
 impl ShmSlot {
-    fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<ShmState>, width: i32, height: i32) -> Option<Self> {
+    fn new(
+        shm: &wl_shm::WlShm,
+        qh: &QueueHandle<ShmState>,
+        width: i32,
+        height: i32,
+    ) -> Option<Self> {
         let pool_size = ((width.max(1) as u32)
             .saturating_mul(height.max(1) as u32)
             .saturating_mul(4))
@@ -325,13 +330,24 @@ impl OverlayDecorator for WaylandOverlayAdapter {
     fn set_position(&mut self, x: i32, y: i32) -> bool {
         let core = self.core.borrow();
         if let Some(ps) = &core.plasma_surface {
-            ps.set_position(x, y);
+            // Plasma takes logical desktop coordinates. Winit supplies the
+            // output origin at the output scale, which may differ from the
+            // window's fractional scale.
+            let scale = self.window.scale_factor();
+            let (origin, output_scale) = self
+                .window
+                .current_monitor()
+                .map(|m| (m.position(), m.scale_factor()))
+                .unwrap_or((PhysicalPosition::new(0, 0), scale));
+            ps.set_position(
+                plasma_coordinate(x, origin.x, output_scale, scale),
+                plasma_coordinate(y, origin.y, output_scale, scale),
+            );
             core.surface.commit();
             let _ = core.event_queue.flush();
             return true;
         }
-        self.window
-            .set_outer_position(PhysicalPosition::new(x, y));
+        self.window.set_outer_position(PhysicalPosition::new(x, y));
         false
     }
 
@@ -357,7 +373,11 @@ pub fn try_create_wayland_backend(
     let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).ok()?;
 
     let surf_id = unsafe {
-        ObjectId::from_ptr(wl_surface::WlSurface::interface(), ww.surface.as_ptr().cast()).ok()?
+        ObjectId::from_ptr(
+            wl_surface::WlSurface::interface(),
+            ww.surface.as_ptr().cast(),
+        )
+        .ok()?
     };
     let surface = wl_surface::WlSurface::from_id(&conn, surf_id).ok()?;
 
@@ -382,4 +402,14 @@ pub fn try_create_wayland_backend(
         },
         WaylandOverlayAdapter { window, core },
     ))
+}
+
+fn plasma_coordinate(value: i32, origin: i32, output_scale: f64, scale: f64) -> i32 {
+    (origin as f64 / output_scale + (value - origin) as f64 / scale).round() as i32
+}
+
+#[test]
+fn plasma_positions_use_logical_pixels_relative_to_output() {
+    assert_eq!(plasma_coordinate(600, 0, 2., 1.5), 400);
+    assert_eq!(plasma_coordinate(-3540, -3840, 2., 1.5), -1720);
 }
