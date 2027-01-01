@@ -1308,6 +1308,7 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("{0} (Multi-Chibi)", "{0} (Multi-Chibi)", "{0}（マルチちび）"),
     ("{0} ahora es tu Chibi Principal ★", "{0} is now your Primary Chibi ★", "{0} がメインちびになりました ★"),
     ("No oficiales", "Unofficial", "非公式"),
+    ("Oficial de Vasitos", "Official by Vasitos", "Vasitos 公式"),
     ("Oficiales", "Official", "公式"),
     ("+ Agregar proveedor compatible con OpenAI", "+ Add OpenAI-compatible provider", "+ OpenAI互換プロバイダーを追加"),
     ("API Key (opcional — déjala vacía para Pollinations o modelos locales)", "API Key (optional — leave empty for Pollinations or local models)", "APIキー（任意・Pollinationsやローカルモデルでは空欄可）"),

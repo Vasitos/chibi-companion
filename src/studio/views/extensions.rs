@@ -562,7 +562,9 @@ impl Extensions {
                                     if members.is_empty() {
                                         continue;
                                     }
-                                    ui.add_space(10.0);
+                                    ui.add_space(16.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
                                         let g_color = match group {
                                             ExtensionGroup::DefaultCompanions => color(p.accent),
@@ -572,10 +574,12 @@ impl Extensions {
                                         badge(ui, group.display_name(), g_color);
                                         muted(ui, &p, format!("({})", members.len()));
                                     });
-                                    for ext in members {
+                                    for (index, ext) in members.into_iter().enumerate() {
                                         ui.add_space(6.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
+                                        if index > 0 {
+                                            ui.separator();
+                                            ui.add_space(6.0);
+                                        }
                                         let row_w = ui.available_width();
                                         let action_w = 128.0_f32.min((row_w * 0.34).max(96.0));
                                         let info_w = (row_w - action_w - 18.0).max(160.0);
@@ -595,6 +599,9 @@ impl Extensions {
                                                                 .strong()
                                                                 .color(color(p.text)),
                                                         );
+                                                        if is_official && group == ExtensionGroup::Official {
+                                                            badge(ui, tr("Oficial de Vasitos"), success(&p));
+                                                        }
                                                         if !ext.skins.is_empty() {
                                                             badge(
                                                                 ui,
