@@ -1032,6 +1032,8 @@ static TEXTS: &[(&str, &str, &str)] = &[
     ("Enviando por Chibi Link…", "Sending through Chibi Link…", "Chibi Link で送信中…"),
     ("En línea", "Online", "オンライン"),
     ("Sin conexión", "Offline", "オフライン"),
+    ("¡Hola, {0}! Qué bueno verte por aquí.", "Hi, {0}! Good to see you here.", "{0}さん、こんにちは！会えてうれしいです。"),
+    ("¡Hasta pronto, {0}!", "See you soon, {0}!", "{0}さん、またね！"),
     ("Enviar mensaje al grupo", "Send message to the group", "グループにメッセージを送る"),
     ("Mensaje enviado", "Message sent", "メッセージを送信しました"),
     ("👋 Saludar", "👋 Wave", "👋 手を振る"),

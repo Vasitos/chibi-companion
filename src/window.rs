@@ -761,6 +761,13 @@ unsafe fn on_tick() {
             }
             let events: Vec<_> = std::iter::from_fn(|| rt.link.pop_event()).collect();
             let active_peers = rt.link.active_peers();
+            rt.llm.update_link_presence(
+                &mut rt.model,
+                &rt.character,
+                rt.link.room_id(),
+                rt.link.connection_state(),
+                &active_peers,
+            );
             let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
                 && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())

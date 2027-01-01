@@ -1506,6 +1506,13 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             }
             let events: Vec<_> = std::iter::from_fn(|| self.link.pop_event()).collect();
             let active_peers = self.link.active_peers();
+            self.llm.update_link_presence(
+                &mut self.model,
+                &self.character,
+                self.link.room_id(),
+                self.link.connection_state(),
+                &active_peers,
+            );
             let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
                 && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
