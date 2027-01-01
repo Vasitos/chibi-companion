@@ -177,6 +177,7 @@ struct UnixApp {
     peers: PeerGroup<PeerView>,
     group_messages: Vec<GroupMessageEntry>,
     last_group_sig: String,
+    last_group_room: String,
 
     available_characters: Vec<CharacterEntry>,
     character: LoadedCharacter,
@@ -273,6 +274,7 @@ impl UnixApp {
             peers: PeerGroup::new(),
             group_messages: Vec::new(),
             last_group_sig: String::new(),
+            last_group_room: String::new(),
             available_characters,
             character,
             model,
@@ -1423,6 +1425,10 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
 
             let act_label = self.model.current_link_activity_label();
             let state_key = self.model.link_state_key();
+            self.link.set_extra_characters(
+                &self.character.id,
+                &self.model.settings.effective_extra_characters(),
+            );
             self.link
                 .maybe_publish_presence(&act_label, &self.character.id, state_key);
 
@@ -1454,6 +1460,17 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                                 self.shared_preview_poses.insert(key);
                             }
                         }
+                    } else if let Some(character) = self.peers.slots.iter()
+                        .find(|slot| crate::peer_chibi::is_local_companion_sid(&slot.model.sid)
+                            && slot.model.char_id.eq_ignore_ascii_case(&req.char_id))
+                        .and_then(|slot| slot.character.as_ref())
+                    {
+                        if let Some(key) = crate::peer_chibi::state_key_to_sprite_key(&req.pose_key) {
+                            let canon = crate::peer_chibi::canonical_pose_name(key);
+                            if let Some(png) = character.encode_pose_preview_png(key, preview_px) {
+                                self.link.send_private_pose_preview(&character.id, canon, &png);
+                            }
+                        }
                     }
                 }
                 if self.shared_preview_char.as_deref() == Some(self.character.id.as_str())
@@ -1479,8 +1496,23 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             }
 
             // Read before the friend list: a sender is always in it by the time their event is.
+            if self.last_group_room != self.link.room_id() {
+                self.last_group_room = self.link.room_id().to_owned();
+                self.group_messages.clear();
+                self.model.link_chat.clear();
+                self.last_group_sig.clear();
+                self.shared_preview_char = None;
+                self.shared_preview_poses.clear();
+            }
             let events: Vec<_> = std::iter::from_fn(|| self.link.pop_event()).collect();
             let active_peers = self.link.active_peers();
+            self.llm.update_link_presence(
+                &mut self.model,
+                &self.character,
+                self.link.room_id(),
+                self.link.connection_state(),
+                &active_peers,
+            );
             let peer_st = active_peers.first().cloned().unwrap_or_default();
             if peer_st.is_online()
                 && (!peer_st.name.is_empty() || !peer_st.char_id.is_empty())
@@ -1514,6 +1546,7 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
             for ev in events {
                 if ev.is_chat_message {
                     self.group_messages.push(GroupMessageEntry {
+                        sender_sid: ev.sender_sid.clone(),
                         from: ev.from.clone(),
                         text: ev.text.clone(),
                         outgoing: ev.outgoing,
@@ -1523,12 +1556,15 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     }
                     snapshot_dirty = true;
                 }
+                let chat_time = crate::chibi_link::chat_reading_time(&self.model.settings, &ev.text);
                 if ev.outgoing {
-                    self.model.say_custom(&ev.text, 6.0);
+                    if ev.is_chat_message && self.model.settings.show_bubbles && !self.model.should_dnd() {
+                        self.model.link_chat.push(&ev.text, chat_time);
+                    }
                     continue;
                 }
                 if let Some(slot) = self.peers.get_mut(&ev.sender_sid) {
-                    slot.model.on_incoming_event(&ev, announce_enabled);
+                    slot.model.on_incoming_event(&ev, announce_enabled, chat_time);
                 }
                 if let Some(kind) = crate::state::ToyKind::from_reaction(&ev.reaction) {
                     self.peers
@@ -1543,14 +1579,16 @@ impl ApplicationHandler<TrayCommand> for UnixApp {
                     );
                 }
             }
-            let sig: String = active_peers
-                .iter()
-                .map(|p| format!("{}:{}:{}", p.sid, p.name, p.activity_label))
+            let connection = self.link.connection_state();
+            let sig = format!("{connection:?}|{}", active_peers.iter()
+                .map(|p| format!("{}:{}:{}:{}", p.sid, p.name, p.char_id, p.activity_label))
                 .collect::<Vec<_>>()
-                .join("|");
+                .join("|"));
             if snapshot_dirty || sig != self.last_group_sig {
                 self.last_group_sig = sig;
                 let snap = GroupSnapshot {
+                    connection,
+                    room: self.last_group_room.clone(),
                     peers: active_peers
                         .iter()
                         .map(|p| GroupPeerSummary {

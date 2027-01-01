@@ -166,7 +166,9 @@ impl Renderer {
         }
 
         // 5. Speech bubble (glyph-safe!)
-        if model.bubble_timer > 0.0 && !model.bubble_text.is_empty() {
+        let (text, duration) = model.link_chat.active()
+            .unwrap_or((&model.bubble_text, model.bubble_timer));
+        if duration > 0.0 && !text.is_empty() {
             draw_speech_bubble(
                 &mut self.pixmap,
                 system_font(),
@@ -175,6 +177,8 @@ impl Renderer {
                 character,
                 hud_top_y,
                 opacity,
+                text,
+                duration,
             );
         }
 
@@ -313,7 +317,9 @@ impl Renderer {
         }
 
         // 5. Friend's own speech bubble cleanly above their nameplate!
-        if peer.bubble_timer > 0.0 && !peer.bubble_text.is_empty() {
+        let (text, duration) = peer.link_chat.active()
+            .unwrap_or((&peer.bubble_text, peer.bubble_timer));
+        if duration > 0.0 && !text.is_empty() {
             let bubble_anchor = if has_nameplate {
                 peer.pad_top as f32 - if is_two_line { 44.0 } else { 30.0 }
             } else {
@@ -323,8 +329,8 @@ impl Renderer {
                 &mut self.pixmap,
                 system_font(),
                 &mut self.glyph_cache,
-                &peer.bubble_text,
-                peer.bubble_timer,
+                text,
+                duration,
                 bubble_anchor,
                 peer.hop_offset_y,
                 peer.slide_offset_y,
@@ -1208,13 +1214,15 @@ fn draw_speech_bubble(
     character: &LoadedCharacter,
     anchor_bottom_y: f32,
     global_opacity: f32,
+    text: &str,
+    duration: f32,
 ) {
     draw_bubble_custom(
         pixmap,
         font,
         glyph_cache,
-        &model.bubble_text,
-        model.bubble_timer,
+        text,
+        duration,
         anchor_bottom_y,
         model.hop_offset_y,
         model.slide_offset_y,

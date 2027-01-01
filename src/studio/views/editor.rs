@@ -71,6 +71,7 @@ pub struct Editor {
     tab: Tab,
     phrases: usize,
     clean_white: bool,
+    autosave_at: Option<std::time::Instant>,
 }
 
 impl Default for Editor {
@@ -81,6 +82,7 @@ impl Default for Editor {
             tab: Tab::Details,
             phrases: 0,
             clean_white: true,
+            autosave_at: None,
         }
     }
 }
@@ -132,6 +134,7 @@ impl Editor {
         let manifest = read_manifest(&entry.dir, &entry.id)?;
         self.preview = Preview::default();
         self.preview.load(&entry, manifest.clone());
+        self.autosave_at = None;
         self.doc = Some(Document {
             entry,
             saved: manifest.clone(),
@@ -157,16 +160,33 @@ impl Editor {
     }
 
     pub fn save_changes(&mut self, cx: &mut Cx) -> bool {
+        self.autosave_at = None;
         if let Some(doc) = &mut self.doc {
-            save(doc, cx);
+            if doc.manifest != doc.saved {
+                save(doc, cx);
+            }
         }
         !self.has_unsaved_changes()
     }
 
     pub fn discard_changes(&mut self) {
+        self.autosave_at = None;
         if let Some(doc) = &mut self.doc {
             doc.manifest = doc.saved.clone();
             self.reload_preview();
+        }
+    }
+
+    pub fn autosave(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let Some(at) = self.autosave_at else { return };
+        let remaining = at.saturating_duration_since(std::time::Instant::now());
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
+        } else if !ctx.input(|i| i.pointer.any_down()) {
+            self.autosave_at = None;
+            if self.doc.as_ref().is_some_and(|doc| !doc.manifest.name.trim().is_empty()) {
+                self.save_changes(cx);
+            }
         }
     }
 
@@ -226,8 +246,8 @@ impl Editor {
             return;
         };
 
+        let before = doc.manifest.clone();
         let dirty = doc.manifest != doc.saved;
-        let mut discard = false;
         ui.horizontal(|ui| {
             let state = if dirty {
                 tr("Cambios sin guardar")
@@ -236,11 +256,6 @@ impl Editor {
             };
             title(ui, &p, &doc.saved.name, state);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(dirty, |ui| {
-                    if primary(ui, &p, tr("Guardar cambios")).clicked() {
-                        save(doc, cx);
-                    }
-                });
                 // Exports what is on disk, so pending edits must be saved first.
                 let export = ui.add_enabled(
                     !dirty && !cx.is_busy(),
@@ -252,12 +267,8 @@ impl Editor {
                 {
                     cx.export_dialog(&doc.entry);
                 }
-                discard = dirty && ui.button(tr("Descartar")).clicked();
             });
         });
-        if discard {
-            self.discard_changes();
-        }
         ui.add_space(10.0);
 
         ui.horizontal_top(|ui| {
@@ -298,6 +309,9 @@ impl Editor {
                 });
             });
         });
+        if self.doc.as_ref().is_some_and(|doc| doc.manifest != before) {
+            self.autosave_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(450));
+        }
     }
 
     fn details(&mut self, ui: &mut Ui, p: &ThemePalette) {
@@ -562,7 +576,6 @@ fn save(doc: &mut Document, cx: &mut Cx) {
         Ok(()) => {
             doc.saved = doc.manifest.clone();
             cx.gallery_dirty = true;
-            cx.toast(tr("Cambios guardados"));
         }
         Err(e) => cx.error(e),
     }

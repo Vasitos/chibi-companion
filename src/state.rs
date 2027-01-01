@@ -237,6 +237,7 @@ pub struct CompanionModel {
     pub particle_spawn_timer: f32,
     pub bubble_text: String,
     pub bubble_timer: f32,
+    pub link_chat: crate::chibi_link::ChatBubbles,
     important_bubble: bool,
     llm_gesture_active: bool,
 
@@ -328,6 +329,7 @@ impl CompanionModel {
             particle_spawn_timer: 0.0,
             bubble_text: String::new(),
             bubble_timer: 0.0,
+            link_chat: Default::default(),
             important_bubble: false,
             llm_gesture_active: false,
             active_toy: None,
@@ -1333,6 +1335,7 @@ impl CompanionModel {
         self.pet_cooldown = (self.pet_cooldown - clock_dt).max(0.0);
         self.pet_accumulator = (self.pet_accumulator - clock_dt * 110.0).max(0.0);
         self.bubble_timer = (self.bubble_timer - clock_dt).max(0.0);
+        self.link_chat.tick(clock_dt);
         if self.bubble_timer == 0.0 {
             self.important_bubble = false;
         }

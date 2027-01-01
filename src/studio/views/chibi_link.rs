@@ -2,23 +2,31 @@
 
 use chibi_companion::calendar::validate_safe_https_url;
 use chibi_companion::chibi_link::{
-    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, LinkConfig,
-    DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
+    derive_topic_and_key, generate_pairing_code, load_group_snapshot, publish_one_shot, room_topic,
+    GroupSnapshot, LinkConfig, LinkConnection, DEFAULT_RELAY_URL, MAX_GROUP_PEERS,
 };
 use chibi_companion::i18n::{tr, trf};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::studio::theme_bridge::{color, success};
 use crate::studio::widgets::{badge, card, muted, primary, section, text_field, title};
-use crate::studio::Cx;
+use crate::studio::{Cx, Event};
 
 /// Longest name the link sends to the other computer.
 const MAX_NICKNAME: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Chat,
+    Settings,
+}
 
 pub struct ChibiLink {
     draft: LinkConfig,
     chat_input: String,
     room_label_input: String,
+    section: Section,
+    sending: bool,
 }
 
 impl ChibiLink {
@@ -27,6 +35,12 @@ impl ChibiLink {
             draft: saved.clone(),
             chat_input: String::new(),
             room_label_input: String::new(),
+            section: if saved.enabled {
+                Section::Chat
+            } else {
+                Section::Settings
+            },
+            sending: false,
         }
     }
 
@@ -44,7 +58,7 @@ impl ChibiLink {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let p = cx.palette();
         let enabled = cx.settings.chibi_link.enabled;
-        let snap = load_group_snapshot();
+        let snap = load_group_snapshot(&cx.settings.chibi_link);
         ui.horizontal_wrapped(|ui| {
             title(
                 ui,
@@ -58,48 +72,69 @@ impl ChibiLink {
                     if ui.button(tr("Desactivar Chibi Link")).clicked() {
                         self.disconnect(cx);
                     }
-                } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() {
-                    self.save(cx, true);
+                } else if primary(ui, &p, tr("Activar Chibi Link")).clicked() && self.save(cx, true) {
+                    self.section = Section::Chat;
                 }
-                let dirty = self.config_changed(&cx.settings.chibi_link);
-                if dirty {
-                    if ui.button(tr("Guardar cambios")).clicked() {
-                        self.save(cx, cx.settings.chibi_link.enabled);
-                    }
-                    if ui.button(tr("Descartar")).clicked() {
-                        self.draft = cx.settings.chibi_link.clone();
-                    }
-                }
+
             });
         });
         ui.add_space(6.0);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         ui.horizontal_wrapped(|ui| {
-            if enabled && !snap.peers.is_empty() {
+            if enabled && snap.connection == LinkConnection::Ready && !snap.peers.is_empty() {
                 badge(
                     ui,
                     &trf("Conectado ({0} en línea)", &[&snap.peers.len()]),
                     success(&p),
                 );
-            } else if enabled {
+            } else if enabled && snap.connection == LinkConnection::Ready {
                 badge(ui, tr("Activado · Buscando amigos…"), color(p.accent));
+            } else if enabled {
+                badge(ui, tr("Conectando con Chibi Link…"), color(p.accent));
             } else {
                 badge(ui, tr("Desactivado"), color(p.text_muted));
             }
-            if cx.settings.chibi_link.share_private_preview {
+            if self.section == Section::Settings && cx.settings.chibi_link.share_private_preview {
                 muted(ui, &p, tr("Chibis privados visibles en RAM (E2EE)"));
             }
         });
         ui.add_space(10.0);
 
+        let previous_section = self.section;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.section, Section::Chat, tr("Chat y personas"));
+            ui.selectable_value(&mut self.section, Section::Settings, tr("Ajustes"));
+        });
+        if previous_section == Section::Settings && self.section == Section::Chat {
+            self.flush(cx);
+        }
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
+            .id_salt(match self.section {
+                Section::Chat => "link-chat",
+                Section::Settings => "link-settings",
+            })
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(940.0) - 8.0);
-                card(&p).show(ui, |ui| self.connection(ui, cx));
-                ui.add_space(10.0);
-                card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
-                ui.add_space(10.0);
-                card(&p).show(ui, |ui| self.friend(ui, cx));
+                match self.section {
+                    Section::Chat if ui.available_width() >= 760.0 => {
+                        ui.columns(2, |columns| {
+                            card(&p).show(&mut columns[0], |ui| self.chat(ui, cx, &snap));
+                            card(&p).show(&mut columns[1], |ui| self.people(ui, cx, &snap));
+                        });
+                    }
+                    Section::Chat => {
+                        card(&p).show(ui, |ui| self.chat(ui, cx, &snap));
+                        ui.add_space(10.0);
+                        card(&p).show(ui, |ui| self.people(ui, cx, &snap));
+                    }
+                    Section::Settings => {
+                        card(&p).show(ui, |ui| self.connection(ui, cx));
+                        ui.add_space(10.0);
+                        card(&p).show(ui, |ui| self.saved_rooms(ui, cx));
+                    }
+                }
             });
     }
 
@@ -197,16 +232,23 @@ impl ChibiLink {
         ui.set_width(ui.available_width());
         section(ui, tr("Conexión y emparejamiento"));
         ui.add_space(4.0);
-        text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
-        text_field(
+        let nickname = text_field(ui, &p, tr("Tu apodo"), &mut self.draft.nickname);
+        let code = text_field(
             ui,
             &p,
             tr("Código de emparejamiento (el mismo en los dos equipos)"),
             &mut self.draft.pairing_code,
         );
+        let mut code_finished = code.lost_focus() || code.changed() && !code.has_focus();
+        if !self.draft.pairing_code.is_empty() {
+            if let Err(error) = derive_topic_and_key(&self.draft.pairing_code) {
+                muted(ui, &p, error);
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("Generar código")).clicked() {
                 self.draft.pairing_code = generate_pairing_code();
+                code_finished = true;
             }
             let has_code = !self.draft.pairing_code.trim().is_empty();
             if ui
@@ -298,18 +340,25 @@ impl ChibiLink {
                 },
             );
         });
+        let mut relay_finished = false;
         ui.collapsing(tr("Opciones avanzadas"), |ui| {
-            ui.checkbox(
+            relay_finished = ui.checkbox(
                 &mut self.draft.use_custom_relay,
                 tr("Usar servidor de retransmisión personalizado (avanzado)"),
-            );
+            ).changed();
             if self.draft.use_custom_relay {
-                text_field(
+                let relay = text_field(
                     ui,
                     &p,
                     tr("Servidor de retransmisión"),
                     &mut self.draft.relay_url,
                 );
+                relay_finished |= relay.lost_focus() || relay.changed() && !relay.has_focus();
+                if !self.draft.relay_url.trim().is_empty() {
+                    if let Err(error) = validate_safe_https_url(&self.draft.relay_url) {
+                        muted(ui, &p, error);
+                    }
+                }
                 muted(
                     ui,
                     &p,
@@ -326,19 +375,71 @@ impl ChibiLink {
                 );
             }
         });
+
+        let nickname_finished = nickname.lost_focus() || nickname.changed() && !nickname.has_focus();
+        self.save_valid_edits(cx, nickname_finished, code_finished, relay_finished);
     }
 
-    fn friend(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    pub fn flush(&mut self, cx: &mut Cx) {
+        if self.config_changed(&cx.settings.chibi_link) {
+            self.save_valid_edits(cx, true, true, true);
+        }
+    }
+
+    fn save_valid_edits(&mut self, cx: &mut Cx, nickname: bool, code: bool, relay: bool) {
+        if !nickname && !code && !relay {
+            return;
+        }
+        let saved = &cx.settings.chibi_link;
+        let mut next = saved.clone();
+        if nickname {
+            let value: String = self.draft.nickname.trim().chars().take(MAX_NICKNAME).collect();
+            next.nickname = if value.is_empty() { LinkConfig::default().nickname } else { value };
+        }
+        let valid_code = code && derive_topic_and_key(&self.draft.pairing_code).is_ok();
+        if valid_code {
+            next.pairing_code = self.draft.pairing_code.trim().to_owned();
+        }
+        let mut valid_relay = false;
+        if relay {
+            let url = self.draft.relay_url.trim();
+            let valid_url = if self.draft.use_custom_relay && !url.is_empty() {
+                validate_safe_https_url(url)
+            } else {
+                Ok(DEFAULT_RELAY_URL.to_owned())
+            };
+            if let Ok(url) = valid_url {
+                next.use_custom_relay = self.draft.use_custom_relay;
+                next.relay_url = url;
+                valid_relay = true;
+            }
+        }
+        if !next.same_connection(saved) && !cx.update_settings(|s| apply_connection(&mut s.chibi_link, next)) {
+            return;
+        }
+        let saved = &cx.settings.chibi_link;
+        if nickname {
+            self.draft.nickname.clone_from(&saved.nickname);
+        }
+        if valid_code {
+            self.draft.pairing_code.clone_from(&saved.pairing_code);
+        }
+        if valid_relay {
+            self.draft.relay_url.clone_from(&saved.relay_url);
+        }
+    }
+
+    fn people(&self, ui: &mut Ui, cx: &Cx, snap: &GroupSnapshot) {
         let p = cx.palette();
         ui.set_width(ui.available_width());
-        section(ui, tr("Grupo y mensajes"));
+        section(ui, tr("Personas conectadas"));
         let link = cx.settings.chibi_link.clone();
-        let snap = load_group_snapshot();
         if !snap.peers.is_empty() {
             for peer in &snap.peers {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     badge(ui, tr("En línea"), success(&p));
-                    ui.label(RichText::new(&peer.name).size(16.0).color(color(p.accent)));
+                    let name = display_sender(snap, &peer.name, &peer.sid);
+                    ui.label(RichText::new(name).size(16.0).color(color(p.accent)));
                     if !peer.activity_label.is_empty() {
                         muted(ui, &p, format!("· {}", tr(&peer.activity_label)));
                     }
@@ -351,11 +452,10 @@ impl ChibiLink {
                 tr("Todavía no se ha conectado nadie con este código."),
             );
         } else {
-            ui.label(
-                RichText::new(&link.last_peer_name)
-                    .size(20.0)
-                    .color(color(p.accent)),
-            );
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, tr("Sin conexión"), color(p.text_muted));
+                ui.label(RichText::new(&link.last_peer_name).color(color(p.accent)));
+            });
             if !link.last_peer_char_id.is_empty() {
                 muted(ui, &p, trf("Personaje: {0}", &[&link.last_peer_char_id]));
             }
@@ -365,56 +465,118 @@ impl ChibiLink {
                 tr("Se reconecta solo cuando los dos están en línea."),
             );
         }
+    }
 
-        if link.enabled {
-            ui.add_space(8.0);
-            text_field(ui, &p, tr("Enviar mensaje al grupo"), &mut self.chat_input);
-            ui.horizontal_wrapped(|ui| {
-                let can_send = !self.chat_input.trim().is_empty();
-                if ui
-                    .add_enabled_ui(can_send, |ui| primary(ui, &p, tr("Enviar")))
-                    .inner
-                    .clicked()
-                {
-                    let msg = self.chat_input.trim().to_string();
-                    let char_id = cx.settings.active_character.clone();
-                    match publish_one_shot(&link, "msg", &msg, &char_id) {
-                        Ok(()) => {
-                            self.chat_input.clear();
-                            cx.toast(tr("Mensaje enviado"));
-                        }
-                        Err(e) => cx.error(e),
+    fn chat(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &GroupSnapshot) {
+        let p = cx.palette();
+        ui.set_width(ui.available_width());
+        section(ui, tr("Mensajes recientes"));
+        if snap.messages.is_empty() {
+            muted(ui, &p, tr("Todavía no hay mensajes en esta sala."));
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("link-message-history")
+                .stick_to_bottom(true)
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for msg in &snap.messages {
+                        let name = if msg.outgoing {
+                            tr("Tú").to_owned()
+                        } else {
+                            display_sender(snap, &msg.from, &msg.sender_sid)
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{name}:")).strong().color(color(p.accent)));
+                            ui.label(&msg.text);
+                        });
                     }
-                }
-                for (kind, label) in [
-                    ("wave", tr("👋 Saludar")),
-                    ("heart", tr("❤️ Corazón")),
-                    ("cheer", tr("✨ Ánimos")),
-                ] {
-                    if ui.button(label).clicked() {
-                        let char_id = cx.settings.active_character.clone();
-                        match publish_one_shot(&link, "react", kind, &char_id) {
-                            Ok(()) => cx.toast(tr("Reacción enviada")),
-                            Err(e) => cx.error(e),
-                        }
-                    }
-                }
-            });
+                });
         }
 
-        if !snap.messages.is_empty() {
-            ui.add_space(8.0);
-            muted(ui, &p, tr("Mensajes recientes"));
-            for msg in snap.messages.iter().rev().take(8) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}:", msg.from))
-                            .strong()
-                            .color(color(p.accent)),
-                    );
-                    ui.label(&msg.text);
-                });
+        if !cx.settings.chibi_link.enabled {
+            if ui.button(tr("Abrir ajustes de Chibi Link")).clicked() {
+                self.section = Section::Settings;
             }
+            return;
+        }
+
+        ui.add_space(8.0);
+        let can_send = snap.connection == LinkConnection::Ready && !snap.peers.is_empty();
+        if !can_send {
+            muted(ui, &p, tr("Podrás enviar mensajes cuando haya alguien conectado."));
+        }
+        let label = ui.label(tr("Enviar mensaje al grupo"));
+        let input = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.chat_input)
+                    .char_limit(160)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal_wrapped(|ui| {
+            let writable = can_send && !self.sending && !self.chat_input.trim().is_empty();
+            let clicked = ui
+                .add_enabled_ui(writable, |ui| primary(ui, &p, tr("Enviar")))
+                .inner
+                .clicked();
+            if writable && (clicked || enter) {
+                self.send(cx, "msg", self.chat_input.trim().to_owned());
+                input.request_focus();
+            }
+            for (kind, title) in [
+                ("wave", tr("👋 Saludar")),
+                ("heart", tr("❤️ Corazón")),
+                ("cheer", tr("✨ Ánimos")),
+            ] {
+                if ui.add_enabled(can_send && !self.sending, egui::Button::new(title)).clicked() {
+                    self.send(cx, "react", kind.to_owned());
+                }
+            }
+        });
+        if self.sending {
+            muted(ui, &p, tr("Enviando por Chibi Link…"));
+        }
+    }
+
+    fn send(&mut self, cx: &Cx, kind: &'static str, text: String) {
+        self.sending = true;
+        let link = cx.settings.chibi_link.clone();
+        let id = cx.settings.active_character.clone();
+        let remote = cx.remote.clone();
+        std::thread::spawn(move || {
+            let result = publish_one_shot(&link, kind, &text, &id);
+            remote.send(Event::LinkSent {
+                room: room_topic(&link),
+                message: (kind == "msg").then_some(text),
+                result,
+            });
+        });
+    }
+
+    pub fn send_finished(
+        &mut self,
+        cx: &mut Cx,
+        room: String,
+        message: Option<String>,
+        result: Result<(), String>,
+    ) {
+        self.sending = false;
+        if !cx.settings.chibi_link.enabled || room != room_topic(&cx.settings.chibi_link) {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(message) = message {
+                    if self.chat_input.trim() == message {
+                        self.chat_input.clear();
+                    }
+                    cx.toast(tr("Mensaje enviado"));
+                } else {
+                    cx.toast(tr("Reacción enviada"));
+                }
+            }
+            Err(e) => cx.error(e),
         }
     }
 
@@ -456,6 +618,26 @@ impl ChibiLink {
     }
 }
 
+fn display_sender(snap: &GroupSnapshot, name: &str, sid: &str) -> String {
+    let folded_name = name.to_lowercase();
+    let duplicate = snap
+        .peers
+        .iter()
+        .map(|peer| (peer.name.as_str(), peer.sid.as_str()))
+        .chain(snap.messages.iter().map(|msg| (msg.from.as_str(), msg.sender_sid.as_str())))
+        .any(|(other, other_sid)| {
+            !other_sid.is_empty() && other_sid != sid && other.to_lowercase() == folded_name
+        });
+    if duplicate && !sid.is_empty() {
+        let mut short: Vec<_> = sid.chars().rev().take(5).collect();
+        short.reverse();
+        let short: String = short.into_iter().collect();
+        format!("{name} · {short}")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str> {
     let mut new = LinkConfig {
         enabled,
@@ -484,6 +666,14 @@ fn cleaned(draft: &LinkConfig, enabled: bool) -> Result<LinkConfig, &'static str
 
 /// Keeps the remembered friend, which the companion may have just updated, unless the
 /// code now belongs to someone else.
+fn apply_connection(saved: &mut LinkConfig, mut new: LinkConfig) {
+    new.max_group_peers = saved.max_group_peers;
+    new.announce_peer_activity = saved.announce_peer_activity;
+    new.mini_games = saved.mini_games;
+    new.share_private_preview = saved.share_private_preview;
+    apply(saved, new);
+}
+
 fn apply(saved: &mut LinkConfig, new: LinkConfig) {
     if saved.pairing_code != new.pairing_code {
         saved.forget_peer();

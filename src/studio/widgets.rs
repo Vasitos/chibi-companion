@@ -295,22 +295,22 @@ pub fn chip(ui: &mut Ui, p: &ThemePalette, text: &str, selected: bool, marked: b
     })
 }
 
-pub fn labeled(ui: &mut Ui, p: &ThemePalette, label: &str, add: impl FnOnce(&mut Ui)) {
+pub fn labeled<R>(ui: &mut Ui, p: &ThemePalette, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         muted(ui, p, label);
-        add(ui);
-    });
+        add(ui)
+    }).inner
 }
 
-pub fn text_field(ui: &mut Ui, p: &ThemePalette, label: &str, value: &mut String) {
+pub fn text_field(ui: &mut Ui, p: &ThemePalette, label: &str, value: &mut String) -> egui::Response {
     labeled(ui, p, label, |ui| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .margin(Margin::symmetric(10, 7))
                 .desired_width(f32::INFINITY),
-        );
-    });
+        )
+    })
 }
 
 #[derive(Clone, Copy)]

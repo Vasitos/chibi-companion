@@ -4,10 +4,12 @@ use crate::platform::game_capture::{
 };
 use crate::{
     character::LoadedCharacter,
+    chibi_link::{LinkConnection, PeerStatus},
     music::{ActivityKind, ActivityStatus},
     state::{CompanionModel, CompanionState, ParticleKind, StudyTimerMode, WorkArea},
 };
 use rand::Rng;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
@@ -104,6 +106,7 @@ enum Request {
     Context,
     Pet,
     Game,
+    LinkNotice,
 }
 impl Request {
     fn manual(&self) -> bool {
@@ -256,8 +259,94 @@ impl CaptureSchedule {
     }
 }
 
+const LINK_NOTICE_WAIT: Duration = Duration::from_secs(8);
+const LINK_RECONNECT_GRACE: Duration = Duration::from_secs(3);
+
+struct LinkNotice {
+    name: String,
+    joined: bool,
+    queued: Instant,
+}
+
+impl LinkNotice {
+    fn fallback(&self) -> String {
+        if self.joined {
+            crate::i18n::trf("¡Hola, {0}! Qué bueno verte por aquí.", &[&self.name])
+        } else {
+            crate::i18n::trf("¡Hasta pronto, {0}!", &[&self.name])
+        }
+    }
+
+    fn prompt(&self) -> &'static str {
+        if self.joined {
+            "Say a quick, friendly, in-character hello to a friend who just joined this Chibi Link session. Do not invent a name."
+        } else {
+            "Say a quick, friendly, in-character goodbye to a friend who just left this Chibi Link session. Do not invent a name."
+        }
+    }
+}
+
+#[derive(Default)]
+struct LinkPresence {
+    room: String,
+    peers: BTreeMap<String, String>,
+    queue: VecDeque<LinkNotice>,
+    in_flight: Option<Pending>,
+    allow_departures_after: Option<Instant>,
+}
+
+impl LinkPresence {
+    fn observe(&mut self, room: &str, connection: LinkConnection, peers: &[PeerStatus], now: Instant) {
+        if room != self.room || connection == LinkConnection::Off {
+            room.clone_into(&mut self.room);
+            self.peers.clear();
+            self.allow_departures_after = None;
+            self.clear_notices();
+        }
+        if connection != LinkConnection::Ready {
+            if connection == LinkConnection::Connecting {
+                self.allow_departures_after = Some(now + LINK_RECONNECT_GRACE);
+            }
+            return;
+        }
+        if self.allow_departures_after.is_none_or(|until| now >= until) {
+            self.peers.retain(|sid, name| {
+                let online = peers.iter().any(|peer| &peer.sid == sid);
+                if !online {
+                    self.queue.push_back(LinkNotice {
+                        name: name.clone(),
+                        joined: false,
+                        queued: now,
+                    });
+                }
+                online
+            });
+        }
+        for peer in peers {
+            if let Some(name) = self.peers.get_mut(&peer.sid) {
+                name.clone_from(&peer.name);
+            } else {
+                self.peers.insert(peer.sid.clone(), peer.name.clone());
+                self.queue.push_back(LinkNotice {
+                    name: peer.name.clone(),
+                    joined: true,
+                    queued: now,
+                });
+            }
+        }
+    }
+
+    fn clear_notices(&mut self) {
+        self.queue.clear();
+        if let Some(p) = &mut self.in_flight {
+            p.stale = true;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LlmCompanionClient {
+    link_presence: LinkPresence,
     automatic: Option<Pending>,
     manual: Option<Pending>,
     cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
@@ -291,6 +380,87 @@ impl LlmCompanionClient {
         Self::default()
     }
 
+    pub fn update_link_presence(
+        &mut self,
+        model: &mut CompanionModel,
+        character: &LoadedCharacter,
+        room: &str,
+        connection: LinkConnection,
+        peers: &[PeerStatus],
+    ) {
+        let now = Instant::now();
+        self.link_presence.observe(room, connection, peers, now);
+        if connection != LinkConnection::Ready
+            || !model.settings.show_bubbles
+            || model.should_dnd()
+            || model.is_visually_hidden()
+            || model.closing
+        {
+            self.link_presence.clear_notices();
+        }
+
+        // An outer Some means the attempt finished, even if there was no usable reply.
+        let mut reply = None;
+        if let Some(job) = &mut self.link_presence.in_flight {
+            let result = job.result.try_recv();
+            if !matches!(result, Err(TryRecvError::Empty)) {
+                let job = self.link_presence.in_flight.take().unwrap();
+                if !job.stale {
+                    reply = Some(
+                        result.ok().flatten()
+                            .filter(|_| {
+                                Self::can_speak(model)
+                                    && job.character == character.id
+                                    && job.config == model.settings.llm
+                            })
+                            .map(|reply| clean_line(&reply.text, 90))
+                            .filter(|text| !text.is_empty()),
+                    );
+                }
+            }
+        }
+
+        while let Some(notice) = self.link_presence.queue.front() {
+            let expired = now.duration_since(notice.queued) >= LINK_NOTICE_WAIT;
+            let use_ai = Self::can_speak(model)
+                && model
+                    .settings
+                    .llm
+                    .providers
+                    .iter()
+                    .any(|p| p.enabled && p.is_configured());
+            let generated = reply.take();
+            if generated.is_none() && use_ai && !expired {
+                if self.link_presence.in_flight.is_none()
+                    && self.manual.is_none()
+                    && self.automatic.is_none()
+                {
+                    let prompt = notice.prompt();
+                    self.start(
+                        model,
+                        character,
+                        Request::LinkNotice,
+                        String::new(),
+                        None,
+                        prompt.into(),
+                        None,
+                    );
+                }
+                return;
+            }
+            if let Some(job) = &mut self.link_presence.in_flight {
+                job.stale = true;
+            }
+            let notice = self.link_presence.queue.pop_front().unwrap();
+            let text = match generated.flatten().filter(|_| !expired) {
+                Some(text) => format!("{} · {text}", notice.name),
+                None => notice.fallback(),
+            };
+            let duration = model.settings.scaled_bubble_duration(5.5, &text);
+            model.link_chat.push(&text, duration);
+        }
+    }
+
     pub fn ask_opinion(&mut self) {
         self.opinion = true;
     }
@@ -312,6 +482,7 @@ impl LlmCompanionClient {
     fn auto_ready(&self, cfg: &LlmConfig) -> bool {
         self.manual.is_none()
             && self.automatic.is_none()
+            && self.link_presence.queue.is_empty()
             && !self.opinion
             && self.last_auto.is_none_or(|last| {
                 last.elapsed() >= Duration::from_secs(cfg.comment_interval_secs.clamp(30, 600))
@@ -599,7 +770,8 @@ impl LlmCompanionClient {
         }
         if self.track.ready(now)
             && self.last_music.is_none_or(|last| now.duration_since(last) >= MUSIC_INTERVAL)
-            && self.manual.is_none() && self.automatic.is_none() && !self.opinion
+            && self.manual.is_none() && self.automatic.is_none()
+            && self.link_presence.queue.is_empty() && !self.opinion
         {
             self.track.handled = true;
             self.last_music = Some(now);
@@ -671,7 +843,14 @@ impl LlmCompanionClient {
         manifest.personality = model
             .settings
             .effective_personality(&character.id, &manifest);
-        let cfg = model.settings.llm.normalized();
+        let mut cfg = model.settings.llm.normalized();
+        let link_notice = request == Request::LinkNotice;
+        if link_notice {
+            // Only the character and the kind of event are needed for a greeting.
+            cfg.learn_from_user = false;
+            cfg.learn_from_activity = false;
+            cfg.user_profile.clear();
+        }
         let (tx, result) = channel();
         let chat = request == Request::Chat;
         let manual = request.manual();
@@ -695,7 +874,9 @@ impl LlmCompanionClient {
             config: model.settings.llm.clone(),
             stale: false,
         };
-        if manual {
+        if link_notice {
+            self.link_presence.in_flight = Some(pending);
+        } else if manual {
             if let Some(auto) = &mut self.automatic {
                 auto.stale = true;
                 if let Some(access) = auto.access.take() {
@@ -706,10 +887,12 @@ impl LlmCompanionClient {
         } else {
             self.automatic = Some(pending);
         }
-        let now = Instant::now();
-        self.last_auto = Some(now);
-        if cfg.visual_games {
-            self.capture.defer_after_comment(now, &cfg);
+        if !link_notice {
+            let now = Instant::now();
+            self.last_auto = Some(now);
+            if cfg.visual_games {
+                self.capture.defer_after_comment(now, &cfg);
+            }
         }
         let cooldowns = self.cooldowns.clone();
         let _ = std::thread::Builder::new()
@@ -1030,6 +1213,77 @@ mod tests {
         // Even an immediate provider failure is an attempted manual response.
         assert!(client.manual.is_some() || client.last_failure.is_some());
         assert!(client.automatic.is_none());
+    }
+
+    #[test]
+    fn link_notices_distinguish_peers_with_the_same_name_and_survive_a_local_reconnect() {
+        let mut presence = LinkPresence::default();
+        let now = Instant::now();
+        let peers = ["first", "second"].map(|sid| PeerStatus {
+            sid: sid.into(),
+            name: "Kiku".into(),
+            ..Default::default()
+        });
+        presence.observe("room", LinkConnection::Ready, &peers, now);
+        assert_eq!(presence.queue.len(), 2);
+        assert!(presence.queue.iter().all(|notice| notice.joined));
+
+        presence.queue.clear();
+        presence.observe("room", LinkConnection::Connecting, &[], now);
+        presence.observe("room", LinkConnection::Ready, &[], now);
+        presence.observe("room", LinkConnection::Ready, &peers, now);
+        assert!(presence.queue.is_empty());
+
+        let after = now + LINK_RECONNECT_GRACE;
+        presence.observe("room", LinkConnection::Ready, &peers[..1], after);
+        assert_eq!(presence.queue.len(), 1);
+        assert!(!presence.queue[0].joined);
+        presence.observe("room", LinkConnection::Ready, &peers, after);
+        assert_eq!(presence.queue.len(), 2);
+        assert!(presence.queue[1].joined);
+
+        presence.observe("different room", LinkConnection::Ready, &[], after);
+        assert!(presence.queue.is_empty());
+    }
+
+    #[test]
+    fn link_notices_display_local_fallback_and_accept_a_generated_reply() {
+        let character = crate::character::fallback_builtin_character();
+        let area = WorkArea { left: 0, top: 0, right: 1280, bottom: 720 };
+        let mut model = CompanionModel::new(Default::default(), area, &character.manifest);
+        model.visual_opacity = 1.;
+        model.settings.show_bubbles = true;
+        model.settings.llm.enabled = false;
+        let mut client = LlmCompanionClient::new();
+        let peer = PeerStatus { sid: "first".into(), name: "Kiku".into(), ..Default::default() };
+        client.update_link_presence(
+            &mut model, &character, "room", LinkConnection::Ready, std::slice::from_ref(&peer),
+        );
+        let expected = crate::i18n::trf("¡Hola, {0}! Qué bueno verte por aquí.", &[&peer.name]);
+        assert_eq!(model.link_chat.active().unwrap().0, expected);
+        model.link_chat.clear();
+
+        model.settings.llm.enabled = true;
+        client.link_presence.observe("room", LinkConnection::Ready, &[], Instant::now());
+        let (tx, result) = channel();
+        client.link_presence.in_flight = Some(Pending {
+            access: None,
+            result,
+            request: Request::LinkNotice,
+            started: Instant::now(),
+            track: String::new(),
+            game: String::new(),
+            character: character.id.clone(),
+            config: model.settings.llm.clone(),
+            stale: false,
+        });
+        tx.send(Some(LlmReply {
+            text: "Safe travels!".into(),
+            pose_hint: None,
+            from_user_chat: false,
+        })).unwrap();
+        client.update_link_presence(&mut model, &character, "room", LinkConnection::Ready, &[]);
+        assert_eq!(model.link_chat.active().unwrap().0, "Kiku · Safe travels!");
     }
 
     #[test]

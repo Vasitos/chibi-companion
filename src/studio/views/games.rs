@@ -138,6 +138,15 @@ impl GamesView {
         }
     }
 
+    pub fn flush(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let user = self.chess_user_draft.trim();
+        if self.chess_user_synced && user != cx.settings.chess_com_username
+            && cx.update_settings(|s| s.chess_com_username = user.to_owned())
+        {
+            self.fetch_chess_com(user.to_owned(), ctx.clone());
+        }
+    }
+
     fn fetch_chess_com(&mut self, username: String, ctx: egui::Context) {
         if self.chess_loading {
             return;
@@ -836,16 +845,13 @@ impl GamesView {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Usuario de Chess.com:"));
-                ui.add(
+                let username = ui.add(
                     egui::TextEdit::singleline(&mut self.chess_user_draft)
                         .hint_text("ej. hikaru")
                         .desired_width(180.0),
                 );
-                if ui.button(tr("Guardar")).clicked() {
-                    let user = self.chess_user_draft.trim().to_string();
-                    cx.update_settings(|s| s.chess_com_username = user.clone());
-                    self.fetch_chess_com(user, ui.ctx().clone());
-                    cx.toast(tr("Usuario de Chess.com guardado"));
+                if username.lost_focus() {
+                    self.flush(ui.ctx(), cx);
                 }
                 if ui
                     .add_enabled(!self.chess_loading, egui::Button::new(tr("Sincronizar ahora")))

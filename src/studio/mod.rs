@@ -64,6 +64,11 @@ pub enum Event {
     },
     DraftReady(Result<(), String>),
     LlmProbed(chibi_companion::llm::LlmProbeResult),
+    LinkSent {
+        room: String,
+        message: Option<String>,
+        result: Result<(), String>,
+    },
     LlmModelsLoaded(String, String, Result<Vec<String>, String>),
     ZonePicked(Option<chibi_companion::config::MovementZone>),
 }
@@ -632,6 +637,7 @@ impl StudioApp {
         if !matches!(
             event,
             Event::Show | Event::Quit(_) | Event::UpdateStatus | Event::CheckExtensions
+                | Event::LinkSent { .. }
         ) {
             cx.busy = None;
         }
@@ -676,10 +682,12 @@ impl StudioApp {
                     cx.gallery_dirty = true;
                     cx.toast(trf("Imagen guardada en {0}", &[&rel]));
                     self.editor.sprite_saved(&id, pose, rel, as_frame);
+                    self.editor.save_changes(cx);
                 }
                 Err(e) => cx.error(e),
             },
             Event::DraftReady(result) => self.creator.draft_ready(cx, result),
+            Event::LinkSent { room, message, result } => self.link.send_finished(cx, room, message, result),
             Event::LlmProbed(res) => {
                 self.performance.apply_llm_probe(res, cx);
             }
@@ -795,6 +803,11 @@ impl StudioApp {
         if self.force_quit {
             return;
         }
+        self.flush_view_settings(ctx);
+        if self.performance.has_unsaved_changes(&self.cx.settings.performance) {
+            self.performance.save(&mut self.cx);
+        }
+        self.editor.save_changes(&mut self.cx);
         if self.pending.is_some() || !self.pending_changes().is_empty() {
             self.pending.get_or_insert(action);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -952,6 +965,16 @@ impl StudioApp {
         true
     }
 
+    fn flush_view_settings(&mut self, ctx: &egui::Context) {
+        match self.view {
+            View::Link => self.link.flush(&mut self.cx),
+            View::Settings => self.performance.flush_llm(&mut self.cx),
+            View::QualityOfLife => self.qol.flush(&mut self.cx),
+            View::Games => self.games.flush(ctx, &mut self.cx),
+            _ => {}
+        }
+    }
+
     fn sidebar(&mut self, ctx: &egui::Context) {
         let p = self.cx.palette();
         egui::SidePanel::left("sidebar")
@@ -1016,6 +1039,9 @@ impl StudioApp {
                         );
                     }
                     if resp.clicked() {
+                        if view != self.view {
+                            self.flush_view_settings(ctx);
+                        }
                         self.view = view;
                     }
                 }
@@ -1696,13 +1722,21 @@ impl eframe::App for StudioApp {
                 }
             });
 
+        self.editor.autosave(ctx, &mut self.cx);
+        self.performance.autosave_llm(ctx, &mut self.cx);
         match self.cx.request.take() {
             Some(Request::Gallery) => self.view = View::Gallery,
             Some(Request::Create) => self.view = View::Creator,
-            Some(Request::Edit(entry)) => match self.editor.open(entry) {
-                Ok(()) => self.view = View::Editor,
-                Err(e) => self.cx.error(e),
-            },
+            Some(Request::Edit(entry)) => {
+                if self.editor.save_changes(&mut self.cx) {
+                    match self.editor.open(entry) {
+                        Ok(()) => self.view = View::Editor,
+                        Err(e) => self.cx.error(e),
+                    }
+                } else {
+                    self.view = View::Editor;
+                }
+            }
             None => {}
         }
         self.about(ctx);
